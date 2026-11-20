@@ -1,0 +1,31 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.14"
+
+      # 集成用例调用真实工具，装齐后在 CI 上真实执行
+      - name: 安装宿主机组件
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            aria2 build-essential e2fsprogs erofs-utils f2fs-tools git \
+            libarchive-tools mtools shellcheck u-boot-tools zstd \
+            android-sdk-libsparse-utils qemu-user-static uidmap
+
+      - run: uv sync
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pyright
+      - run: shellcheck -x gloves/sandbox.sh
+      - run: shellcheck -s ksh recipe/*/_shared/vendor/*.sh
+      - run: uv run pytest -q

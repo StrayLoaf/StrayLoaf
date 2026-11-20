@@ -1,0 +1,17 @@
+# 运行期目录：体积大或与设备绑定，不入库
+/ingredient/
+/pantry/
+/out/
+/run/
+/toolchains/
+/dump/
+
+# 构建与检查产生的中间文件
+/.venv/
+/.tmp/
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+
+justfile
