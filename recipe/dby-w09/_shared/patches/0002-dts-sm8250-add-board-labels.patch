@@ -1,0 +1,31 @@
+diff --git a/arch/arm64/boot/dts/qcom/sm8250.dtsi b/arch/arm64/boot/dts/qcom/sm8250.dtsi
+index adf6b49b5..eea9f4c76 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250.dtsi
+@@ -691,7 +691,7 @@ pmu {
+ 		interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_LOW>;
+ 	};
+ 
+-	psci {
++	psci: psci {
+ 		compatible = "arm,psci-1.0";
+ 		method = "smc";
+ 
+@@ -2949,7 +2949,7 @@ gpu: gpu@3d00000 {
+ 
+ 			status = "disabled";
+ 
+-			zap-shader {
++			gpu_zap_shader: zap-shader {
+ 				memory-region = <&gpu_mem>;
+ 			};
+ 
+@@ -6015,7 +6015,7 @@ apr {
+ 					#address-cells = <1>;
+ 					#size-cells = <0>;
+ 
+-					service@3 {
++					q6core: service@3 {
+ 						reg = <APR_SVC_ADSP_CORE>;
+ 						compatible = "qcom,q6core";
+ 						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";

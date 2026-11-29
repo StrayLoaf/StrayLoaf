@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 框架侧（AudioPolicyService 的 AudioPolicyEffects）读的音效配置：两个列表都为空。
+     GSI 里的 libeffectsconfig 把默认文件名改成了 audio_effects_sec.xml，查找目录依次是
+     /odm/etc、/vendor/etc/audio、/vendor/etc、/system/etc；一处都读不到时，第一次
+     startOutput 就在 AudioPolicyEffects 里 LOG_ALWAYS_FATAL，audioserver 随之终止。
+     本机音效由 effect HAL 提供空实现（见同目录 audio_effects_config.xml），这里只需要
+     一份能解析的空配置，让框架侧的这张表为空即可。 -->
+<audio_effects_conf version="2.0" xmlns="http://schemas.android.com/audio/audio_effects_conf/v2_0">
+    <libraries />
+    <effects />
+</audio_effects_conf>

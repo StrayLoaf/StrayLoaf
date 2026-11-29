@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * DBY-W09 最小诊断设备树：只保留 SoC 基础设施与内存布局，
+ * 用于判定内核是否能在板级外设全部缺席的情况下进入用户空间。
+ */
+
+/dts-v1/;
+
+#include "sm8250.dtsi"
+
+/ {
+	model = "Huawei MatePad 11 (DBY-W09) minimal";
+	compatible = "qcom,sm8250-mtp", "qcom,sm8250";
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x3bb00000>,
+		      <0x0 0xc0000000 0x0 0xc0000000>,
+		      <0x1 0x80000000 0x1 0x0>;
+	};
+};

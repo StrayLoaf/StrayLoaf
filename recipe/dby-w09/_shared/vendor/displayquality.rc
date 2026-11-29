@@ -1,0 +1,12 @@
+# [OEM:OneUI] display quality 桩。system_server 在 systemReady() 里不带超时地等这个
+# 服务名，缺席时 Watchdog 每 68 秒杀一次 system_server，见
+# vendor/displayquality-se/main.cpp 的文件头。
+#
+# 用 class hal 常驻而不是 lazy：惰性服务在第一次被查找之后才由 init 拉起，而
+# ServiceManager.waitForService() 的等待发生在 system_server 的 main 线程上，拉起
+# 与注册的往返里 main 线程一直阻塞；常驻可以保证查找时已经在册。
+service vendor.seh-displayquality /vendor/bin/hw/android.hardware.displayquality.seh-service
+    class hal
+    user system
+    group system
+    interface aidl vendor.samsung.hardware.displayquality.ISehDisplayQuality/default

@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+device: dby-w09
+system: archlinux
+description: 华为 MatePad 11 2021（SM8250）上的 Arch Linux
+
+hardware:
+  soc: sm8250
+  kernel_flavor: mainline   # mainline | gki | vendor
+  libc: glibc               # glibc | bionic
+  bootloader: uboot-2026.10
+  dtb: dts/sm8250-huawei-dby-w09.dts
+  partitions:
+    bootloader: recovery
+    rootfs: sdcard
+    forbidden: [cache, log]
+  features:
+    - display
+    - touchscreen
+    - audio
+
+inputs:
+  placeholders:
+    # 每台设备不同：占位值须在开烤前换成实际值，缺值时 bake 给出提示并询问
+    - key: bd-address
+      prompt: 蓝牙控制器地址（oeminfo 的 MAC 记录，小端字节序，例如 02 00 00 00 00 01）
+      placeholder: "[01 00 00 00 00 02]"
+      files:
+        - arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dts
+  material:
+    images: dump          # 分区镜像目录，相对仓库根；文件缺位时可用 --material 指定
+    files: dump           # 厂商库等普通文件，相对仓库根
+    host: /usr/lib/firmware  # 公开固件的来源目录，例如 linux-firmware
+  ingredient:
+    kernel:
+      version: 7.3.4
+      source: tarball
+      url: https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.4.tar.xz
+      sha256: b11b6df8295e8e991ff040b71aaa4994a8b55caa23b6b092907f195b5840fd1f
+      patches: patches/*.patch
+      build:
+        env:
+          ARCH: arm64
+          CROSS_COMPILE: "{cross}"
+        files:
+          - {from: defconfig, to: arch/arm64/configs/dby-w09_defconfig}
+          - {from: NT36523_THP1300.bin, to: firmware/novatek/NT36523_THP1300.bin}
+          - {from: amss.bin, to: firmware/ath11k/QCA6390/hw2.0/amss.bin}
+          - {from: m3.bin, to: firmware/ath11k/QCA6390/hw2.0/m3.bin}
+          - {from: board.bin, to: firmware/ath11k/QCA6390/hw2.0/board.bin}
+          - {from: board-2.bin, to: firmware/ath11k/QCA6390/hw2.0/board-2.bin}
+        defconfig: dby-w09_defconfig
+        targets: [Image, dtbs, modules]
+        install:
+          modules: true
+          tree:
+            - {from: firmware, to: lib/firmware}
+        outputs:
+          - {from: arch/arm64/boot/Image, to: Image.gz, gzip: true}
+          - {from: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dtb, to: dby-w09.dtb}
+    uboot:
+      version: "2026.10"
+      source: tarball
+      url: https://ftp.denx.de/pub/u-boot/u-boot-2026.10.tar.gz
+      sha256: f943a88389c8fd70a6b0d061a88267465e143c7ca6ea2b75837ab20f5b60c739
+      patches: patches/uboot/*.patch
+      build:
+        env:
+          CROSS_COMPILE: "{cross}"
+          # 宿主 OpenSSL 4.1 移除了 ENGINE API，U-Boot 的 host 工具改链 OpenSSL 3
+          HOSTLDFLAGS: "-L/usr/lib/openssl-3"
+        files:
+          - {from: dby-w09_defconfig, to: configs/dby-w09_defconfig}
+        defconfig: dby-w09_defconfig
+        targets: [all]
+        outputs:
+          - {from: u-boot.bin, to: u-boot.bin}
+    userspace:
+      version: archlinuxarm
+      # ALARM 只发布滚动更新的 latest 归档，无法长期固定哈希；fetch 时加 --allow-unpinned，
+      # 包本身仍由 pacman 按 keyring 验签
+      source: tarball
+      url: https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz
+  pantry:
+    # 触摸 IC 固件：厂商 HAL 库的 .rodata 符号
+    - id: NT36523_THP1300.bin
+      from: file:recovery_vendor.img
+      steps:
+        - {op: bootimg, member: vendor/lib64/libafehalW2599Z1300.so}
+        - {op: elf, symbol: NT36523_THP_BIN}
+      hash: md5:777df0f42cbbe0628ce22b78c98a8cf1
+    # ath11k 板级校准数据：vendor 的裸 BDF 装入 modem 分区 bdwlan.e25 的 ELF 容器
+    - id: bdwlan.e25
+      from: partition:modem
+      steps:
+        - {op: extract, path: image/qca6390/bdwlan.e25}
+      hash: sha256:59bc26cec1107c50a053b730821e66c0ef16a7fdb0d5af774979b679c189b800
+    - id: dby_lx9_bdwlan.bin
+      from: file:recovery_vendor.img
+      steps:
+        - {op: bootimg, member: vendor/etc/wifi/dby_lx9_bdwlan.bin}
+      hash: sha256:91c58e8f8b282a1ac78a8440b035bc1e18f1a9858add29aaed36b04c4103271b
+    - id: board.bin
+      from: file:dby_lx9_bdwlan.bin
+      steps:
+        - op: command
+          run: [python3, tools/host/qcom/ath11k-board-data.py, wrap]
+          args: [--template, "{aux:bdwlan.e25}", --payload, "{in}", --output, "{out}"]
+    - id: board-2.bin
+      from: file:board.bin
+      steps:
+        - op: command
+          run: [python3, tools/host/qcom/ath11k-board-data.py, container]
+          args:
+            - --name
+            - bus=pci,qmi-chip-id=0,qmi-board-id=255,variant=Huawei_DBY-W09
+            - --data
+            - "{in}"
+            - --output
+            - "{out}"
+    # 主固件来自主机 linux-firmware，Arch 打包为 .zst，解压后与主线 ath11k 配套
+    - id: amss.bin
+      from: host:ath11k/QCA6390/hw2.0/amss.bin.zst
+      steps:
+        - {op: inflate}
+      hash: sha256:8ab2a06422e3989012df423bb6a156fde2c3feb4cd5db4c5d3588f674dc872ff
+    - id: m3.bin
+      from: host:ath11k/QCA6390/hw2.0/m3.bin.zst
+      steps:
+        - {op: inflate}
+      hash: sha256:1921d25edb52f90a7a0acc7275861e14399f904d579aae9f7ab1c4d28533fad6
+  toolchain:
+    cross: aarch64-linux-gnu-
+    gcc: 14.2.0
+    mkimage: uboot-tools
+
+rootfs:
+  base: userspace
+  packages: [networkmanager, bluez, sudo]
+  enable: [NetworkManager, bluetooth]
+  mask: [systemd-firstboot]
+  options:
+    - key: desktop
+      type: choice
+      prompt: 桌面环境
+      choices: [none, plasma, gnome, xfce]
+      default: none
+      packages:
+        plasma: [plasma-meta, sddm, konsole]
+        gnome: [gnome, gdm]
+        xfce: [xfce4, lightdm, lightdm-gtk-greeter]
+    - key: filesystem
+      type: choice
+      prompt: 根文件系统格式
+      choices: [ext4, f2fs]
+      default: ext4
+    - key: root_password
+      type: password
+      account: root
+      prompt: root 密码
+    - key: create_user
+      type: confirm
+      prompt: 新建普通用户
+      default: true
+    - key: user_name
+      type: text
+      prompt: 用户名
+      default: stray
+      when: create_user
+    - key: user_password
+      type: password
+      account: user
+      prompt: 用户密码
+      when: create_user
+    - key: sudo
+      type: confirm
+      prompt: 允许该用户使用 sudo
+      default: true
+      when: create_user
+
+slices:
+  - name: fit
+    format: fit
+    its: fit.its
+  - name: rootfs
+    format: "@filesystem"
+    source: "@rootfs"
+    size: 8G
+    label: loaf-dby-w09
+
+taste:
+  transport: ssh-usb-ecm
+  checks:
+    - name: boot-complete
+      run: systemctl is-system-running
+      expect_contains: running
+      timeout: 60
+    - name: usb-network
+      run: ip -4 addr show usb0
+      expect_contains: 10.0.0.2
+      timeout: 20

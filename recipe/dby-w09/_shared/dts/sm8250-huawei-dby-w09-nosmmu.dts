@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * 诊断变体：关闭 apps_smmu。
+ *
+ * XBL 已经用 SMMU 为显示控制器建立了流映射并交给 U-Boot 使用。主线
+ * arm-smmu 初始化时会重置 SMMU，可能切断显示扫描输出。关闭 SMMU 后
+ * 显示链路保持 XBL 的状态，同时删除 UFS/USB/SD 的 iommus 属性，避免
+ * 这些设备因缺少 IOMMU 提供者而 probe 失败（改用物理地址 DMA）。
+ */
+
+#include "sm8250-huawei-dby-w09.dts"
+
+&apps_smmu {
+	status = "disabled";
+};
+
+&ufs_mem_hc {
+	/delete-property/ iommus;
+};
+
+&usb_1_dwc3 {
+	/delete-property/ iommus;
+};
+
+&sdhc_2 {
+	/delete-property/ iommus;
+};

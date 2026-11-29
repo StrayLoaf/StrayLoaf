@@ -1,0 +1,723 @@
+; StrayLoaf-DBY-W09 自建 vendor 策略。init 在首阶段把它与平台策略一起交给 /system/bin/secilc，
+; 与平台策略同一次编译，因此可以直接引用平台侧的类型名。
+;
+; 下面两条给 rawdump_log 内核线程开写日志的许可。该线程用
+; bdev_file_open_by_dev() 按分区 UUID 找块设备，bdev 匿名 inode 在平台策略里没有
+; 对应的 fs_use 或 genfscon 条目，落到 unlabeled；ueventd 给 /dev/block/* 节点标的
+; block_device 覆盖不到这条路径。平台策略只给 kernel 域 block_device 的 relabelto，
+; 写入许可在此补上。这块设备是自建内核的调试通道，等 rawdump 换成不依赖块设备的
+; 落盘方式（pstore）或自建 vendor 分区带正式策略之后再收窄。
+(allow kernel unlabeled (blk_file (getattr open read write ioctl)))
+(allow kernel block_device (blk_file (getattr open read write ioctl)))
+
+; userdata 与 metadata 在平台策略里靠 userdata_block_device / metadata_block_device
+; 这两个标签区分，标签来自 vendor_file_contexts，而 ueventd 建节点时读的是 vendor 镜像
+; 里的那一份，本仓库还没把这两条规则写进去，于是 /dev/block/by-name 下的节点落到
+; plat_file_contexts 的通用规则 block_device 上：make_f2fs（e2fs 域）在格式化时被拒开
+; 块设备，fsck.f2fs 读 userdata 也一样。下面按平台策略对 userdata_block_device 的授予，
+; 在 block_device 上补一份等价许可，并带上 BLKDISCARD 等 ioctl；补上 file_contexts 的
+; 两条规则后删掉。
+(allow e2fs block_device (blk_file (getattr read write open ioctl map lock)))
+(allowx e2fs block_device (ioctl blk_file (0x125e 0x1277 (range 0x127b 0x127d) (range 0x1282 0x1283))))
+(allow fsck block_device (blk_file (getattr read write open ioctl map lock)))
+(allowx fsck block_device (ioctl blk_file (0x125e 0x1277 (range 0x127b 0x127d) (range 0x1282 0x1283))))
+
+; functionfs 的挂载。adbd 对 functionfs 的目录检索与文件读写许可平台策略已给足。
+; 设备侧 rc 现在落在 vendor 镜像的 /vendor/etc/init 下，动作由 vendor_init 域执行，
+; 平台策略已给 vendor_init 这条挂载许可（实测无拒绝）；下面这条保留是为了覆盖
+; 脚本被 init 域拉起的路径。挂载点 /dev/usb-ffs/adb 的 mounton 已由平台策略对 device 授权。
+(allow init functionfs (filesystem (mount)))
+
+; 软件 KeyMint：SDK 模拟器镜像里的 AOSP 参考 HAL，装在 /vendor 下，作为 keystore2
+; 与 vold 的 KeyMint 通道。域与规则来自同一代模拟器 vendor 分区的 vendor_sepolicy.cil
+; （平台版本 202504），只留这个服务相关的条目，版本化类型名去掉 _202504 后缀。
+;
+; 平台策略已给出这个域需要的通用许可：binder 设备与 /dev/null 一类设备按 domain 属性
+; 授予，hal_keymint_server 对 hal_keymint_service 的注册、以及 hal_keymint_client
+; 成员（keystore、system_server、credstore）与它的 binder 调用也现成。这里补的是域与
+; 属性的归属、init 的过渡、读 vendor 补丁级别属性的许可，以及同一进程另外两个服务的
+; 注册。
+;
+; 参考实现的 main() 依次注册四个服务，addService() 用 CHECK_EQ 校验返回值，注册失败
+; 会直接把进程 abort，已注册的 IKeyMintDevice 随之注销，keystore2 依旧只看得到
+; NAME_NOT_FOUND。ISecureClock 与 ISharedSecret 的 service_manager 许可平台侧只有
+; shell 的 neverallow，没有给 hal_keymint_server 的 add，所以从模拟器同代 vendor
+; 策略里摘过来；RKP 用的 hal_remotelyprovisionedcomponent_service 平台侧已有 add/find。
+(type hal_keymint_default)
+(typeattributeset domain (hal_keymint_default))
+(roletype object_r hal_keymint_default)
+(type hal_keymint_default_exec)
+(typeattributeset file_type (hal_keymint_default_exec))
+(typeattributeset exec_type (hal_keymint_default_exec))
+(typeattributeset vendor_file_type (hal_keymint_default_exec))
+(roletype object_r hal_keymint_default_exec)
+(typeattributeset halserverdomain (hal_keymint_default))
+(typeattributeset hal_keymint (hal_keymint_default))
+(typeattributeset hal_keymint_server (hal_keymint_default))
+(allow init hal_keymint_default_exec (file (read getattr map execute open)))
+(allow init hal_keymint_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_keymint_default (process (noatsecure)))
+(typetransition init hal_keymint_default_exec process hal_keymint_default)
+(allow hal_keymint_default hal_keymint_default_exec (file (read getattr map execute open entrypoint)))
+(allow hal_keymint_default vendor_security_patch_level_prop (file (read getattr map open)))
+(allow hal_keymint_server hal_secureclock_service (service_manager (add find)))
+(allow hal_keymint_client hal_secureclock_service (service_manager (find)))
+(allow hal_keymint_server hal_sharedsecret_service (service_manager (add find)))
+(allow hal_keymint_client hal_sharedsecret_service (service_manager (find)))
+
+; audio：模拟器 vendor 分区的 HIDL 参考实现。没有 audio HAL 时 AudioFlinger 的
+; mDevicesFactoryHal 为空，onFirstRef() 直接解引用，audioserver 每 5 秒 SIGSEGV。
+; 域与规则来自同一代模拟器 vendor 分区的 vendor_sepolicy.cil，去掉版本后缀。
+; 平台策略已给出 hal_audio_server 对 hal_audio_service 的注册与 binder 调用，这里补
+; 域与属性归属、init 的过渡、audioserver 的 dump 通路、传感器服务的查找以及对
+; vendor 属性的读取（tinyalsa 的 period/latency 配置在 ro.hardware.audio.*）。
+(type hal_audio_default)
+(typeattributeset domain (hal_audio_default))
+(typeattributeset halserverdomain (hal_audio_default))
+(typeattributeset hal_audio (hal_audio_default))
+(typeattributeset hal_audio_server (hal_audio_default))
+(typeattributeset hal_allocator_client (hal_audio_default))
+(roletype object_r hal_audio_default)
+(type hal_audio_default_exec)
+(typeattributeset file_type (hal_audio_default_exec))
+(typeattributeset exec_type (hal_audio_default_exec))
+(typeattributeset vendor_file_type (hal_audio_default_exec))
+(roletype object_r hal_audio_default_exec)
+(typetransition init hal_audio_default_exec process hal_audio_default)
+(allow init hal_audio_default_exec (file (read getattr map execute open)))
+(allow hal_audio_default hal_audio_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_audio_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_audio_default (process (noatsecure)))
+(allow hal_audio_default fwk_sensor_service (service_manager (find)))
+(allow hal_audio_default audioserver (fifo_file (write)))
+(allow hal_audio_default vendor_default_prop (file (read getattr map open)))
+
+; 四颗 TFA9874 挂在 /dev/i2c-3 上（地址 0x34..0x37），由音频 HAL 直接读写，
+; 节点标签在 vendor_file_contexts。与 fastrpc_device 同理：节点由 ueventd 按
+; vendor_file_contexts 建出，类型要挂进 dev_type 才有 create/setattr。
+(type speaker_amp_i2c_device)
+(typeattributeset dev_type (speaker_amp_i2c_device))
+(roletype object_r speaker_amp_i2c_device)
+(allow hal_audio_default speaker_amp_i2c_device (chr_file (open read write getattr ioctl map)))
+
+; health：BatteryService 用 IHealth/default，缺实例时 system_server 在 onStart 阶段
+; 抛异常并自杀。参考实现的域与规则来自同一代模拟器 vendor 分区的 vendor_sepolicy.cil，
+; 去掉版本后缀。平台策略已给出 hal_health_server 的 service_manager 注册、
+; hal_health_client 成员（system_server、audioserver、vold 一类）的查找，以及对 kmsg、
+; wakealarm、sysfs_batteryinfo 的许可；这里补域与属性归属、init 的过渡，以及
+; 参考实现额外读取通用 sysfs 的那条。
+;
+; hal_health_default 在模拟器策略里带 bpfdomain 属性，健康循环用 eBPF 过滤 uevent。
+(type hal_health_default)
+(typeattributeset domain (hal_health_default))
+(typeattributeset halserverdomain (hal_health_default))
+(typeattributeset hal_health (hal_health_default))
+(typeattributeset hal_health_server (hal_health_default))
+(typeattributeset bpfdomain (hal_health_default))
+(roletype object_r hal_health_default)
+(type hal_health_default_exec)
+(typeattributeset file_type (hal_health_default_exec))
+(typeattributeset exec_type (hal_health_default_exec))
+(typeattributeset vendor_file_type (hal_health_default_exec))
+(roletype object_r hal_health_default_exec)
+(typetransition init hal_health_default_exec process hal_health_default)
+(allow init hal_health_default_exec (file (read getattr map execute open)))
+(allow hal_health_default hal_health_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_health_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_health_default (process (noatsecure)))
+(allow hal_health_default sysfs (file (read getattr open)))
+
+; 同一份 rc 里还有离线充电进程，seclabel 直接写 charger_vendor，不经过 type transition。
+; 这里只补 charger_vendor 执行入口与 init 的进程过渡许可。
+(allow charger_vendor hal_health_default_exec (file (read getattr map execute open entrypoint)))
+(allow init charger_vendor (process (transition siginh rlimitinh)))
+(dontaudit init charger_vendor (process (noatsecure)))
+
+; storage 服务。平台策略已按 hal_health_storage_server 给出 IStorage 的注册与
+; hal_health_storage_client 的查找，缺的同样只是域、exec 类型与 init 的过渡。
+(type hal_health_storage_default)
+(typeattributeset domain (hal_health_storage_default))
+(typeattributeset halserverdomain (hal_health_storage_default))
+(typeattributeset hal_health_storage (hal_health_storage_default))
+(typeattributeset hal_health_storage_server (hal_health_storage_default))
+(roletype object_r hal_health_storage_default)
+(type hal_health_storage_default_exec)
+(typeattributeset file_type (hal_health_storage_default_exec))
+(typeattributeset exec_type (hal_health_storage_default_exec))
+(typeattributeset vendor_file_type (hal_health_storage_default_exec))
+(roletype object_r hal_health_storage_default_exec)
+(typetransition init hal_health_storage_default_exec process hal_health_storage_default)
+(allow init hal_health_storage_default_exec (file (read getattr map execute open)))
+(allow hal_health_storage_default hal_health_storage_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_health_storage_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_health_storage_default (process (noatsecure)))
+
+; 匿名共享内存的开关。use_memfd_prop 在平台策略里是 system_public_prop，只给 coredomain
+; 写；而 build.prop 里的属性统一由 init 在 vendor_init 域里落盘，这条跨了 system/vendor 的
+; 写边界，实测被拒（audit: scontext=u:r:vendor_init:s0 property=sys.use_memfd）。内核侧的
+; ASHMEM 是 Rust 重写版（depends on SHMEM && RUST），本机没开 CONFIG_RUST，没有
+; /dev/ashmem 可退，这条属性需要设置到位，libcutils 的 has_memfd_support() 才会改用 memfd。
+(allow vendor_init use_memfd_prop (property_service (set)))
+
+; usb-bind.sh 由 init 的 oneshot 服务执行，seclabel 写的是 init。平台策略给了 init
+; 对 shell_exec 的 read/getattr/map/execute/open，缺 execute_no_trans，于是
+; /system/bin/sh 在 init 域里直接执行被拒（2026-11-23 04:32 那轮的 avc 12 号）。这份
+; 脚本目前是 USB 绑定失败的探针，等 vendor 分区带正式策略后改成独立域再删除。
+(allow init shell_exec (file (execute_no_trans)))
+
+; keystore2 以 SIGABRT 退出时由 crash_dump64 拿 tombstone，平台策略没有给
+; crash_dump 对 keystore 的 ptrace 许可，tombstone 因此写不出来。补这一条是为了拿到
+; 崩溃原因，排查完成后可以连同探测脚本一并删除。
+(allow crash_dump keystore (process (ptrace)))
+
+; 图形 HAL：drm_hwcomposer 的 hwc3 服务与 minigbm 的 allocator 服务。两个域与它们的
+; exec 类型在平台策略里都没有，按 AOSP 的规则手工展开：
+;   system/sepolicy/vendor/hal_graphics_composer_default.te
+;   system/sepolicy/vendor/hal_graphics_allocator_default.te
+; hal_server_domain(X, Y) 把 X 归入 halserverdomain、Y_server 与 Y 三个属性；
+; init_daemon_domain(X) 展开为 init 对 X_exec 的 type_transition 与两侧的文件许可。
+; 服务注册用的 service_manager 许可平台已按 hal_graphics_composer_server 与
+; hal_graphics_allocator_server 属性给出，SurfaceFlinger 在对应的 client 属性里，
+; 这里不再重复。
+(type hal_graphics_composer_default)
+(typeattributeset domain (hal_graphics_composer_default))
+(typeattributeset halserverdomain (hal_graphics_composer_default))
+(typeattributeset hal_graphics_composer_server (hal_graphics_composer_default))
+(typeattributeset hal_graphics_composer (hal_graphics_composer_default))
+(roletype object_r hal_graphics_composer_default)
+(type hal_graphics_composer_default_exec)
+(typeattributeset file_type (hal_graphics_composer_default_exec))
+(typeattributeset exec_type (hal_graphics_composer_default_exec))
+(typeattributeset vendor_file_type (hal_graphics_composer_default_exec))
+(roletype object_r hal_graphics_composer_default_exec)
+(typetransition init hal_graphics_composer_default_exec process hal_graphics_composer_default)
+(allow init hal_graphics_composer_default_exec (file (read getattr map execute open)))
+(allow hal_graphics_composer_default hal_graphics_composer_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_graphics_composer_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_graphics_composer_default (process (noatsecure)))
+(typetransition hal_graphics_composer_default tmpfs file hal_graphics_composer_server_tmpfs)
+(allow hal_graphics_composer_default hal_graphics_composer_server_tmpfs (file (getattr map read write relabelfrom)))
+(dontaudit hal_graphics_composer_default unlabeled (dir (search)))
+
+; 面板背光。SurfaceFlinger 下发的亮度由 composer 换算成 /sys/class/backlight 下
+; brightness 的等级（补丁见 patches/drm_hwcomposer）。这个属性落在通用 sysfs 类型里：
+; /sys/class/backlight/<设备> 是指向 /sys/devices/... 的符号链接，genfscon 只能按路径
+; 标注，而真正的 inode 建在后者，所以拿不到 sysfs_leds 那样的专用类型。这里给
+; composer 域通用 sysfs 的读写许可，范围比其他 HAL 宽；出现第二个背光设备时改成
+; 按设备路径标注的专用类型。
+(allow hal_graphics_composer_default sysfs (dir (search open read getattr)))
+(allow hal_graphics_composer_default sysfs (file (open read write getattr)))
+
+(type hal_graphics_allocator_default)
+(typeattributeset domain (hal_graphics_allocator_default))
+(typeattributeset halserverdomain (hal_graphics_allocator_default))
+(typeattributeset hal_graphics_allocator_server (hal_graphics_allocator_default))
+(typeattributeset hal_graphics_allocator (hal_graphics_allocator_default))
+(roletype object_r hal_graphics_allocator_default)
+(type hal_graphics_allocator_default_tmpfs)
+(typeattributeset file_type (hal_graphics_allocator_default_tmpfs))
+(roletype object_r hal_graphics_allocator_default_tmpfs)
+(type hal_graphics_allocator_default_exec)
+(typeattributeset file_type (hal_graphics_allocator_default_exec))
+(typeattributeset exec_type (hal_graphics_allocator_default_exec))
+(typeattributeset vendor_file_type (hal_graphics_allocator_default_exec))
+(roletype object_r hal_graphics_allocator_default_exec)
+(typetransition init hal_graphics_allocator_default_exec process hal_graphics_allocator_default)
+(allow init hal_graphics_allocator_default_exec (file (read getattr map execute open)))
+(allow hal_graphics_allocator_default hal_graphics_allocator_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_graphics_allocator_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_graphics_allocator_default (process (noatsecure)))
+(typetransition hal_graphics_allocator_default tmpfs file hal_graphics_allocator_default_tmpfs)
+(allow hal_graphics_allocator_default hal_graphics_allocator_default_tmpfs (file (read write getattr map ioctl relabelfrom)))
+(dontaudit hal_graphics_allocator_default unlabeled (dir (search)))
+
+; DRM 设备。平台策略把 GPU 与 DRM 节点统一归 gpu_device，vendor_file_contexts 里给出
+; /dev/dri 下两个节点的标签；访问方式沿用 AOSP 各 vendor 域的写法，用 rw_file_perms
+; 覆盖 DRM ioctl。hwc3 直接打开 card，allocator 用同一节点申请缓冲区。
+(allow hal_graphics_composer_default gpu_device (dir (search)))
+(allow hal_graphics_composer_default gpu_device (chr_file (getattr open read write ioctl map)))
+(allow hal_graphics_allocator_default gpu_device (dir (search)))
+(allow hal_graphics_allocator_default gpu_device (chr_file (getattr open read write ioctl map)))
+
+; composer 的 DRM 节点路径来自 vendor.hwc.drm.device（utils/properties.cpp 的
+; Properties::GetDevicePath()）。property_contexts 把 "vendor." 前缀归 vendor_default_prop，
+; 平台策略只给各设备策略留位置，没有对 vendor 域的统一读许可。缺这条时属性读到空串，
+; 回落到 "/dev/dri/card%" 按序号扫描；card0 被 simpledrm 退出后腾空，第一圈就 break，
+; 一条管线也拿不到。
+(allow hal_graphics_composer_default vendor_default_prop (file (read getattr map open)))
+
+; DRM 热插拔监听。drm_hwcomposer 的 UEventListener 用 uevent_open_socket() 建一个
+; NETLINK_KOBJECT_UEVENT socket，等 DSI 面板的连接状态变化。平台侧只给 vold、ueventd
+; 与 surfaceflinger 这条许可，vendor 侧的 composer 域由各设备策略补。缺它时 socket()
+; 返回 EACCES，CreateInstance() 抛错，紧接着 StopThread() 在未完成的对象上解引用崩溃
+; （2026-11-23 那轮：hwc3-drm 每轮如此，SurfaceFlinger 拿不到 AidlComposerClient 后
+; SIGABRT，zygote 与 system_server 随之循环）。宏 create_socket_perms_no_ioctl 在此展开。
+(allow hal_graphics_composer_default hal_graphics_composer_default (netlink_kobject_uevent_socket (create read getattr write setattr lock append bind connect getopt setopt shutdown map)))
+
+; composer 对 allocator 与 mapper 的调用。drm_hwcomposer 在 ResourceManager::Init() 里建
+; BufferInfoMapperMetadata，先向 servicemanager 查 allocator 实例是否已声明（isDeclared），
+; 再从它拿 mapper 后缀并用 AServiceManager_openDeclaredPassthroughHal 加载同进程的
+; mapper.minigbm。平台策略把这些许可打包在 hal_graphics_allocator_client 属性里：对
+; hal_graphics_allocator_service 与 hal_graphics_mapper_service 的 find、与 server 的
+; binder 调用、以及 same_process_hal_file 的加载。AOSP 由各设备策略写
+; hal_client_domain(hal_graphics_composer_default, hal_graphics_allocator)，这里直接
+; 拼属性。缺它时 hwc3-drm 报 SELinux denied for service，接着 mapper 4.x is not
+; supported 与 gralloc-mapper is missing，随后 SIGABRT。
+(typeattributeset hal_graphics_allocator_client (hal_graphics_composer_default))
+
+; Vulkan ICD 与 vendor 侧图形库的读取。平台策略对 vendor_file 的读取许可只给
+; 「domain 减 coredomain」（private/domain.te 里的 allow base_typeattr_232），
+; SurfaceFlinger、zygote 与 gpuservice 都是 coredomain，加载 /vendor/lib64/hw 下的
+; ICD 时被拒。2026-11-23 20:0x 那轮的 avc 13 号即此事：surfaceflinger 读
+; vulkan.pastel.so 被拒，ANGLE 拿不到 Vulkan 设备，随后报 no suitable EGLConfig。
+; 真机由各 vendor 策略补同一组许可。
+(allow surfaceflinger vendor_file (file (read getattr map execute open)))
+(allow surfaceflinger vendor_file (dir (read getattr open search)))
+(allow zygote vendor_file (file (read getattr map execute open)))
+(allow zygote vendor_file (dir (read getattr open search)))
+(allow gpuservice vendor_file (file (read getattr map execute open)))
+(allow gpuservice vendor_file (dir (read getattr open search)))
+
+; 启动动画使用同一套 EGL 与 gralloc：bootanim 先加载 /vendor/lib64/hw/vulkan.pastel.so
+; 建 Vulkan 设备，再按 allocator 给的 mapper 后缀加载 /vendor/lib64/hw/mapper.minigbm.so。
+; 它也是 coredomain，上面那条「非 coredomain」的 vendor_file 许可同样盖不到，两者都报
+; 加载失败，bootanim 画不出帧，sys.boot_completed 跟着拖后。
+(allow bootanim vendor_file (file (read getattr map execute open)))
+(allow bootanim vendor_file (dir (read getattr open search)))
+
+; SwiftShader 的 LLVM JIT 需要可执行的匿名内存，即 process 类的 execmem。平台策略
+; 只给 appdomain、zygote 一类「运行 JIT」的域，bootanim 与 surfaceflinger 的这条在
+; 各设备策略里。模拟器 vendor 策略（同一代 GSI 的对应分区）正好就是这两条：
+;   (allow bootanim_202504 self (process (execmem)))
+;   (allow surfaceflinger_202504 self (process (execmem)))
+; 缺它们时 JIT 页不可执行：surfaceflinger 在 vulkan.pastel.so 的
+; marl::Scheduler::Worker 里以 SEGV_ACCERR 倒下（2026-11-23 21:5x 那轮），bootanim
+; 同样反复被拒。
+(allow bootanim bootanim (process (execmem)))
+(allow surfaceflinger surfaceflinger (process (execmem)))
+
+; 主机 adb 公钥。不带 force_debuggable 的载荷靠它过认证：user 构建的 ro.adb.secure=1，
+; ro.debuggable 为 0 时 adbd 对每次连接都要求公钥。公钥由 vendor 镜像带到
+; /vendor/etc/adb_keys，rc 在 post-fs-data 把它拷进 /data/misc/adb/adb_keys。
+; /vendor/etc/init 下的 rc 动作由 vendor_init 域执行，而平台策略只给了 init 域
+; /data/misc/adb（adb_keys_file）的权限，实测被拒的正是目录检索与读取属性
+; （2026-11-23 23:3x 那轮 avc：vendor_init 对 adb_keys_file 的 search 与 getattr）。
+; 拷写与 restorecon 的标签设置一并补上：文件已在 /data 上存在，copy 采用截断写。
+(allow vendor_init adb_keys_file (dir (getattr search write add_name)))
+(allow vendor_init adb_keys_file (file (create read write getattr setattr open)))
+
+; power：system_server 的 HintManagerService 构造时调 IPower/default 的
+; getSupportInfo()，缺实例时拿到空对象并抛 NPE，system_server 每轮自杀，
+; SurfaceFlinger 也就起不来。模拟器只以 APEX 形式提供这份参考实现，两个服务
+; 装在 /vendor/bin/hw 下。
+;
+; 平台策略已给出 hal_power_server 对 hal_power_service 与 hal_power_stats_server
+; 对 hal_power_stats_service 的注册、hal_power_client 成员（system_server、
+; surfaceflinger、statsd 等）的查找与 binder 调用，以及服务向 dumpstate 写 fifo
+; 的许可。这里补两个域与 exec 类型的归属、init 的过渡，以及 stats 服务枚举
+; /sys/bus/iio/devices 的目录检索（能量计在真机上经这一层，本机没有对应的 IIO
+; 设备；模拟器策略为此单独给 /sys/bus/iio/devices 一个 genfs 标签，这里只需
+; 能列出该目录，读不到具体设备不算错）。
+(type hal_power_default)
+(typeattributeset domain (hal_power_default))
+(typeattributeset halserverdomain (hal_power_default))
+(typeattributeset hal_power (hal_power_default))
+(typeattributeset hal_power_server (hal_power_default))
+(roletype object_r hal_power_default)
+(type hal_power_default_exec)
+(typeattributeset file_type (hal_power_default_exec))
+(typeattributeset exec_type (hal_power_default_exec))
+(typeattributeset vendor_file_type (hal_power_default_exec))
+(roletype object_r hal_power_default_exec)
+(typetransition init hal_power_default_exec process hal_power_default)
+(allow init hal_power_default_exec (file (read getattr map execute open)))
+(allow hal_power_default hal_power_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_power_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_power_default (process (noatsecure)))
+
+(type hal_power_stats_default)
+(typeattributeset domain (hal_power_stats_default))
+(typeattributeset halserverdomain (hal_power_stats_default))
+(typeattributeset hal_power_stats (hal_power_stats_default))
+(typeattributeset hal_power_stats_server (hal_power_stats_default))
+(roletype object_r hal_power_stats_default)
+(type hal_power_stats_default_exec)
+(typeattributeset file_type (hal_power_stats_default_exec))
+(typeattributeset exec_type (hal_power_stats_default_exec))
+(typeattributeset vendor_file_type (hal_power_stats_default_exec))
+(roletype object_r hal_power_stats_default_exec)
+(typetransition init hal_power_stats_default_exec process hal_power_stats_default)
+(allow init hal_power_stats_default_exec (file (read getattr map execute open)))
+(allow hal_power_stats_default hal_power_stats_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_power_stats_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_power_stats_default (process (noatsecure)))
+(allow hal_power_stats_default sysfs (dir (search)))
+
+; adb root。GSI 是 user 构建，平台策略里 `userdebug_or_eng()` 包住的
+; `allow adbd su (process (dyntransition))` 在编译时被省略，于 2026-11-24 20:2x 实测：
+; `adb root` 能把 `service.adb.root` 写成 1、adbd 以 root 重启，但 adbd 按
+; `--root_seclabel=u:r:su:s0` 做 dyntransition 时被判拒，进程随即
+; `main.cpp:181] Could not set SELinux context` 自杀并把属性回写 0，于是永远回到
+; shell。四轮崩溃后 init 报 `process with updatable components 'adbd' exited 4
+; times before boot completed`。
+(allow adbd su (process (dyntransition)))
+
+; 补上 dyntransition 之后，adbd 进得了 `su`，但同一个 `userdebug_or_eng()` 块里的
+; `permissive su;` 与 `app_domain(su)`、`net_domain(su)`、`typeattribute su coredomain`
+; 也一并缺了。结果是 root 下的 adbd 在 enforcement 里拿不到 functionfs 的端点：
+; gadget 掉线后不再枚举（主机侧只有一次 `USB disconnect`），adbd 崩溃四轮后被 init
+; 停掉，整台设备只剩屏幕上的开机动画。userdebug 的语义就是 su 域 permissive（该块
+; 的注释写的是 permit setenforce），这里只把这一条照搬过来，其余属性需求由
+; permissive 覆盖。
+(typepermissive su)
+
+; SwiftShader 的 LLVM JIT。本机没有 GPU 驱动，图形栈全部落在 SwiftShader：
+; 它的 JIT 把生成的代码写进匿名可执行内存，需要 process 类的 execmem。平台策略
+; 给 appdomain、zygote、surfaceflinger 与 bootanim 开了这条，system_server 反而是
+; `neverallow system_server self (process (execmem))`（生产设备上 system_server 用
+; 真实 GPU 驱动，不运行软件 Vulkan）。2026-11-24 17:2x 的 tombstone_15：
+; system_server 的 marl::Scheduler worker 在 [anon:swiftshader_jit] 上执行指令，
+; `SEGV_ACCERR, Cause: trying to execute non-executable memory`，SIGSEGV 后 zygote
+; 随之退出，整台 Android 再从开机动画开始。设备侧 secilc 带 -N，neverallow 不参与
+; 编译，这里补 allow；接入真实 GPU 栈后连同上面两条 JIT 许可一并删掉。
+(allow system_server self (process (execmem)))
+
+; su 与其它域的交互。平台 domain.te 把这些放在 userdebug_or_eng() 里，user 构建的
+; GSI 编译时整块省略；su 域 permissive 只覆盖以 su 为源的检查，接收方是各服务域
+; （enforcing）的检查照样被拒，表现为两条诊断通道不可用：
+;   - dumpsys、cmd 在 root 下报 FAILED_TRANSACTION：它们把管道 fd 随 binder 事务
+;     送给服务，内核 selinux_binder_transfer_file() 检查的是接收方域对 fd 标签的
+;     fd use（fd 由 su 域进程创建，标签即 su），缺这条时 binder_translate_fd()
+;     返回 EPERM，客户端拿到 BR_FAILED_REPLY。binder 驱动日志为
+;     "translate fd failed" 与 "BR_FAILED_REPLY ... error: -1"。
+;   - screencap 在 root 下挂住：SurfaceFlinger 要回调截图客户端送结果，
+;     surfaceflinger 对 su 的 binder call 被拒（avc: denied { call }
+;     scontext=u:r:surfaceflinger:s0 tcontext=u:r:su:s0 tclass=binder）。
+; 下面照搬该块，去掉与调试通道无关的 coredump_file 两条。
+(allow domain su (fd (use)))
+(allow domain su (binder (call transfer)))
+(allow domain su (fifo_file (write getattr)))
+(allow domain su (process (sigchld)))
+(allow domain su (unix_stream_socket (connectto getattr getopt read write shutdown)))
+(allow domain su (unix_dgram_socket (sendto)))
+
+; 内核固件放在 /vendor/firmware，request_firmware 在 kworker 里以 kernel 域读文件。
+; 平台策略没有固件专用类型，这里自建一个并只给 kernel 读取：generic GSI 的
+; plat_file_contexts 也没有 /vendor/firmware 的规则，标签由本仓库的
+; vendor_file_contexts 与镜像内的 file_contexts 一起给出。
+(type vendor_firmware_file)
+(roletype object_r vendor_firmware_file)
+(typeattributeset file_type (vendor_firmware_file))
+(typeattributeset vendor_file_type (vendor_firmware_file))
+(allow kernel vendor_firmware_file (file (read open getattr map)))
+; security_kernel_read_file() 对固件加载另加 system 类的 firmware_load 许可。
+(allow kernel vendor_firmware_file (system (firmware_load)))
+
+; DRM 设备的 sysfs 节点。libdrm 的 drmGetDevice2 读 /sys/dev/char/226:N/device/uevent
+; 读驱动名与设备类型，解析后的真实路径在 msm 的 display-subsystem 下；平台只把
+; /sys/class/gpu 标成 sysfs_gpu，这些 uevent 于是落到通用 sysfs，surfaceflinger 读不到
+; （avc denied { read } uevent），turnip 在 eglInitialize 阶段以 INITIALIZATION_FAILED 结束。
+; 标成 sysfs_gpu 后平台既有的 sysfs_gpu:file r_file_perms 覆盖 surfaceflinger、bootanim、
+; appdomain 与 system_server。
+(genfscon sysfs "/devices/platform/soc@0/ae00000.display-subsystem" (u object_r sysfs_gpu ((s0) (s0))))
+(genfscon sysfs "/class/drm" (u object_r sysfs_gpu ((s0) (s0))))
+
+; 无线：AIDL 的 wifi HAL 与 wpa_supplicant。GSI 的平台策略只给出了 hal_wifi 与
+; hal_wifi_supplicant 两组属性的规则（private/hal_wifi.te 与
+; private/hal_wifi_supplicant.te，含 netlink_generic_socket、udp_socket 的
+; SIOCSIFFLAGS/SIOCSIFHWADDR、capability net_admin/net_raw、sysfs 与 proc/net 的读），
+; 而 AOSP 里给 vendor 侧服务准备的两份 system/sepolicy/vendor/hal_wifi*.te 属于
+; vendor 策略，GSI 不带（plat_sepolicy.cil 里没有 hal_wifi_default 这个类型）。
+; 下面按同一代模拟器 vendor 策略里编译出来的条目逐行展开，只保留本机用到的部分：
+; 域与属性归属、init 的过渡、supplicant 的 /data/vendor/wifi 许可。去掉的是
+; hostapd（本机还没有 AP 通路）与 HIDL 时代的 wifi keystore hwservice。
+(type hal_wifi_default)
+(typeattributeset domain (hal_wifi_default))
+(typeattributeset halserverdomain (hal_wifi_default))
+(typeattributeset hal_wifi (hal_wifi_default))
+(typeattributeset hal_wifi_server (hal_wifi_default))
+(roletype object_r hal_wifi_default)
+(type hal_wifi_default_exec)
+(typeattributeset file_type (hal_wifi_default_exec))
+(typeattributeset exec_type (hal_wifi_default_exec))
+(typeattributeset vendor_file_type (hal_wifi_default_exec))
+(roletype object_r hal_wifi_default_exec)
+(allow init hal_wifi_default_exec (file (read getattr map execute open)))
+(allow init hal_wifi_default (process (transition)))
+(allow hal_wifi_default hal_wifi_default_exec (file (read getattr map execute open entrypoint)))
+(dontaudit init hal_wifi_default (process (noatsecure)))
+(allow init hal_wifi_default (process (siginh rlimitinh)))
+(typetransition init hal_wifi_default_exec process hal_wifi_default)
+
+(type hal_wifi_supplicant_default)
+(typeattributeset domain (hal_wifi_supplicant_default))
+(typeattributeset netdomain (hal_wifi_supplicant_default))
+(typeattributeset halclientdomain (hal_wifi_supplicant_default))
+(typeattributeset hal_nlinterceptor_client (hal_wifi_supplicant_default))
+(typeattributeset halserverdomain (hal_wifi_supplicant_default))
+(typeattributeset hal_wifi_supplicant (hal_wifi_supplicant_default))
+(typeattributeset hal_wifi_supplicant_server (hal_wifi_supplicant_default))
+(roletype object_r hal_wifi_supplicant_default)
+(type hal_wifi_supplicant_default_exec)
+(typeattributeset file_type (hal_wifi_supplicant_default_exec))
+(typeattributeset exec_type (hal_wifi_supplicant_default_exec))
+(typeattributeset vendor_file_type (hal_wifi_supplicant_default_exec))
+(roletype object_r hal_wifi_supplicant_default_exec)
+(allow init hal_wifi_supplicant_default_exec (file (read getattr map execute open)))
+(allow init hal_wifi_supplicant_default (process (transition)))
+(allow hal_wifi_supplicant_default hal_wifi_supplicant_default_exec (file (read getattr map execute open entrypoint)))
+(dontaudit init hal_wifi_supplicant_default (process (noatsecure)))
+(allow init hal_wifi_supplicant_default (process (siginh rlimitinh)))
+(typetransition init hal_wifi_supplicant_default_exec process hal_wifi_supplicant_default)
+
+; /data/vendor/wifi 的数据类型由 vendor 策略自己声明：平台策略里只有 wifi_data_file
+; 与 wpa_socket，wpa_data_file 属于 vendor 侧（AOSP 的 system/sepolicy/vendor 那套），
+; 所以这里补上类型、属性归属与 supplicant 需要的三项许可。
+(type wpa_data_file)
+(roletype object_r wpa_data_file)
+(typeattributeset file_type (wpa_data_file))
+(typeattributeset data_file_type (wpa_data_file))
+(allow hal_wifi_supplicant_default wpa_data_file (dir (ioctl read write create getattr setattr lock rename open watch watch_reads add_name remove_name reparent search rmdir)))
+(allow hal_wifi_supplicant_default wpa_data_file (file (ioctl read write create getattr setattr lock append map unlink rename open watch watch_reads)))
+(allow hal_wifi_supplicant_default wpa_data_file (sock_file (ioctl read write create getattr setattr lock append map unlink rename open watch watch_reads)))
+(allow hal_wifi_supplicant_default proc_net_type (file (write)))
+(allow hal_wifi_supplicant_default device_logging_prop (file (read getattr map open)))
+(dontaudit hal_wifi_supplicant_default wifi_data_file (dir (search)))
+
+; wifi HAL 实测补的两条。模拟器的参考实现在 wifi_initialize 里建一个 NETLINK_ROUTE
+; 的 socket 读链路统计（device/generic/goldfish/wifi/wifi_hal/netlink.cpp），平台策略
+; 只给 hal_wifi 属性的 netlink_socket 与 netlink_generic_socket 创建许可，route 这一类
+; 没给，实测 wifi_initialize 直接返回 UNKNOWN，日志是
+;   Failed to create netlink socket: Permission denied
+;   Failed to retrieve global handle
+; 另一条是它读的接口组合调试属性，平台策略把这条放在 userdebug_or_eng() 块里，
+; user 构建整块被省略。
+(allow hal_wifi_default self (netlink_route_socket (create bind read write getattr setopt getopt nlmsg_read)))
+(allow hal_wifi_default persist_vendor_debug_wifi_prop (file (read getattr map open)))
+
+; 参考实现启动时把静态的 "1.0" 写进 vendor.wlan.driver.version 与
+; vendor.wlan.firmware.version 两个属性（它的 getFirmwareVersion 桩），平台默认策略
+; 不给 vendor HAL 写 vendor_default_prop，实测两条 set 都被拒。
+(allow hal_wifi_default vendor_default_prop (property_service (set)))
+
+; 传感器：SSC HAL 与 hexagonrpcd。
+;
+; 平台策略把 hal_sensors 与 hal_sensors_server 两个属性给了 sensorservice 与
+; system_server，add_service 与 binder_call 在 private/hal_sensors.te 里，但 vendor
+; 侧的实现域与 exec 类型要自己声明。四个传感器都从 QRTR 上的 SSC 服务读数，
+; 因此 HAL 需要 AF_QIPCRTR socket 的建、读写与收发许可。
+(type hal_sensors_default)
+(typeattributeset domain (hal_sensors_default))
+(typeattributeset halserverdomain (hal_sensors_default))
+(typeattributeset hal_sensors (hal_sensors_default))
+(typeattributeset hal_sensors_server (hal_sensors_default))
+(roletype object_r hal_sensors_default)
+(type hal_sensors_default_exec)
+(typeattributeset file_type (hal_sensors_default_exec))
+(typeattributeset exec_type (hal_sensors_default_exec))
+(typeattributeset vendor_file_type (hal_sensors_default_exec))
+(roletype object_r hal_sensors_default_exec)
+(typetransition init hal_sensors_default_exec process hal_sensors_default)
+(allow init hal_sensors_default_exec (file (read getattr map execute open)))
+(allow init hal_sensors_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_sensors_default (process (noatsecure)))
+(allow hal_sensors_default hal_sensors_default_exec (file (read getattr map execute open entrypoint)))
+; 框架把 Event FMQ 的 fd 通过 binder 传下来；平台策略只给了 appdomain 与 hal_allocator
+; 的 fd use，system_server 需要单独一条。
+; memfd 在 system_server 的 tmpfs 里，标签是 system_server_tmpfs；只拿到 fd
+; 不够，HAL 要 mmap 它才能建出 MessageQueue。缺这一条时 initialize 在参数
+; 解包阶段就被拒，postEvent 永远拿到空的队列，传感器只有 active 没有数据。
+(allow hal_sensors_default system_server (fd (use)))
+(allow hal_sensors_default system_server_tmpfs (file (read write getattr map)))
+(allow hal_sensors_default self (qipcrtr_socket (create bind connect read write getattr setopt getopt sendto recvfrom)))
+
+; hexagonrpcd 替 SDSP 固件读写传感器配置与注册表，并提供 fastrpc 反向隧道。
+; 它只读 vendor 侧的配置，写 persist 上的注册表；stdio 进内核日志。
+(type hexagonrpcd)
+(typeattributeset domain (hexagonrpcd))
+(roletype object_r hexagonrpcd)
+(type hexagonrpcd_exec)
+(typeattributeset file_type (hexagonrpcd_exec))
+(typeattributeset exec_type (hexagonrpcd_exec))
+(typeattributeset vendor_file_type (hexagonrpcd_exec))
+(roletype object_r hexagonrpcd_exec)
+(typetransition init hexagonrpcd_exec process hexagonrpcd)
+(allow init hexagonrpcd_exec (file (read getattr map execute open)))
+(allow init hexagonrpcd (process (transition siginh rlimitinh)))
+(dontaudit init hexagonrpcd (process (noatsecure)))
+(allow hexagonrpcd hexagonrpcd_exec (file (read getattr map execute open entrypoint)))
+(allow hexagonrpcd vendor_file (dir (search getattr open read)))
+(allow hexagonrpcd vendor_configs_file (dir (search getattr open read)))
+(allow hexagonrpcd vendor_configs_file (file (read getattr map open)))
+(allow hexagonrpcd kmsg_device (chr_file (open read write getattr)))
+; stdio_to_kmsg 打开的节点是 /dev/kmsg_debug，由 init 在 /dev 这个 tmpfs 上用 mknod
+; 建出，标签落在挂载点默认的 tmpfs 类型上，与 /dev/kmsg 的 kmsg_device 无关。缺这条
+; 写许可时 hexagonrpcd 的整段输出被丢弃，退出码 4 无从解释。
+(allow hexagonrpcd tmpfs (chr_file (open write getattr)))
+; hexagonrpcd 按 remoteproc 节点的 compatible 认出 DSP 名字，缺读许可时它直接退出。
+(allow hexagonrpcd sysfs (file (open read getattr)))
+
+; FastRPC 的 char 设备由内核创建，标签在 vendor_file_contexts 里。
+; 节点由 ueventd 按 vendor_file_contexts 建出，平台侧只给 dev_type 的 chr_file 发
+; create/setattr，所以这个类型需要挂进 dev_type，否则 /dev/fastrpc-sdsp 根本建不出来。
+(type fastrpc_device)
+(typeattributeset dev_type (fastrpc_device))
+(roletype object_r fastrpc_device)
+(allow hexagonrpcd fastrpc_device (chr_file (open read write getattr ioctl map)))
+
+; persist 上的传感器注册表。原厂盘上带的是 HarmonyOS 的类型，本机策略里没有，
+; restorecon 会按 vendor_file_contexts 改成 dby_persist_sensors_file。
+(type dby_persist_sensors_file)
+(roletype object_r dby_persist_sensors_file)
+(typeattributeset file_type (dby_persist_sensors_file))
+(typeattributeset data_file_type (dby_persist_sensors_file))
+(allow hexagonrpcd mnt_vendor_file (dir (search getattr open read)))
+; persist 的挂载点是 /mnt/vendor/persist，标签为平台的 mnt_vendor_file。平台策略只对
+; tmpfs、metadata_file、sysfs 一类固定类型发 mounton，缺这一条时 mount_all 以
+; EACCES 失败，注册表整棵树不存在。domain.te 的 neverallow 把 init 排除在外。
+(allow init mnt_vendor_file (dir (mounton)))
+(allow hexagonrpcd dby_persist_sensors_file (dir (open read getattr search write add_name remove_name reparent setattr)))
+(allow hexagonrpcd dby_persist_sensors_file (file (open read write getattr setattr create rename unlink lock append map)))
+
+; 蓝牙：GSI 没有 IBluetoothHci/default 的 vendor 实现，内核的 hci0 由 hci_qca 拉起。
+; 服务二进制由本项目的 bluetooth-hal 导入产物提供（AOSP 的 AIDL 参考实现），经 mgmt
+; netlink 找控制器、再绑 HCI user channel。平台策略已给出这个 HAL 需要的大部分：
+; private/hal_bluetooth.te 里有 hal_bluetooth_server 对 hal_bluetooth_service 的注册、
+; hal_bluetooth_client（bluetooth 域的蓝牙栈）的查找与 binder 调用，以及 capability
+; net_admin、sysfs、uhid_device 与 hci_attach_dev 的许可。这里补域与属性归属、init 的
+; 过渡、bluetooth_socket 的建与读写，以及 rfkill 节点。
+(type dby_rfkill_device)
+(typeattributeset dev_type (dby_rfkill_device))
+(roletype object_r dby_rfkill_device)
+
+(type hal_bluetooth_default)
+(typeattributeset domain (hal_bluetooth_default))
+(typeattributeset halserverdomain (hal_bluetooth_default))
+(typeattributeset hal_bluetooth (hal_bluetooth_default))
+(typeattributeset hal_bluetooth_server (hal_bluetooth_default))
+(roletype object_r hal_bluetooth_default)
+(type hal_bluetooth_default_exec)
+(typeattributeset file_type (hal_bluetooth_default_exec))
+(typeattributeset exec_type (hal_bluetooth_default_exec))
+(typeattributeset vendor_file_type (hal_bluetooth_default_exec))
+(roletype object_r hal_bluetooth_default_exec)
+(typetransition init hal_bluetooth_default_exec process hal_bluetooth_default)
+(allow init hal_bluetooth_default_exec (file (read getattr map execute open)))
+(allow init hal_bluetooth_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_bluetooth_default (process (noatsecure)))
+(allow hal_bluetooth_default hal_bluetooth_default_exec (file (read getattr map execute open entrypoint)))
+; AOSP 的 system/sepolicy/vendor/hal_bluetooth_default.te 给的是 bt_device 与
+; bluetooth_socket 两类。本机控制器挂在 serdev 上，没有 /dev/vhci，socket 这条才是
+; 必需的：NetBluetoothMgmt 先建 AF_BLUETOOTH 的 mgmt 控制 socket 读索引表，再按
+; HCI_CHANNEL_USER 绑一个把 H4 报文直接交给蓝牙栈。
+(allow hal_bluetooth_default self (bluetooth_socket (create bind read write)))
+; 参考实现先 property_get("vendor.ser.bt-uart") 读串口，缺省时回落到 /dev/hvc5。
+; 本机进入 mgmt 分支，但这次读取仍会碰 vendor_default_prop。
+(allow hal_bluetooth_default vendor_default_prop (file (read getattr map open)))
+; 软阻断的开关。节点标签在 vendor_file_contexts，ueventd.rc 把属主改成 bluetooth。
+(allow hal_bluetooth_default dby_rfkill_device (chr_file (open read write getattr ioctl)))
+
+; 图形栈的枚举侧：SystemServer 的 GpuService 在开机时枚举 Vulkan 设备，驱动名来自
+; ro.hardware.vulkan（platform 的 property_contexts 把 ro.hardware.* 归
+; vendor_default_prop），渲染节点在 /dev/dri。平台策略没给 gpuservice 这两个读取，
+; 它枚举到 0 个设备（dumpsys gpu 的 GPU memory map 为空、cmd gpu vkjson 的 devices 为空）。
+(allow gpuservice vendor_default_prop (file (read getattr map open)))
+(allow gpuservice gpu_device (dir (read getattr open search)))
+; Mesa 在 Android 上把每个 os_get_option 选项映射成 vendor.mesa.* 属性（TU_DEBUG、
+; MESA_LOG 等），读不到时只打 “Access denied finding property” 并回落默认值。
+; SurfaceFlinger 的进程里运行的就是 turnip，调试开关得让它读到这类属性。
+(allow surfaceflinger vendor_default_prop (file (read getattr map open)))
+; 设备枚举本身要过 sysfs。Vulkan 运行时列物理设备时经 libdrm 的 drmGetDevices2()，
+; 它读 /sys/class/drm/ 下的符号链接，再逐级进 /sys/devices/platform/ae00000.display-subsystem/
+; 解析，每一级目录都要 dir search。这条缺时 SurfaceFlinger 在 init 阶段直接
+; “Could not find any physical devices, bailing”，turnip 侧只来得及打出
+; “Created an instance”，ANGLE 随后的 eglInitialize 报 Internal Vulkan error (-3)。
+(allow surfaceflinger sysfs_gpu (dir (search open read getattr)))
+(allow gpuservice sysfs_gpu (dir (search open read getattr)))
+; 应用进程也要过这一层：system_app、untrusted_app、platform_app 都在 appdomain 里。
+; 缺时 HWUI 的 EglManager::initialize() 拿不到 Vulkan 设备，RenderThread 在
+; libhwui.so 里 SEGV_MAPERR（fault addr 0x4600000020），设置、SystemUI 与
+; setupwizard 反复重启，界面出不来。
+(allow appdomain sysfs_gpu (dir (search open read getattr)))
+
+; [OEM:OneUI] display quality 桩。Samsung 的 SystemServer 在
+; ActivityManagerService.systemReady() 里构造 SemDisplayQualityManagerService，它的
+; 构造函数在 main 线程上不带超时地等
+; vendor.samsung.hardware.displayquality.ISehDisplayQuality/default；服务缺席时
+; Watchdog 每 68 秒杀一次 system_server。域与服务类型都是本仓自建，平台策略里没有
+; 对应的 hal_* 属性，因此注册与查找两条规则按名字直写。
+;
+; 进程以 system 身份运行，与 health 那条一样从 init 过渡；服务名的标签在
+; vendor_service_contexts 里映射。
+(type hal_samsung_displayquality_default)
+(typeattributeset domain (hal_samsung_displayquality_default))
+(typeattributeset halserverdomain (hal_samsung_displayquality_default))
+(roletype object_r hal_samsung_displayquality_default)
+(type hal_samsung_displayquality_default_exec)
+(typeattributeset file_type (hal_samsung_displayquality_default_exec))
+(typeattributeset exec_type (hal_samsung_displayquality_default_exec))
+(typeattributeset vendor_file_type (hal_samsung_displayquality_default_exec))
+(roletype object_r hal_samsung_displayquality_default_exec)
+(typetransition init hal_samsung_displayquality_default_exec process hal_samsung_displayquality_default)
+(allow init hal_samsung_displayquality_default_exec (file (read getattr map execute open)))
+(allow hal_samsung_displayquality_default hal_samsung_displayquality_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_samsung_displayquality_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_samsung_displayquality_default (process (noatsecure)))
+(type hal_samsung_displayquality_service)
+(roletype object_r hal_samsung_displayquality_service)
+(allow hal_samsung_displayquality_default hal_samsung_displayquality_service (service_manager (add)))
+; servicemanager 的 binder 要求 call 与 transfer 两条：addService 是一次跨域
+; binder 传递，缺 transfer 时注册返回 -129，进程按 CHECK 失败 abort 并被 init 重启。
+(allow hal_samsung_displayquality_default servicemanager (binder (call transfer)))
+(allow system_server hal_samsung_displayquality_service (service_manager (find)))
+(allow system_server hal_samsung_displayquality_default (binder (call)))
+
+; 多色通知灯：PM8150L 的两路 LPG。平台 private/hal_light.te 已把 sysfs_leds 的
+; 读写与目录检索授给 hal_light 属性（预编译的 plat_sepolicy.cil 里是三条 allow），
+; 这里只补域与 exec 类型、init 的过渡，以及让本域进入 hal_light 属性。
+;
+; 名称扫描经 /sys/class/leds 的目录，属性读写经驱动在设备树里的真实路径。实测只有
+; /sys/class/leds 这一个类目录带 sysfs_leds（平台的 genfscon 只按 /class/leds 标那
+; 一个 inode），multi_index、multi_intensity 这些属性落回通用 sysfs：hal_light 的
+; 许可用不上，HAL 找不到多色灯就 abort，system_server 在 LightsService 里无限等。
+; 下面按两路 LPG 的真实路径标注子树。
+(genfscon sysfs "/devices/platform/soc@0/c440000.spmi/spmi-0/0-05/c440000.spmi:pmic@5:pwm/leds" (u object_r sysfs_leds ((s0) (s0))))
+(genfscon sysfs "/devices/platform/soc@0/c440000.spmi/spmi-0/0-05/c440000.spmi:pmic@5:led-controller@d300/leds" (u object_r sysfs_leds ((s0) (s0))))
+(type hal_light_default)
+(typeattributeset domain (hal_light_default))
+(typeattributeset halserverdomain (hal_light_default))
+(typeattributeset hal_light (hal_light_default))
+(typeattributeset hal_light_server (hal_light_default))
+(roletype object_r hal_light_default)
+(type hal_light_default_exec)
+(typeattributeset file_type (hal_light_default_exec))
+(typeattributeset exec_type (hal_light_default_exec))
+(typeattributeset vendor_file_type (hal_light_default_exec))
+(roletype object_r hal_light_default_exec)
+(typetransition init hal_light_default_exec process hal_light_default)
+(allow init hal_light_default_exec (file (read getattr map execute open)))
+(allow init hal_light_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_light_default (process (noatsecure)))
+(allow hal_light_default hal_light_default_exec (file (read getattr map execute open entrypoint)))
+
+; 震动：HAL 经 evdev 的 FF_RUMBLE 控制 gpio-vibrator。平台只给 hal_vibrator 访问
+; sysfs_vibrator，没有 /dev/input 的许可，这里补设备节点的打开、读写与 ioctl，
+; 以及 /dev/input 目录的检索（按名字扫描 event 节点）。
+(type hal_vibrator_default)
+(typeattributeset domain (hal_vibrator_default))
+(typeattributeset halserverdomain (hal_vibrator_default))
+(typeattributeset hal_vibrator (hal_vibrator_default))
+(typeattributeset hal_vibrator_server (hal_vibrator_default))
+(roletype object_r hal_vibrator_default)
+(type hal_vibrator_default_exec)
+(typeattributeset file_type (hal_vibrator_default_exec))
+(typeattributeset exec_type (hal_vibrator_default_exec))
+(typeattributeset vendor_file_type (hal_vibrator_default_exec))
+(roletype object_r hal_vibrator_default_exec)
+(typetransition init hal_vibrator_default_exec process hal_vibrator_default)
+(allow init hal_vibrator_default_exec (file (read getattr map execute open)))
+(allow init hal_vibrator_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_vibrator_default (process (noatsecure)))
+(allow hal_vibrator_default hal_vibrator_default_exec (file (read getattr map execute open entrypoint)))
+(allow hal_vibrator_default input_device (dir (search open read getattr)))
+(allow hal_vibrator_default input_device (chr_file (open read write getattr ioctl map)))

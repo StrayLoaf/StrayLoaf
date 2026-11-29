@@ -1,0 +1,38 @@
+# 内核命令行。阶段一由 U-Boot 环境变量传入，阶段二写入 boot.img 头部。
+#
+# 参数来自实验阶段实测可用的原厂命令行，去掉 4.19 内核特有的项：
+# - earlycon 指向板载 GENI 串口，接上串口时读内核最早期的一段输出。console= 只留
+#   dbyfb，不挂 ttyMSM0：这块板子没有引出的串口，而串口 console 是同步输出，
+#   115200 下每字节约 87 微秒，一次启动的 289 KiB 日志要发 25 秒，内核初始化与
+#   first-stage 的模块加载全被这段时间占据。接串口调试时把 console=ttyMSM0,115200n8
+#   加回本行即可；
+# - console=dbyfb 是 init/dby-fb.c 里的旧式 console，直接写 U-Boot 留下的帧缓冲。
+#   旧式 console 在非 RT 内核上由 printk 调用者同步执行，屏幕内容与内核进度
+#   一致；GKI 关掉了 VT 与 fbcon，tty0 收不到任何日志；
+# - panic=0 让内核停在 panic 现场。GKI 的 CONFIG_PANIC_TIMEOUT=-1 表示 panic
+#   后立即 emergency_restart，复位会把屏幕上的现场一起冲掉；
+# - ignore_loglevel 让早期日志直接输出，ABL 会追加 loglevel=0；
+# - log_buf_len=2M 扩大 log buffer。GKI 默认 128 KiB（LOG_BUF_SHIFT=17），
+#   装不下 94 个模块加 initcall 的启动日志，落盘时尾部会被覆盖；
+# - printk.devkmsg=on 关闭 /dev/kmsg 用户态写入的限流。内核默认按 10 条 / 5 秒
+#   丢弃超额记录，first-stage init 的 "Loading module" 与 LOG(FATAL) 都在同一个
+#   窗口里，日志里只留下前五条模块记录，真正的失败原因看不到；
+# - rawdump_log.partuuid 启用 init/rawdump-log.c：内核线程按 GPT 分区 UUID 定位
+#   rawdump，周期把 log buffer 快照写到分区开头。UUID 来自 dumps/gpt/printgpt.txt，
+#   不依赖随 probe 顺序变动的块设备名；
+# - rawdump_log.devdump=1 是排查设备节点用的开关，复位前把 /dev 的目录内容、
+#   /dev/block/by-name 的解析结果与各块设备的 sysfs 路径打进日志。平时不开，
+#   需要在 boot 切片的 cmdline_files 里临时加一行。
+# - irqchip.gicv3_pseudo_nmi=1 让 PMU 中断经 GIC 的伪 NMI 通路。硬件锁死的
+#   perf 检测靠它：arm_pmu_irq_is_nmi() 为假时 watchdog_perf 在 probe 阶段直接
+#   打印 "Perf NMI watchdog permanently disabled"，任何 CPU 关中断自旋都不会
+#   有报告。配 ../_shared/fragments/board-lockup.fragment 使用，见该文件头；
+# - watchdog_thresh=5 把硬锁死阈值降到 5 秒、软锁死降到 10 秒（软锁死是两倍
+#   thresh）。Android 的 watchdogd 十秒超时之后没人喂，硬件复位会比默认的
+#   10/20 秒检测早到，2026-11-29 那轮就是这样错过了全部检测窗口。
+# - selinux 经 bootconfig（androidboot.selinux），不写在这里。
+# - firmware_class.path 把 /vendor/firmware 插到固件搜索路径最前：首阶段 ramdisk
+#   里的 /lib/firmware 在切换根之后不可达，触摸 AFE 与蓝牙 NVM 都在第二阶段加载。
+#   早于切换根的消费者（GPU）仍能从 ramdisk 拿到，两处内容由 pantry 的固件条目
+#   一次铺出，ramdisk 覆盖层与 vendor 段各存一份。
+console=dbyfb earlycon=msm_geni_serial,0xa90000 irqchip.gicv3_pseudo_nmi=1 watchdog_thresh=5 panic=0 lpm_levels.sleep_disabled=1 swiotlb=2048 loop.max_part=7 cgroup.memory=nokmem,nosocket ignore_loglevel printk.devkmsg=on log_buf_len=2M rawdump_log.partuuid=dbd102bf-6c3c-ac6c-3e2b-5279ff512341 firmware_class.path=/vendor/firmware

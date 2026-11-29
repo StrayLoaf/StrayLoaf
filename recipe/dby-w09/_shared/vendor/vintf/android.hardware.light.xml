@@ -1,0 +1,13 @@
+<!--
+    多色通知灯的 VINTF 声明。ILights 的 AIDL 版本为 2，实例名 default，
+    与平台 service_contexts 里的 android.hardware.light.ILights/default 对应。
+    内容与 AOSP 参考实现的 hardware/interfaces/light/aidl/default/lights-default.xml
+    一致。
+-->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.light</name>
+        <version>2</version>
+        <fqname>ILights/default</fqname>
+    </hal>
+</manifest>

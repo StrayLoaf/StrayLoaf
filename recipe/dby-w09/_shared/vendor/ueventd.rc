@@ -1,0 +1,35 @@
+# 内核按 misc 设备的默认值把 /dev/fastrpc-* 建出来，属主是 root:root 0600；
+# hexagonrpcd 以 system 身份运行（理由见 hexagonrpcd.rc），因此把这两个节点改成
+# system:system 0660。节点标签是 vendor_file_contexts 里的 fastrpc_device，属主变更
+# 由平台给 dev_type 的 setattr 许可放行。
+#
+# 文件位置是 /vendor/etc/ueventd.rc，ueventd 在冷启动前解析它（见
+# system/core/init/ueventd.cpp 的 first_stage_ueventd 与 ParseConfig）。
+
+/dev/fastrpc-sdsp	0660	system	system
+/dev/fastrpc-adsp	0660	system	system
+
+# 面板背光。驱动建出 backlight 类设备时 brightness 是 root:root 0644，composer HAL
+# 以 system:graphics 运行，写不进去。ueventd 按 class 设备名匹配这条规则，
+# 把同目录下的 brightness 改成 0660。
+/sys/class/backlight/*	brightness	0660	system	graphics
+
+# 蓝牙的软阻断开关。内核建 /dev/rfkill 时是 root:root 0600，参考实现以 bluetooth
+# 运行并打开它。打不开时只记一行日志，HCI user channel 照旧能建，但控制器就失去
+# 了运行时开关的能力，这里把属主改成 bluetooth。
+/dev/rfkill	0660	bluetooth	bluetooth
+
+# 四颗 TFA9874 在 /dev/i2c-3 上（0x34..0x37），由音频 HAL 的 SmartPa 直接读写。
+# 内核建出的 i2c-dev 节点是 root:root 0600，而 HAL 以 audioserver 运行（组里带
+# audio），因此把这条总线改成 root:audio 0660。SELinux 侧只放给 hal_audio_default，
+# 见 vendor_sepolicy.cil 的 speaker_amp_i2c_device。
+/dev/i2c-3	0660	root	audio
+
+# PM8150L 的红绿通知灯。LED 类属性由内核建为 root:root 0644，lights HAL 以
+# system 身份运行，需要写 brightness、multi_intensity 与 timer trigger 的三个参数。
+# 规则按 class 设备名匹配，与上面背光的写法相同。
+/sys/class/leds/multicolor:status	brightness	0660	system	system
+/sys/class/leds/multicolor:status	multi_intensity	0660	system	system
+/sys/class/leds/multicolor:status	trigger	0660	system	system
+/sys/class/leds/multicolor:status	delay_on	0660	system	system
+/sys/class/leds/multicolor:status	delay_off	0660	system	system

@@ -1,0 +1,13 @@
+# power 参考 HAL 的两个服务。与 APEX 自带的 rc 相比只有可执行文件路径不同：
+# APEX 版指向 /apex/com.android.hardware.power/bin/hw，这里把它们装在 /vendor 下。
+# 服务名、用户与组沿用 APEX 版，system_server 按 VINTF 声明的实例名查找。
+
+service vendor.power-default /vendor/bin/hw/android.hardware.power-service.example
+    class hal
+    user nobody
+    group system
+
+service vendor.power.stats-default /vendor/bin/hw/android.hardware.power.stats-service.example
+    class hal
+    user system
+    group system

@@ -1,0 +1,74 @@
+# 图形 HAL，铺进 vendor 镜像的 /vendor。
+#
+# 两个查找根：``graphics-root`` 是 AOSP 构建产物的 vendor 目录，``graphics-turnip``
+# 是 turnip 的 Vulkan ICD，后者不在前者的树里。四个入口（hwc3、allocator、turnip
+# 与 SwiftShader 的 Vulkan ICD）的 NEEDED 闭包已核对：libc、libm、libdl、liblog、
+# libbinder_ndk、libvndksupport、libnativewindow、libsync 由系统侧 LLNDK 提供，
+# 不在此列出；libz 不在 LLNDK 里，由 vendor-hal.list 那一条带进 /vendor/lib64。
+#
+# 三列：产物内路径、SELinux 标签、导入来源，第三列可省时按配方给出的顺序找。
+#
+# 标签分两类。服务二进制用各自的 hal_*_default_exec；凡是会在应用进程里被 dlopen 的
+# 库标 same_process_hal_file，其余 vendor_file。这一列需与平台策略一致：AOSP 的
+# system/sepolicy/vendor/file_contexts 已经把 /vendor/lib64 下的 libbase、libcutils、
+# libutils、libhardware、libhidlbase、libdmabufheap、libgralloctypes 与
+# android.hardware.graphics.* 标为 same_process_hal_file，本镜像的标签由清单
+# 生成，会覆盖平台那份，所以这里逐条对应。2026-11-24 实测：标成 vendor_file
+# 时 SystemUI 与 launcher 在 RenderThread 里读 /vendor/lib64/hw/vulkan.pastel.so 与
+# mapper.minigbm.so 被拒，依次 abort 成
+#   Failed to create context, error = EGL_NOT_INITIALIZED
+#   gralloc-mapper is missing
+# 应用进程没有图形可用，锁屏与桌面都起不来。
+#
+# libminigbm_gralloc.so 由 BoardConfig 里的 minigbm.platform=msm 编出，后端在编译期
+# 固定为 DRV_MSM，运行期按 DRM 驱动名匹配 msm。两份 Vulkan ICD 都在 lib64/hw 下：
+# vulkan.freedreno.so 是 Mesa 的 turnip，直接驱动 /dev/dri/renderD128，属性
+# ro.hardware.vulkan=freedreno 指向它；vulkan.pastel.so 是 SwiftShader 的 CPU 实现，
+# 留在镜像里供属性回退时使用，两者由 /vendor/build.prop 的二选一决定。
+# mapper.minigbm.so 是 gralloc4 mapper 的 stable-c 实现：libvulkan 的 WSI 先向 allocator
+# 拼 mapper 库后缀（minigbm），再用 AServiceManager_openDeclaredPassthroughHal 按 VINTF
+# 声明找 lib64/hw/mapper.<后缀>.so，因此这份清单片段不能少。
+bin/hw/android.hardware.composer.hwc3-service.drm	hal_graphics_composer_default_exec
+bin/hw/android.hardware.graphics.allocator-service.minigbm	hal_graphics_allocator_default_exec
+etc/init/hwc3-drm.rc	vendor_configs_file
+etc/init/allocator.rc	vendor_configs_file
+etc/vintf/manifest/hwc3-drm.xml	vendor_configs_file
+etc/vintf/manifest/allocator.xml	vendor_configs_file
+etc/vintf/manifest/mapper.minigbm.xml	vendor_configs_file
+lib64/hw/vulkan.freedreno.so	same_process_hal_file
+# turnip 导入应用进程的 BufferQueue buffer 时，要经 gralloc 拿 drm_fourcc、modifier
+# 与 plane 布局。mesa 的 u_gralloc 只认 gralloc0 模块（cros 后端）或 mapper HAL
+# （imapper4/5 后端，本 ICD 未编入），缺了它就到 fallback，导入失败。这里放 minigbm
+# 的 gralloc0 模块，由 ro.hardware.gralloc=minigbm 指过去（见 vendor-build.prop）；
+# 它依赖的 libminigbm_gralloc.so 也在本清单里。
+lib64/hw/gralloc.minigbm.so	same_process_hal_file
+lib64/hw/vulkan.pastel.so	same_process_hal_file
+lib64/hw/mapper.minigbm.so	same_process_hal_file
+lib64/libminigbm_gralloc.so	same_process_hal_file
+lib64/libminigbm_gralloc4_utils.so	vendor_file
+lib64/android.hardware.common-V2-ndk.so	same_process_hal_file
+lib64/android.hardware.drm.common-V1-ndk.so	vendor_file
+lib64/android.hardware.graphics.allocator-V2-ndk.so	same_process_hal_file
+lib64/android.hardware.graphics.allocator@2.0.so	same_process_hal_file
+lib64/android.hardware.graphics.allocator@3.0.so	same_process_hal_file
+lib64/android.hardware.graphics.allocator@4.0.so	same_process_hal_file
+lib64/android.hardware.graphics.common-V7-ndk.so	same_process_hal_file
+lib64/android.hardware.graphics.common@1.0.so	same_process_hal_file
+lib64/android.hardware.graphics.common@1.1.so	same_process_hal_file
+lib64/android.hardware.graphics.common@1.2.so	same_process_hal_file
+lib64/android.hardware.graphics.composer3-V4-ndk.so	same_process_hal_file
+lib64/android.hardware.graphics.mapper@2.0.so	same_process_hal_file
+lib64/android.hardware.graphics.mapper@2.1.so	same_process_hal_file
+lib64/android.hardware.graphics.mapper@3.0.so	same_process_hal_file
+lib64/android.hardware.graphics.mapper@4.0.so	same_process_hal_file
+lib64/drm_hwcomposer_atom_reporter.so	vendor_file
+lib64/libbase.so	same_process_hal_file
+lib64/libc++.so	same_process_hal_file
+lib64/libcutils.so	same_process_hal_file
+lib64/libdmabufheap.so	same_process_hal_file
+lib64/libdrm.so	same_process_hal_file
+lib64/libgralloctypes.so	same_process_hal_file
+lib64/libhardware.so	same_process_hal_file
+lib64/libhidlbase.so	same_process_hal_file
+lib64/libui.so	vendor_file
+lib64/libutils.so	same_process_hal_file

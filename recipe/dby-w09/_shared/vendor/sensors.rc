@@ -1,0 +1,10 @@
+# sensors HAL。四个传感器全部由 SDSP 固件访问，HAL 经 QRTR 与 SSC 通信。
+#
+# 服务在 SSC 未就绪时自己重试（Sensors::Create 最多等 60 秒），所以与
+# hexagonrpcd 的启动先后不敏感。class hal 在 post-fs-data 之后启动。
+
+service vendor.sensors-dby-w09 /vendor/bin/hw/android.hardware.sensors-service.dby-w09
+    class hal
+    user system
+    group system
+    shutdown critical

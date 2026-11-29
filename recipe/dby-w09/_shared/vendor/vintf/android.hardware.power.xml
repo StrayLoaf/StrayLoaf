@@ -1,0 +1,10 @@
+<!-- power HAL 的 VINTF 声明。内容与模拟器 power APEX 里的
+     etc/vintf/android.hardware.power.xml 一致，由 hardware/interfaces/power/aidl/default
+     生成；这里直接写明，省去在设备上解 APEX 一层。 -->
+<manifest version="9.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.power</name>
+        <version>6</version>
+        <fqname>IPower/default</fqname>
+    </hal>
+</manifest>

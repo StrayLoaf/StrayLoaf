@@ -1,0 +1,114 @@
+# 板级补丁序列
+#
+# 每行一个补丁文件名，相对本目录，自上而下依次应用。空行与 # 开头的行忽略。
+# 补丁以 ACK 分支的提交号为 base 生成，重新同步源码后按 series 顺序 git apply。
+#
+# 两类补丁放同一个序列：板级改动（驱动与设备树登记）与工具链兼容修正。
+# 后者通常是上游新版本 LLVM 新增警告导致的构建中断，改动只涉及主机工具。
+#
+# 阶段的推进方式：
+#   1. 对比上游板级内核树的修改与 mainline 7.3.4 原始文件，挑出板级改动本身；
+#   2. 按 ACK 6.18 的代码重写补丁，不直接套用 7.3.4 的 diff；
+#   3. 编译通过的补丁才写入 series。
+#
+# 设备树源文件不走补丁，放 dts/board/ 与 dts/android17-6.18/，由构建脚本复制进源码树。
+
+# clang 22 起 -Wunused-but-set-global 对 ORC 段落未启用时的 long_size 报错，
+# 与 CONFIG_WERROR=y 相撞导致主机工具 scripts/sorttable 编译失败。
+0001-sorttable-silence-unused-but-set-global.patch
+# 板级设备树引用了 mainline 后续版本才有的 psci、gpu_zap_shader、q6core 标签，
+# ACK 6.18 的 sm8250.dtsi 先补上标签，不改动节点内容。
+0002-dts-sm8250-add-board-labels.patch
+# 登记四个 DBY-W09 设备树目标。设备树源文件本体不走补丁，由 dts/ 目录复制。
+0003-dts-qcom-register-dby-w09.patch
+# 面板驱动增加 190_20d 面板的初始化命令流与上电顺序，来自厂商设备树。
+0004-drm-panel-nt36523-add-190-20d-panel.patch
+# DSI PHY 的四处板级改动：数字顶层与 PLL 同时上下电；PLL 的启动判定以
+# PLL_CNTRL 的使能位为准，PHY 使能写完复位后同步影子标志；restore_state
+# 在 PHY 复位之后重新启动并等锁，像素 RCG 才拿得到源时钟；从 PHY 读主 PHY
+# 位时钟时，在它自己的上电末尾回写被复位掉的分频与 DSICLK_SEL，并补回
+# CMN_CTRL_3 与 RBUF_CTRL。从 PHY 使用自身 PLL 的路径保留，仅在设备树声明
+# qcom,dsi-phy-own-pll 时生效。
+0005-drm-dsi-phy-7nm-own-pll.patch
+# N9Z 触摸控制器：无自带固件，每次亮屏后由驱动下载 AFE 固件，通过 drm_panel_follower 跟随面板。
+0006-input-touchscreen-add-novatek-n9z.patch
+# RT8555 背光升压驱动。
+0007-backlight-add-rt8555.patch
+# PM8150B 电池与充电器，以及 MT5727 无线供电驱动。
+0008-power-supply-add-mt5727-and-pm8150b-battery.patch
+# 音频链路：q6core 的自定义拓扑注册与 SMMU SID、q6afe 的 V3 参数与共享内存块、
+# q6adm 的 V8 打开与 PP 块、q6routing 的拓扑选择与四声道上混、TDM 位时钟，
+# 以及 APR 报文记录器。
+0009-asoc-qcom-port-dby-w09-audio-chain.patch
+# 阶段一的面板日志通道：GKI 关掉了 VT 与 fbcon，DRM_MSM 是模块，唯一的日志出口
+# 是 DRM 客户端日志。drm_log 走 nbcon、在独立打印线程里绘制，实测比内核进度
+# 落后约 0.3 秒，且系统在 0.5 秒左右整体停住。这里直接往 U-Boot 留下的帧缓冲
+# 写字的旧式 console（非 RT 内核上由 printk 调用者同步执行），配一个 200 ms 的
+# 存活方块。内核命令行用 console=dbyfb 指定该 console，见 boot/cmdline。
+0010-init-add-panel-fb-console.patch
+# 阶段一的日志落盘：first-stage init 出错走 reboot(2)，panic=0 拦不住，屏幕
+# 内容随 U-Boot 重绘菜单丢弃。pstore/blk 在这条链路上用不了（无 devtmpfs、
+# UFS 不提供 panic_write），改由 late_initcall 起的内核线程周期把 log buffer
+# 快照写到 rawdump 分区，目标分区按 GPT 分区 UUID 查找。命令行用
+# rawdump_log.partuuid= 启用，回读由 taste 的检查项执行。
+0011-init-add-rawdump-log.patch
+# TEE 接入的探针：qcom_scm 的成功日志之后，按候选表逐个发 APP_LOOKUP，把
+# keymaster TA 的名字与是否由 bootloader 装入一次打全。名字表可由命令行覆盖
+# （qcom_scm.probe_apps=），结果由 taste 的检查项核对。
+0012-qseecom-add-app-probe.patch
+# 监听者三件套与原始应答透传：CAF 的 QSEECOM 靠 incomplete 与 blocked-on-listener
+# 两种应答把 TA 的安全存储请求交给用户态，上游只折叠成 -EIO。这里补上注册、注销、
+# 回应答、继续四条调用，并把应答结构体与 result 数值移到公开头文件，供字符设备使用。
+0013-qseecom-add-listener-channel.patch
+# /dev/qseecom 字符设备：lookup / send / 监听者四个 ioctl。请求与应答、监听者共享
+# 缓冲区都由 qcom_tzmem 分配并在内核侧复制，用户态不映射 TZ 内存。
+0014-qseecom-add-char-device.patch
+# 通道冒烟：命令行给 qcom_scm.probe_send=1 时，向探到的 TA 发一条 KM_GET_VERSION
+# （LE32 命令字 0x200），把应答前四个字打进日志。用于在自写守护就绪前
+# 验证请求与应答缓冲区、TA 线格式与 TZ 的应答路径。
+0015-qseecom-add-send-smoke.patch
+# PRNG 时钟探测（保留作回归探针）。tz.img 的 0x1c05495c 在读随机数前使能
+# gcc_prng_ahb_clk，失败就返回 0x10000a，TA 侧随即报 -49。实测（smoke-14）
+# 该时钟在探针运行前就已被使能（clk_summary 的消费者为 rng@793000），HLOS
+# 再持有一份不改变结果，因此 HLOS 侧的解释已经排除。这里新增 PRNG_CLK 一个
+# ioctl（on/off/status），每轮记录时钟与 PRNG 状态寄存器，便于发现变化；时钟
+# 与寄存器来自设备树的 rng 节点，不写死平台常量。若后续确定无需再观察，
+# 这个补丁可随探针一起去掉。
+0016-qseecom-add-prng-clock-probe.patch
+# DSI 命令不再等帧边界。6G v1.2 起 TRIG_CTRL 带 BLOCK_DMA_WITHIN_FRAME，
+# 命令 DMA 由硬件落在帧内；原厂 dsi_ctrl_wait_for_video_done() 对 2.2 以上
+# 的控制器直接返回。主线继续等，面板初始化的 179 条命令各占一个帧周期，
+# 双路上累计十秒以上，hwc 的首次 setPowerMode 一直不返回，SurfaceFlinger
+# 停在初始化，屏幕因此没有内容。
+0017-drm-dsi-skip-video-frame-wait.patch
+# U-Boot 交接后由 DRM 全权接管：DPU 上电、catalog 就绪之后，SMMU 域建立之前
+# 停掉继承的 timing engine。U-Boot 的扫描源 0x9c000000 在 msm 的 SMMU 域里
+# 没有映射，每条读像素都触发 context fault，风暴会拖住面板初始化的命令 DMA。
+0018-drm-dpu-stop-inherited-scanout.patch
+# 蓝牙笔的 HID 桥：M-Pencil 的压力与笔身轻点在 BLE HID 的 0x55 与 0x02
+# 报文里，坐标来自 novatek-n9z 的 SPI 扫描帧。驱动不创建 input 设备，
+# 把两个字段交给触摸驱动合成，并用笔的连接与断开来切换 HPP3.0 会话。
+0019-hid-add-huawei-pencil.patch
+# soc0 的平台属性：主线 socinfo 驱动只把 hw_platform、platform_subtype、
+# platform_subtype_id 与 platform_version 放进 debugfs，而传感器固件的
+# sns_registry 按下游的名字读 /sys/devices/soc0 下这四个文件，并与 ODM
+# 传感器配置里的 config.hw_platform 比对。这里把下游的名称表与四项属性
+# 补到 soc0 设备上，属性组走 soc_device_attribute 的 custom_attr_group。
+0020-socinfo-expose-platform-attributes.patch
+# 面板自适应像素增益的运行时开关：页 0x24 的 0x55 是 Novatek 这一路（初始化序列
+# 写 0B 0B 打开），原厂没给注释。画面发白是否来自它，要用一次开机当场对照，
+# 所以暴露成 /sys/module/panel_novatek_nt36523/parameters/acl，默认 1 保持原行为。
+0021-drm-panel-nt36523-add-acl-switch.patch
+# ACK 6.18 的 leds-qcom-lpg 只把 LED_COLOR_ID_RGB 当多通道处理，7.3.4 起才同时
+# 接受 LED_COLOR_ID_MULTI。板级设备树的 multi-led 写的是后者，且没有 reg 属性，
+# 按 6.18 的判据会走单通道分支，lpg_parse_channel() 读不到 reg 返回 -EINVAL，
+# LPG probe 失败，PWM chip 与 multicolor 通知灯都不出现。补丁让两个数值等价，
+# 与 7.3.4 的行为一致，设备树保持 mainline 写法。
+0022-leds-qcom-lpg-accept-multi-color.patch
+# GPU 域的 gcc_gpu_memnoc_gfx_clk、gcc_gpu_snoc_dvm_gfx_clk 与 gpu_cc_cxo_clk
+# 在 GCC 注册时被 ACK 的 hold boot state 路径使能，而此刻 GPU 的 GDSC 还没上电，
+# halt 位读不到 on，clk_branch_wait 走 WARN 分支。每次命中都打一整份寄存器与调用
+# 栈，两份控制台（串口 115200 与面板帧缓冲）各输出一遍，实测把 first-stage 的
+# 模块加载从 7 秒拉到 16 秒。halt 判定与 -EBUSY 返回值保持不变，只把堆栈输出
+# 换成一行限速告警。
+0023-clk-branch-quiet-halt-warn.patch

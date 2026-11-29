@@ -1,0 +1,96 @@
+<!--
+    /vendor/etc/permissions 下的设备特性清单。
+
+    PackageManager 的 SystemConfig 会读 /system、/system_ext、/product、/vendor 与
+    /odm 各自的 etc/permissions，把其中的 <feature> 汇总成 hasSystemFeature() 的结果。
+    AOSP 的家用与手持设备骨架（build/make/target/product/full_base*.mk 引用
+    frameworks/native/data/etc/{handheld,tablet}_core_hardware.xml）把这份清单装到
+    $(TARGET_COPY_OUT_VENDOR)/etc/permissions/，属于 vendor 分区的职责；GSI 的
+    system 分区不带这两份文件，因此在 GSI 上运行时，device 的 vendor 镜像需自行提供。
+
+    本文件按 DBY-W09 的实际能力逐项声明，照抄 tablet_core_hardware.xml 会声明设备上
+    没有的麦克风，应用据此选择的功能会随之失效。
+
+    2026-11-25 02:1x 实测：vendor 侧不给这份清单时，设备只有 APK 与 APEX 自带的 11 条
+    特性，android.software.app_widgets 缺席，SystemServer 的 StartAppWidgetService 一段
+    因此跳过 AppWidgetService；launcher3 在 WidgetManagerHelper.allWidgetsSteam 里拿到
+    null 的 AppWidgetManager，widget 列表加载抛 NPE，每 5 秒被 ActivityManager 重启
+    一次，平板的三大金刚键随 launcher 的 Taskbar 反复消失与出现。
+
+    两条标了 [OEM:<ROM>] 的特性不是本机的真实能力，只为厂商 system 的启动依赖而声明。
+-->
+<permissions>
+    <!-- 框架侧提供的系统服务，与硬件无关，随 AOSP 框架一起可用 -->
+    <feature name="android.software.app_widgets" />
+    <feature name="android.software.home_screen" />
+    <feature name="android.software.input_methods" />
+    <feature name="android.software.backup" />
+    <feature name="android.software.print" />
+    <feature name="android.software.autofill" />
+    <feature name="android.software.secure_lock_screen" />
+    <feature name="android.software.picture_in_picture" />
+    <feature name="android.software.activities_on_secondary_displays" />
+    <feature name="android.software.cant_save_state" />
+    <feature name="android.software.managed_users" />
+    <feature name="android.software.device_admin" />
+    <feature name="android.software.controls" />
+
+    <!-- 屏幕与触摸：getevent -pl 里 ABS_MT_SLOT 的上限为 9，十点独立触点 -->
+    <feature name="android.hardware.touchscreen" />
+    <feature name="android.hardware.touchscreen.multitouch" />
+    <feature name="android.hardware.touchscreen.multitouch.distinct" />
+    <feature name="android.hardware.screen.portrait" />
+    <feature name="android.hardware.screen.landscape" />
+    <feature name="android.hardware.security.model.compatible" />
+
+    <!-- 音频输出：AudioFlinger 已带 AUDIO_DEVICE_OUT_SPEAKER 的混音线程 -->
+    <feature name="android.hardware.audio.output" />
+
+    <!-- 传感器：t1000 的加速度计与陀螺仪、mmc56x3x 的磁力计、tcs3408 的环境光，
+         四个都在 SDSP 固件里，经 sensors HAL 上报。自动旋转用加速度计，自动亮度
+         用环境光。 -->
+    <feature name="android.hardware.sensor.accelerometer" />
+    <feature name="android.hardware.sensor.gyroscope" />
+    <feature name="android.hardware.sensor.compass" />
+    <feature name="android.hardware.sensor.light" />
+
+    <!-- 无线：ath11k 的 wlan0 与 AIDL 的 wifi HAL、supplicant 已就位。本机没有
+         android.hardware.wifi.aware。
+
+         [OEM:HyperOS] android.hardware.wifi.direct 要声明：P2P 的虚接口在 vendor
+         侧还没实现，但 HyperOS 3 的 framework-res 把 config_enableWifiDisplay 开着，
+         DisplayManagerService 在 system_server 启动阶段构造 WifiDisplayAdapter，
+         缺这项特性时直接抛 RuntimeException("WiFi display was requested, but there
+         is no WiFi Direct feature")，system_server 原地 FATAL 重启，开机永远到不了
+         boot_completed（2026-11-28 实测，pudding 的 GSI）。RRO 盖不上：覆盖包由
+         OverlayManagerService 应用，那时 DisplayManagerService 早就构造完了。
+         代价是用得上投屏时它会失败，等 P2P 虚接口做完再回到精确声明。 -->
+    <feature name="android.hardware.wifi" />
+    <feature name="android.hardware.wifi.direct" />
+
+    <!-- 蓝牙：内核 hci0 由 hci_qca 拉起，vendor 侧有 IBluetoothHci/default 的 AIDL
+         实现。同一个控制器同时支持 BR/EDR 与 LE，因此两项都声明。 -->
+    <feature name="android.hardware.bluetooth" />
+    <feature name="android.hardware.bluetooth_le" />
+
+    <!-- [OEM:OneUI] 有线网络：本机没有以太网口，这一项是为了让 ConnectivityService
+         发布 "ethernet" 这个 binder。
+
+         package/modules/Connectivity 的 ConnectivityServiceInitializer 只在
+         hasSystemFeature(FEATURE_ETHERNET) 或 FEATURE_USB_HOST 为真时才注册
+         EthernetService；而 Samsung 的 SystemServer 无条件启动
+         com.android.server.ExtendedEthernetService，它在 onBootPhase(550) 里拿
+         getSystemService("ethernet") 并直接调 addInterfaceStateListener，拿不到
+         就是空指针（2026-11-29 实测，OneUI 16 的 X710 GSI）：
+
+           E SystemServiceRegistry: No service published for: ethernet
+           E System: java.lang.RuntimeException: Failed to boot service
+             com.android.server.ExtendedEthernetService: onBootPhase threw an
+             exception during phase 550
+
+         system_server 因此死在 boot phase 550，bootchecker 数满五次后复位。声明
+         FEATURE_USB_HOST 也能让这一项通过，但本机的 dwc3 现在是 peripheral-only
+         （dts 里 dr_mode），声明 usb.host 会连带影响 UsbManager 与依赖它的应用，
+         而以太网这项在没有网口时只是多一个连不上网的 NetworkAgent。 -->
+    <feature name="android.hardware.ethernet" />
+</permissions>

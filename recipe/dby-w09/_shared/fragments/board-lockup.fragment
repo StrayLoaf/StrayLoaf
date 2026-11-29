@@ -1,0 +1,33 @@
+# 锁死检测的追加 Kconfig 片段，临时加进配方的 build.fragments 再烘烤，不要并入
+# board.fragment：
+#
+#   fragments: [../_shared/fragments/board.fragment,
+#               ../_shared/fragments/board-lockup.fragment]
+#
+# 背景：2026-11-29 那一轮启动在 64.9 秒整机停摆，日志里没有 panic、没有 init 的
+# InitFatalReboot，连 rawdump_log 每秒一条的 scan 心跳也一并消失。同分区残留的上一
+# 次快照显示同一套镜像能运行到 1692 秒，因此这次停摆属于运行期的硬停。
+#
+# gki_defconfig 已经打开 LOCKUP_DETECTOR、SOFTLOCKUP_DETECTOR、HARDLOCKUP_DETECTOR
+# 与 DETECT_HUNG_TASK，默认的硬锁死实现是 buddy：每个 CPU 的 hrtimer 检查下一个
+# CPU 的计数有没有增长。它对「所有 CPU 同时不再进 hrtimer」的情形完全静默，与
+# 上面那轮的现场一致。perf 实现由本 CPU 的 PMU 中断触发，配合 pseudo-NMI 不受
+# DAIF 屏蔽，单个 CPU 关中断自旋时仍能打出自己的调用栈。
+#
+# CONFIG_HARDLOCKUP_DETECTOR_PERF 无交互提示，只能靠关掉 PREFER_BUDDY 推导，
+# 片段里不要直接写它。运行期还要给 irqchip.gicv3_pseudo_nmi=1，否则
+# arm_pmu_irq_is_nmi() 为假，watchdog_perf 在 probe 时直接打印
+# "Perf NMI watchdog permanently disabled" 并退出，两个实现都不会留下。
+# CONFIG_HARDLOCKUP_DETECTOR_PREFER_BUDDY is not set
+
+# 卡在不可中断睡眠里的任务要尽快报出来。默认 120 秒太长：整机被 I/O 卡住时，
+# Android 的 watchdogd 十秒内就没人喂，复位会先到，trace 根本来不及打，
+# 上一次的停摆就是这样错过了全部检测窗口。15 秒既短于任何看门狗复位，
+# 又长于 UFS、apexd 这类正常的长等待（本轮日志里单次 mount 最长 3.5 秒）。
+# 只打印不 panic：panic 路径会 smp_send_stop() 停掉其他 CPU，IRQs 也是关的，
+# 落盘线程再没有机会把 trace 写进分区，证据会一起消失。
+CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=15
+
+# 工作队列卡死的检测。锁死现场常见形态是 workqueue 的 worker 持有锁不放，
+# 而 workqueue 的状态只有这个看门狗会打（默认阈值 30 秒）。
+CONFIG_WQ_WATCHDOG=y

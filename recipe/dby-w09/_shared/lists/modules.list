@@ -1,0 +1,207 @@
+# 板级模块清单，由配方的 build.modules.list 引用，mix 按 modules.dep 求闭包后
+# 由 ramdisk.modules 打进 ramdisk。
+#
+# 每行一个模块名，用构建产物名并去掉 .ko 后缀。依赖模块在 mix 阶段按 modules.dep
+# 自动补齐，无须在此重复列举。
+#
+# 清单覆盖实机验证第一阶段（存储、显示、触摸、电源、诊断）与第二阶段的音频链路。
+# 新增驱动先在 board.fragment 打开 CONFIG，再在这里登记。
+
+# 引脚、PMIC 与电源域
+# qcom_rpmh、cmd-db 与 rpmhpd 已改为内建，不在模块清单里。
+#
+# PDC 要排在 pinctrl 之前：tlmm 节点的 wakeup-parent 指向 pdc，
+# pinctrl-msm 找不到 DOMAIN_BUS_WAKEUP 就返回 -EPROBE_DEFER，而整个板级的
+# i2c、spi、触摸、背光、按键都在等 pinctrl 这个 supplier。
+qcom-pdc
+# QFPROM 提供 GPU 的 gpu-speed-bin nvmem 单元，adreno 的 probe 等它。
+nvmem_qfprom
+pinctrl-msm
+pinctrl-sm8250
+# SPMI arbiter 建出总线与 pmic@0，qcom-spmi-pmic 才能 populate PMIC 的子节点，
+# 电源键、音量键、RTC、ADC 与 PMIC 稳压器都在那之后出现。
+spmi-pmic-arb
+qcom-spmi-pmic
+pinctrl-spmi-gpio
+pinctrl-spmi-mpp
+qcom_spmi-regulator
+# PON 的 probe 生成 pwrkey 与 resin 子设备，pm8941-pwrkey 由后面“输入与电源事件”
+# 一节加载。
+qcom-pon
+smd-rpm
+# IPCC 是 smp2p 的中断控制器，sm8250.dtsi 的 smp2p 节点用 interrupts-extended
+# 指向它。它需要先于 smp2p 注册，否则后者的 platform_get_irq 永远拿不到中断。
+qcom-ipcc
+# smem 的互斥量来自 tcsr_mutex，驱动名 qcom_hwspinlock；它缺席时 smem probe 失败，
+# smp2p 与 glink 都拿不到 SMEM 分区。
+qcom_hwspinlock
+smp2p
+rpm-proc
+qmi_helpers
+qcom_common
+qcom_pd_mapper
+qcom_pdr_msg
+qcom_pil_info
+# qrtr 要在 qcom_q6v5 之前：q6v5 的 sysmon 子设备在 probe 时调 qmi_handle_init()，
+# 那里直接创建 AF_QIPCRTR 套接字。地址族由 qrtr 模块注册，模块未加载时创建失败，
+# sysmon 丢掉 handle，q6v5_pas 报 “failed to initialize qmi handle” 并释放 adsp
+# 与 slpi。qrtr-smd 是 glink 上的 “IPCRTR” 通道（rpmsg 驱动名 qcom_smd_qrtr），
+# SSC 服务靠它出现在 QRTR 上，因此跟 qcom_glink_smem 排在一起。
+qrtr
+qcom_q6v5
+qcom_q6v5_pas
+# glink 与 sysmon 是 q6v5 之后的通信层，APR 与 QRTR 经 glink 的
+# rpmsg 端点传递；fastrpc 给 SLPI 提供用户态调用通道。提供者排在消费者之前。
+qcom_glink_smem
+qrtr-smd
+# qrtr-mhi 把 MHI 的 IPCR 通道桥成 QRTR 端点，无线芯片的 WLFW 服务从这里出现；
+# 它需要先于 ath11k 查找服务加载。
+qrtr-mhi
+qcom_sysmon
+fastrpc
+mdt_loader
+icc-rpmh
+qnoc-sm8250
+
+# 总线
+i2c-qcom-geni
+spi-geni-qcom
+
+# 输入与电源事件
+pm8941-pwrkey
+qcom-spmi-adc5
+qcom-vadc-common
+# ERM 转子马达的 gpio-vibrator 驱动。对象名是 gpio-vibra，模块名即
+# gpio-vibra；input-ff-memless 已内建，不在清单里。
+gpio-vibra
+
+# 触摸与背光
+novatek-n9z
+hid-huawei-pencil
+rt8555
+
+# 充电与无线供电
+pm8150b_battery
+mt5727
+
+# 指示灯与闪光灯：PM8150L 的 LPG 三通道与闪光模块。两个驱动都挂在这块
+# PMIC 的 SPMI 设备上，qcom-spmi-pmic 排在清单前部，依赖已就位。
+leds-qcom-lpg
+leds-qcom-flash
+
+# 显示与 GPU：provider 排在消费者之前，dispcc/gpucc/refgen 注册完成后 msm
+# 的 component 才能在 probe 时拿到时钟、GDSC 与 DSI PHY 的参考电压。
+dispcc-sm8250
+gpucc-sm8250
+qcom-refgen-regulator
+msm
+panel-novatek-nt36523
+drm_display_helper
+drm_dp_aux_bus
+drm_exec
+drm_gpuvm
+gpu-sched
+ubwc_config
+
+# 存储：UFS 的时钟、复位与电源域来自 GCC，CXO 父时钟来自 RPMHCC，PHY 是
+# 独立的 QMP 驱动。设备树的提供者关系不在 modules.dep 里，只能靠清单顺序
+# 保证提供者先 probe，因此这里按依赖方向排列。
+clk-qcom
+clk-rpmh
+gcc-sm8250
+phy-qcom-qmp-ufs
+ufs-qcom
+
+# CPU 调频：EPSS 的 L3 互连与硬件调频驱动。
+# sm8250.dtsi 的 CPU 节点用 interconnects 指向 interconnect@18590000，provider
+# 是 icc-osm-l3。qcom-cpufreq-hw 的 probe 第一步就解析这些路径，provider 缺席
+# 时返回 -EPROBE_DEFER 并永久停在延迟队列，一个调速器都不注册，整机频率锁在
+# 引导阶段留下的固定点。两者的 clocks 都是 RPMH_CXO 与 GCC GPLL0，所以排在
+# 存储段的 gcc-sm8250 之后：早于时钟提供者加载只会多两轮延迟重试。
+icc-osm-l3
+qcom-cpufreq-hw
+
+# USB：外设模式的 HS PHY。dwc3 内建，probe 时等这颗 PHY 注册完成；少了它
+# /sys/class/udc 为空，adb gadget 无控制器可绑。
+phy-qcom-snps-femto-v2
+
+# 音频：APR 服务、qdsp6 前端与声卡
+# LPI pinctrl 提供 rxmacro/txmacro 的 swr 引脚状态，排在 soundwire 之前。
+pinctrl-lpass-lpi
+pinctrl-sm8250-lpass-lpi
+apr
+q6core
+q6afe
+q6adm
+q6asm
+q6routing
+q6afe-dai
+q6asm-dai
+q6apm-dai
+q6apm-lpass-dais
+q6afe-clocks
+q6prm
+q6prm-clocks
+snd-q6dsp-common
+snd-q6apm
+snd-soc-qcom-common
+snd-soc-qcom-sdw
+snd-soc-sm8250
+snd-soc-wcd938x
+snd-soc-wcd938x-sdw
+snd-soc-wcd-classh
+snd-soc-wcd-common
+snd-soc-wcd-mbhc
+# VA macro 提供 rx/tx macro 的 fsgen 时钟，排在两个消费者之前。
+snd-soc-lpass-macro-common
+snd-soc-lpass-va-macro
+snd-soc-lpass-rx-macro
+snd-soc-lpass-tx-macro
+snd-soc-hdmi-codec
+snd-soc-spdif-rx
+snd-soc-spdif-tx
+soundwire-bus
+soundwire-qcom
+regmap-sdw
+
+# 无线与蓝牙：ath11k 经 PCIe0，MAC80211 与 cfg80211 是它的上层。
+# 加载顺序有一项硬约束：ath11k 请求 amss/m3/board 固件只发生在 probe 里，
+# 而首阶段模块加载在 switch_root 之前，此时 /lib/firmware 还是首阶段 ramdisk
+# （固件在 vendor ramdisk 里）；switch_root 之后要等 /vendor 挂上才有
+# /vendor/firmware，而那个时刻难以把握——实测 probe 与 cache 挂载同时
+# 落在 18.69 秒，request_firmware 报 -2 后 probe 直接失败。因此提供者需
+# 全部排在 ath11k_pci 之前，让 probe 在模块加载阶段同步完成：pwrseq-qcom-wcn
+# 是 qca6390-pmu 的电源时序提供者，缺它时 probe 延后到 deferred work，正好
+# 落在挂载之后；phy 与 pwrctrl 则负责链路与端点。
+#
+# michael_mic 是 ath11k 的隐形依赖：ath11k_peer_rx_frag_setup() 在每次建 peer
+# 时用 crypto_alloc_shash("michael_mic") 拿 TKIP 的 MIC 算法，拿不到就返回
+# -ENOENT，建 peer 失败，关联在 802.11 认证之后立刻中止，dmesg 里是
+# "failed to insert STA entry for the AP (error -2)"。这条依赖在运行时按名字
+# 查找，ath11k 与 michael_mic 之间在 modules.dep 里没有边，闭包补不出来，只能在
+# 此显式登记。缺席时的表现是任何 WiFi 都连不上，且与 PSK 是否正确无关。
+michael_mic
+cfg80211
+mac80211
+ath
+pwrseq-qcom-wcn
+phy-qcom-qmp-pcie
+# pci-pwrctrl-core 已由 GKI 的 PCI_PWRCTRL_SLOT 提升为内建，只登记 pwrseq。
+pci-pwrctrl-pwrseq
+mhi
+ath11k
+ath11k_pci
+bluetooth
+hci_uart
+btbcm
+btqca
+rfcomm
+hidp
+rfkill
+gnss
+
+# 诊断与内存
+pstore_blk
+pstore_zone
+zram
+zsmalloc

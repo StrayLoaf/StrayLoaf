@@ -1,0 +1,17 @@
+# 需要同时进 vendor 镜像 /vendor/firmware 的固件，路径相对 ramdisk 的 lib/firmware/。
+# 末字符是 / 表示整个目录。
+#
+# 收录标准是「切换根之后仍可能请求」：
+#   - 触摸控制器的 AFE 固件，每次亮屏后由驱动写入，晚于切换根
+#   - 蓝牙的 rampatch 与 NVM，hci_qca 在第二阶段按需下载
+#   - SLPI 与 ADSP 的固件：probe 在首阶段，但子系统崩溃重启（SSR）后会重新
+#     request_firmware，那时首阶段 ramdisk 已不可达
+#   - 音频的校准块与拓扑表，由 ADSP 侧在打开 PCM 时读取
+#
+# 不收录的是只在首阶段 probe 时请求一次、且驱动自己缓存内容的固件：GPU 的
+# sqe/gmu/zap 与 ath11k 的 amss/m3/板级数据。它们留在 ramdisk 的 /lib/firmware，
+# 也省下约 6 MiB 的 vendor 镜像空间（暂存分区 cache 只有 104 MiB）。
+novatek/NT36523_THP1300.bin
+qca/htbtfw20.tlv
+qca/htnv20.bin
+qcom/sm8250/dby-w09/

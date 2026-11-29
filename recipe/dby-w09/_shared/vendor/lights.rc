@@ -1,0 +1,8 @@
+# PM8150L 的红绿 LPG 通知灯。HAL 以 system 身份运行，写 /sys/class/leds
+# 下 multicolor:status 的五个属性；节点的属主由 ueventd.rc 改成 system:system。
+# group system 让 HAL 能读 /sys/class/leds 之外的系统配置，与 sensors 的写法一致。
+service vendor.light-default /vendor/bin/hw/android.hardware.lights-service.dby
+    class hal
+    user system
+    group system
+    shutdown critical

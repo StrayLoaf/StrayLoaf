@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * DBY-W09 传感器总线探测设备树。
+ *
+ * 原厂把传感器交给 ADSP 上的 Sensor Core 管理，AP 侧设备树没有任何
+ * 传感器节点。这里只启用与已知可用的 i2c3（MT5727）同属 QUPv3 wrap0
+ * 的其余 SE，启动后由内核报告哪些 SE 实际处于 I2C 协议。
+ * 确认接线后删除本文件。
+ *
+ * 已占用、此处保持原样的总线：
+ *   i2c3  (0x98c000) MT5727 无线供电
+ *   i2c6  (0x998000) 与 uart6 共用一个 SE，蓝牙使用 UART
+ *   i2c11 (0xa8c000) RT8555 背光
+ *   i2c14 (0x880000) 与 spi14 共用一个 SE，触摸屏使用 SPI
+ */
+
+#include "sm8250-huawei-dby-w09.dts"
+
+&i2c0 {
+	status = "okay";
+};
+
+&i2c1 {
+	status = "okay";
+};
+
+&i2c2 {
+	status = "okay";
+};
+
+&i2c4 {
+	status = "okay";
+};
+
+&i2c7 {
+	status = "okay";
+};

@@ -1,0 +1,31 @@
+// 覆盖上游 health HAL 的可执行文件：与 AOSP 的 android.hardware.health-service.example
+// 同源，唯一差别是在注册 IHealth/default 之前给这个 binder 挂一个 ISehHealth 扩展，
+// 理由见 main.cpp 的文件头。名字与安装路径都不沿用上游模块：配方在 soong 段把
+// 产物落在 bin/hw/android.hardware.health-service.example，占的仍是 example 那条 rc
+// 指向的路径。
+//
+// 不写 default_applicable_licenses：上游的 hardware_interfaces_license 只对
+// hardware/interfaces 下的模块可见，从 device/ 引用会被 soong 的可见性检查挡下来。
+//
+// 扩展是手写的 AIBinder 类，不用 AIDL 生成的服务端（原因见 main.cpp），因此这里也
+// 没有 aidl_interface 模块，依赖里也没有对应的 -ndk 库。
+cc_binary {
+    name: "android.hardware.health-service.seh",
+    vendor: true,
+    relative_install_path: "hw",
+    defaults: [
+        "libhealth_aidl_impl_user",
+    ],
+    static_libs: [
+        "libhealth_aidl_impl",
+    ],
+    srcs: [
+        "main.cpp",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+        "libutils",
+    ],
+}

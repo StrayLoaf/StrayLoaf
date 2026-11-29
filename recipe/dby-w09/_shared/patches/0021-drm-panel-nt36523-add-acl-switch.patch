@@ -1,0 +1,111 @@
+diff --git a/drivers/gpu/drm/panel/panel-novatek-nt36523.c b/drivers/gpu/drm/panel/panel-novatek-nt36523.c
+index b70c5b1..e8d6a33 100644
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36523.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36523.c
+@@ -1118,6 +1118,71 @@ static int dby_w09_190_20d_init_sequence(struct panel_info *pinfo)
+ 	return dsi_ctx.accum_err;
+ }
+ 
++/*
++ * 面板 IC 的画面自适应处理：按画面是否运动调整像素增益，静止画面时退出。
++ * 初始化序列在页 0x24 的 0x55 写 0B 0B 打开它，原厂没有给这几条命令留注释，
++ * 所以「画面发白」是不是它造成的，需要在不重建内核的前提下当场对照。
++ *
++ *   cat  /sys/module/panel_novatek_nt36523/parameters/acl      # 当前状态
++ *   echo 0 > .../acl                                          # 关掉这一路
++ *   echo 1 > .../acl                                          # 写回初始化值
++ *
++ * 只在面板已 prepare、DSI 链路可用时下发；其它时刻改值只记录意图，等下一次
++ * prepare 完成后再补发，开关状态因此在一次开关屏之后仍然生效。
++ */
++static int dby_acl_enabled = 1;
++static struct panel_info *dby_acl_pinfo;
++static bool dby_acl_link_up;
++
++static int dby_acl_apply(struct panel_info *pinfo, bool on)
++{
++	struct mipi_dsi_device *dsi0 = pinfo->dsi[0];
++	struct mipi_dsi_device *dsi1 = pinfo->dsi[1];
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = dsi0 };
++
++	/* dby 面板是双链路，dual 写助手不处理 dsi1 为空的情形 */
++	if (!dsi1)
++		return -EOPNOTSUPP;
++
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xff, 0x24);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfb, 0x01);
++	if (on)
++		mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0x55, 0x0b, 0x0b);
++	else
++		mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0x55, 0x00, 0x00);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xff, 0x10);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfb, 0x01);
++
++	return dsi_ctx.accum_err;
++}
++
++static int dby_acl_set(const char *val, const struct kernel_param *kp)
++{
++	int enabled;
++	int ret;
++
++	ret = kstrtoint(val, 0, &enabled);
++	if (ret || (enabled != 0 && enabled != 1))
++		return -EINVAL;
++
++	if (dby_acl_pinfo && dby_acl_link_up) {
++		ret = dby_acl_apply(dby_acl_pinfo, enabled);
++		if (ret)
++			return ret;
++	}
++
++	dby_acl_enabled = enabled;
++	return 0;
++}
++
++static const struct kernel_param_ops dby_acl_ops = {
++	.set = dby_acl_set,
++	.get = param_get_int,
++};
++
++module_param_cb(acl, &dby_acl_ops, &dby_acl_enabled, 0644);
++MODULE_PARM_DESC(acl, "1 keeps the panel adaptive pixel gain (default), 0 turns it off");
++
+ static const struct drm_display_mode elish_boe_modes[] = {
+ 	{
+ 		.clock = (1600 + 60 + 8 + 60) * (2560 + 26 + 4 + 168) * 120 / 1000,
+@@ -1420,6 +1485,13 @@ static int nt36523_prepare(struct drm_panel *panel)
+ 		goto err_disable_vsn;
+ 	}
+ 
++	if (pinfo == dby_acl_pinfo) {
++		dby_acl_link_up = true;
++		/* 开关在之前被改过时，初始化序列会把它写回打开，这里再补一次降下 */
++		if (!dby_acl_enabled)
++			dby_acl_apply(pinfo, false);
++	}
++
+ 	return 0;
+ 
+ err_disable_vsn:
+@@ -1462,6 +1534,9 @@ static int nt36523_unprepare(struct drm_panel *panel)
+ {
+ 	struct panel_info *pinfo = to_panel_info(panel);
+ 
++	if (pinfo == dby_acl_pinfo)
++		dby_acl_link_up = false;
++
+ 	gpiod_set_value_cansleep(pinfo->reset_gpio, 1);
+ 
+ 	if (pinfo->vsn)
+@@ -1696,6 +1771,10 @@ static int nt36523_probe(struct mipi_dsi_device *dsi)
+ 			return dev_err_probe(dev, ret, "cannot attach to DSI%d host.\n", i);
+ 	}
+ 
++	/* 只在 dby 面板上暴露 acl 开关，probe 全部成功后才登记 */
++	if (pinfo->desc == &dby_w09_190_20d_desc)
++		dby_acl_pinfo = pinfo;
++
+ 	return 0;
+ }
+ 

@@ -1,0 +1,15 @@
+# TEE 探针的第二轮：只确认 qcom_scm_qtee_init() 能否注册出 qcomtee 设备。
+#
+# 用法：把 ../_shared/fragments/board-qcomtee.fragment 临时加进配方的 build.fragments
+# 再烘烤，用毕即删。
+#
+# QCOMTEE 的 Kconfig 用 select 拉入 QCOM_TZMEM_MODE_SHMBRIDGE，而探针首轮用的是
+# GENERIC，两者是同一个 choice 的两个成员，不能同一次构建。SHMBRIDGE 模式会先向
+# TZ 申请共享内存桥，登记失败时自动退回通用模式，因此这一轮构建不影响其它驱动。
+#
+# 判定依据：内核日志出现 qcom_scm 的 smcinvoke 探测结果；注册出设备时有
+# qcomtee ... 的 probe 日志，未注册时只有 SCM 侧的静默返回。
+CONFIG_TEE=y
+CONFIG_QCOMTEE=y
+CONFIG_QCOM_TZMEM_MODE_SHMBRIDGE=y
+# CONFIG_QCOM_TZMEM_MODE_GENERIC is not set

@@ -1,0 +1,19 @@
+# hexagonrpcd：FastRPC 反向隧道，替 SDSP 固件读写传感器配置与注册表。
+#
+# 固件在 SLPI 启动时就通过反向隧道申请 /vendor/etc/sensors/config 与
+# /mnt/vendor/persist/sensors/registry，并在校准数据变化后写回。服务由
+# dby-w09.rc 的 on fs 在挂好 vendor 与 persist 之后显式 start，不放进 class，
+# 因此启动时刻不受 class 排队影响。
+#
+# stdio_to_kmsg 让固件请求的文件名与失败原因直接进内核日志，便于排查缺件。
+#
+# 以 system 身份运行：原厂注册表是 system:system 0600，root 读取需要
+# CAP_DAC_OVERRIDE，而平台的 neverallow 只把这组能力开放给 dac_override_allowed
+# 名单里的域。降到文件属主即可省去这条能力，写回校准数据也顺带有了。对应地
+# /dev/fastrpc-* 的属主由 /vendor/etc/ueventd.rc 改成 system:system。
+
+service vendor.hexagonrpcd-sdsp /vendor/bin/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -R /vendor/etc/hexagonrpc/dby-w09 -s
+    user system
+    group system
+    shutdown critical
+    stdio_to_kmsg

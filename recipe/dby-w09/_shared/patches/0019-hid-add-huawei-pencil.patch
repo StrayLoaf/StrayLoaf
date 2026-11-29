@@ -1,0 +1,189 @@
+diff --git a/drivers/hid/Kconfig b/drivers/hid/Kconfig
+index 03ad8b5c2..50b8427c4 100644
+--- a/drivers/hid/Kconfig
++++ b/drivers/hid/Kconfig
+@@ -773,6 +773,16 @@ config HID_MONTEREY
+ 	help
+ 	Support for Monterey Genius KB29E.
+ 
++config HID_HUAWEI_PENCIL
++	tristate "HUAWEI M-Pencil HID bridge"
++	depends on TOUCHSCREEN_NOVATEK_N9Z
++	help
++	HUAWEI M-Pencil reports pressure and pen-body taps as vendor HID
++	reports over BLE. The coordinates come from the Novatek N9Z touch
++	controller, so this driver only forwards the two fields and drives
++	the pen session of the controller firmware. Choose this only on
++	boards with that touch controller.
++
+ config HID_MULTITOUCH
+ 	tristate "HID Multitouch panels"
+ 	help
+diff --git a/drivers/hid/Makefile b/drivers/hid/Makefile
+index 361a7daed..c26cfaf98 100644
+--- a/drivers/hid/Makefile
++++ b/drivers/hid/Makefile
+@@ -66,6 +66,7 @@ obj-$(CONFIG_HID_GYRATION)	+= hid-gyration.o
+ obj-$(CONFIG_HID_HOLTEK)	+= hid-holtek-kbd.o
+ obj-$(CONFIG_HID_HOLTEK)	+= hid-holtek-mouse.o
+ obj-$(CONFIG_HID_HOLTEK)	+= hid-holtekff.o
++obj-$(CONFIG_HID_HUAWEI_PENCIL)	+= hid-huawei-pencil.o
+ obj-$(CONFIG_HID_HYPERV_MOUSE)	+= hid-hyperv.o
+ obj-$(CONFIG_HID_ICADE)		+= hid-icade.o
+ obj-$(CONFIG_HID_ITE)		+= hid-ite.o
+diff --git a/drivers/hid/hid-huawei-pencil.c b/drivers/hid/hid-huawei-pencil.c
+new file mode 100644
+index 000000000..cc2b2324b
+--- /dev/null
++++ b/drivers/hid/hid-huawei-pencil.c
+@@ -0,0 +1,136 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * HUAWEI M-Pencil 的 HID 桥。
++ *
++ * 这支笔的坐标来自 Novatek N9Z 触摸控制器的 SPI 扫描帧，压力与笔身
++ * 轻点只在 BLE HID 报文里：0x55 携带四路 16 位压力，0x02 是轻点产生
++ * 的键盘报文。这里不创建 input 设备，只把两个字段交给 novatek-n9z，
++ * 由它与其触摸设备合成，并借笔的连接与断开驱动 HPP3.0 会话。
++ *
++ * 报文布局（实测）：0x55 的首字节为报告 ID，随后 2 字节常量 8b c3，
++ * 压力从偏移 3 起按小端有符号 16 位排列四路，前两路与后两路各自
++ * 相等，第一路。轻点在同一时刻发出按键的按下与抬起两条记录，
++ * 按 100 ms 窗口去重后算一次轻点。
++ */
++#include <linux/hid.h>
++#include <linux/jiffies.h>
++#include <linux/module.h>
++#include <linux/unaligned.h>
++
++#include "hid-ids.h"
++
++#define HP_REPORT_PRESSURE	0x55
++#define HP_REPORT_TAP		0x02
++
++/* 一次轻点产生的多条报文落在同一时刻，窗口内只计一次 */
++#define HP_TAP_WINDOW_MS	100
++
++struct huawei_pencil {
++	unsigned long tap_at;
++};
++
++/*
++ * 触摸驱动的接口。提供方是 novatek-n9z：笔的 HID 设备先于触摸驱动
++ * probe 时，attach 返回 -ENODEV，本驱动以 -EPROBE_DEFER 重新排队。
++ */
++int nvt_pen_link_attach(void);
++void nvt_pen_link_detach(void);
++void nvt_pen_link_pressure(unsigned int pressure);
++void nvt_pen_link_tap(void);
++
++static int huawei_pencil_raw_event(struct hid_device *hdev,
++				   struct hid_report *report, u8 *data, int size)
++{
++	struct huawei_pencil *hp = hid_get_drvdata(hdev);
++	bool pressed = false;
++	int i;
++
++	switch (report->id) {
++	case HP_REPORT_PRESSURE:
++		if (size < 5)
++			break;
++		/* 四路压力：倾斜时前后两组分离，书写只用第一路 */
++		nvt_pen_link_pressure((u16)get_unaligned_le16(data + 3));
++		break;
++
++	case HP_REPORT_TAP:
++		/* 按下与抬起各一条，只看有键值的那条 */
++		for (i = 2; i < size; i++)
++			if (data[i])
++				pressed = true;
++		if (!pressed)
++			break;
++		if (time_before(jiffies,
++				hp->tap_at + msecs_to_jiffies(HP_TAP_WINDOW_MS)))
++			break;
++		hp->tap_at = jiffies;
++		nvt_pen_link_tap();
++		break;
++
++	default:
++		break;
++	}
++
++	return 0;
++}
++
++static int huawei_pencil_probe(struct hid_device *hdev,
++			       const struct hid_device_id *id)
++{
++	struct huawei_pencil *hp;
++	int ret;
++
++	hp = devm_kzalloc(&hdev->dev, sizeof(*hp), GFP_KERNEL);
++	if (!hp)
++		return -ENOMEM;
++
++	ret = nvt_pen_link_attach();
++	if (ret)
++		return ret == -ENODEV ? -EPROBE_DEFER : ret;
++
++	hid_set_drvdata(hdev, hp);
++
++	ret = hid_parse(hdev);
++	if (ret)
++		goto detach;
++
++	/*
++	 * 只连 hidraw：笔的三份标准报告（鼠标、键盘与消费控制）没有
++	 * Android 需要的内容，创建 input 设备只会多出光标与 F20 按键。
++	 * 压力与轻点由 raw_event 直接交给触摸驱动。
++	 */
++	ret = hid_hw_start(hdev, HID_CONNECT_HIDRAW);
++	if (ret)
++		goto detach;
++
++	return 0;
++
++detach:
++	nvt_pen_link_detach();
++	return ret;
++}
++
++static void huawei_pencil_remove(struct hid_device *hdev)
++{
++	hid_hw_stop(hdev);
++	nvt_pen_link_detach();
++}
++
++static const struct hid_device_id huawei_pencil_devices[] = {
++	{ HID_DEVICE(BUS_BLUETOOTH, HID_GROUP_ANY, USB_VENDOR_ID_HUAWEI,
++		     USB_DEVICE_ID_HUAWEI_MPENCIL3) },
++	{ }
++};
++MODULE_DEVICE_TABLE(hid, huawei_pencil_devices);
++
++static struct hid_driver huawei_pencil_driver = {
++	.name = "huawei-pencil",
++	.id_table = huawei_pencil_devices,
++	.probe = huawei_pencil_probe,
++	.remove = huawei_pencil_remove,
++	.raw_event = huawei_pencil_raw_event,
++};
++module_hid_driver(huawei_pencil_driver);
++
++MODULE_DESCRIPTION("HUAWEI M-Pencil HID bridge for Novatek N9Z touch controller");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/hid/hid-ids.h b/drivers/hid/hid-ids.h
+index 83a1021a3..aca04b036 100644
+--- a/drivers/hid/hid-ids.h
++++ b/drivers/hid/hid-ids.h
+@@ -676,6 +676,9 @@
+ #define USB_DEVICE_ID_HUION_TABLET	0x006e
+ #define USB_DEVICE_ID_HUION_TABLET2	0x006d
+ 
++#define USB_VENDOR_ID_HUAWEI		0x12d1
++#define USB_DEVICE_ID_HUAWEI_MPENCIL3	0x10a5
++
+ #define USB_VENDOR_ID_IBM					0x04b3
+ #define USB_DEVICE_ID_IBM_SCROLLPOINT_III			0x3100
+ #define USB_DEVICE_ID_IBM_SCROLLPOINT_PRO			0x3103

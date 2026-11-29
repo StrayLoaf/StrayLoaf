@@ -1,0 +1,297 @@
+# 板级 Kconfig 片段，在配方的 build.fragments 里声明，按 defconfig 之后合并。
+#
+# 命名约定：板级必需且要参与早期启动的写成 =y，作为 vendor_dlkm 候选的写成 =m。
+# 每批配置在实机验证之后才追加下一批，避免一次引入过多变量。
+# 符号名以 ACK 6.18 源码树的 Kconfig 为准，不使用 mainline 之外的自造名字。
+
+# 引脚、PMIC 与电源域
+# PINCTRL_MSM 是 Kconfig.msm 的包裹开关，缺它时各 SM8250 引脚驱动全部不出现。
+# PDC 是 tlmm 的 wakeup-parent：pinctrl-msm 找不到它的 DOMAIN_BUS_WAKEUP
+# 就返回 -EPROBE_DEFER，而 i2c、spi、触摸、背光、按键全部等在 pinctrl 后面。
+CONFIG_QCOM_PDC=m
+CONFIG_PINCTRL_MSM=m
+CONFIG_PINCTRL_SM8250=m
+CONFIG_PINCTRL_QCOM_SPMI_PMIC=m
+
+# SPMI 控制器：arbiter 缺席时 c440000.spmi 无人绑定，总线上没有任何 PMIC 设备，
+# pmic@0 的子节点（gpio、pon、adc、rtc）全部不生成。音量上键的 pinctrl 状态与
+# 电源键、音量下键的 input 设备都挂在那些子节点下面，因此这条是按键接入的前提。
+CONFIG_SPMI_MSM_PMIC_ARB=m
+
+# PON 驱动：pon@800 自身没有别的驱动，只有它的 probe 会 populate pwrkey 与
+# resin 两个子设备；缺席时 pm8941-pwrkey 匹配不到任何设备，三颗键里有两颗不会出现。
+CONFIG_POWER_RESET_QCOM_PON=m
+
+# 电源管理与时钟
+CONFIG_MFD_SPMI_PMIC=m
+CONFIG_REGULATOR_QCOM_SPMI=m
+CONFIG_QCOM_SMD_RPM=m
+CONFIG_QCOM_SMEM=y
+CONFIG_QCOM_SMP2P=m
+CONFIG_ARM_QCOM_CPUFREQ_HW=m
+CONFIG_QCOM_QMI_HELPERS=m
+
+# SoC 信息：传感器固件的 sns_registry 从 /sys/devices/soc0 读 hw_platform、
+# platform_subtype、platform_subtype_id、platform_version、soc_id 与 revision，
+# 再与 ODM 传感器配置里的 config.hw_platform（QRD 一类的名字）比对，决定哪个
+# 传感器驱动配置生效。驱动缺席时这些文件都不存在，固件按空值继续，机型判定
+# 落空；0008 补丁的 hexagonrpcd 回退路径读的也是这些文件名。
+#
+# 不需要设备树节点：qcom-socinfo 平台设备由 qcom_smem 在 probe 末尾以
+# platform_device_register_data() 注册，SMEM 条目 SMEM_HW_SW_BUILD_ID 就是
+# 数据的来源。QCOM_SMEM 已内建，SOC_BUS 由本符号 select。
+#
+# 写成内建：属性的 show 回调要从 soc0 拿回本驱动的上下文，而唯一拿到那个
+# struct device 的 soc_device_to_device() 在 drivers/base/soc.c 里没有导出，
+# 模块引用不到。socinfo 本身只有几十 KiB，内建也早于任何用户态读者。
+CONFIG_QCOM_SOCINFO=y
+
+# 时钟控制器：UFS 的 core/bus/iface/unipro 时钟、GCC_UFS_PHY_BCR 复位与
+# UFS_PHY_GDSC 电源域都由 GCC 提供，GCC 的 CXO 父时钟来自 RPMHCC。
+# COMMON_CLK_QCOM 是 clk-rpmh 与 gcc-sm8250 的父开关，缺它时叶子符号会在
+# olddefconfig 阶段被默默丢弃。整套缺席时 ufs-qcom 的 clk、reset 与 genpd
+# 请求全部拿到 -EPROBE_DEFER，控制器停在 probe 之前。
+CONFIG_COMMON_CLK_QCOM=m
+CONFIG_QCOM_CLK_RPMH=m
+CONFIG_SM_GCC_8250=m
+
+# RPMH 链改成内建。三条理由：
+#   - 设备树的 vreg_* 节点是 RPMH 稳压器的子节点，驱动缺席时 UFS、SD、显示的
+#     supply 全部拿到 -EPROBE_DEFER，存储根本无法 probe；
+#   - 用 rdinit=/nonexistent 判定复位来源时 ramdisk 里的模块一个都不会加载，
+#     早期启动依赖的组件只能内建；
+#   - 稳压器核心在 late_initcall 关闭无人认领的稳压器，内建驱动在它之前完成注册。
+CONFIG_QCOM_COMMAND_DB=y
+CONFIG_QCOM_RPMH=y
+CONFIG_REGULATOR_QCOM_RPMH=y
+CONFIG_QCOM_RPMHPD=y
+# RPMH 互连驱动只能由具体平台驱动 select，无法直接写 INTERCONNECT_QCOM_RPMH。
+CONFIG_INTERCONNECT_QCOM_SM8250=m
+# EPSS 的 L3 互连，驱动是 icc-osm-l3，对应 sm8250.dtsi 的
+# interconnect@18590000（"qcom,sm8250-epss-l3"）。CPU 节点的第二条 interconnects
+# 指向它，而 qcom-cpufreq-hw 在 probe 开头调 dev_pm_opp_of_find_icc_paths()，
+# provider 缺席时拿到 -EPROBE_DEFER 并永久留在延迟队列：
+#   platform 18591000.cpufreq: deferred probe pending: qcom-cpufreq-hw: Failed to find icc paths
+# 后果是 /sys/devices/system/cpu/cpufreq 一个 policy 都没有，调速器整层不存在，
+# gcc-sm8250 的 sync_state() 也一直挂在这一项上。两处 clocks 同 cpufreq-hw，
+# 都是 RPMH_CXO 与 GCC GPLL0，模块清单里要排在 gcc-sm8250 之后。
+CONFIG_INTERCONNECT_QCOM_OSM_L3=m
+
+# 看门狗：ABL 启动内核前已经使能 APSS 看门狗，驱动缺席时无人喂狗，数秒后整机复位。
+# 需要内建，模块加载依赖 first-stage init 成功，而 init 正是待判定的对象。
+CONFIG_QCOM_WDT=y
+
+# IOMMU：apps_smmu 是 UFS、USB、显示与各 DSP 的映射提供者。
+# CONFIG_ARM_SMMU_QCOM 无交互提示，由 ARCH_QCOM 推导为 y，arm-smmu-qcom 随之编入。
+CONFIG_ARM_SMMU=y
+
+# 存储：SD 卡用于阶段一验证，UFS 用于阶段三迁移
+CONFIG_MMC_SDHCI_MSM=y
+CONFIG_SCSI_UFS_QCOM=m
+# UFS PHY：SM8250 使用 QMP UFS PHY。PHY_QCOM_QMP 是其父开关，缺它时
+# PHY_QCOM_QMP_UFS 同样会被丢弃，ufs-qcom 的 devm_phy_get 永远延迟。
+CONFIG_PHY_QCOM_QMP=m
+CONFIG_PHY_QCOM_QMP_UFS=m
+
+# USB：外设模式用 DWC3 的 HS 通路建 adb gadget。dwc3 核心与 qcom glue 由 GKI
+# 内建，设备树给 dwc3 挂的 usb_1_hsphy 却是独立驱动，GKI 默认关闭。缺它时
+# devm_phy_get 永远返回 -EPROBE_DEFER，dwc3 停在 probe 之前，/sys/class/udc 里
+# 一个控制器都不出现，init 也就无从写 UDC 装配 gadget。SS 通路不接：设备树只留
+# usb2-phy，速率限在 high-speed，UTMI 直接充当 PIPE 时钟，QMP USB3 PHY 用不到。
+CONFIG_PHY_QCOM_USB_SNPS_FEMTO_V2=m
+
+# 总线
+CONFIG_I2C_QCOM_GENI=m
+CONFIG_SPI_QCOM_GENI=m
+# 用户态直连 I2C：四颗 TFA9874 功放经 /dev/i2c-3 的 I2C_RDWR（音频 HAL 的
+# SmartPa），发行版侧的 loaf-smartpa.py 同用此途径。缺它时 /sys/class/i2c-dev
+# 不会出现，功放拿不到总线。
+CONFIG_I2C_CHARDEV=y
+
+# 输入与电源事件
+CONFIG_INPUT_PM8941_PWRKEY=m
+CONFIG_QCOM_SPMI_ADC5=m
+# 震动：ERM 转子马达由 tlmm gpio72 通断控制，通用 gpio-vibrator 驱动经
+# FF_RUMBLE 事件拉高与拉低。CONFIG_INPUT_FF_MEMLESS 由 GKI 内建，
+# 本符号的 select 不会重新打开它。
+CONFIG_INPUT_GPIO_VIBRA=m
+
+# 触摸：N9Z 控制器通过 SPI 跟随面板使能，依赖 DRM 因此只能为 m
+CONFIG_TOUCHSCREEN_NOVATEK_N9Z=m
+
+# 蓝牙笔：M-Pencil 的压力与轻点经 BLE HID，转发给 novatek-n9z 合成的
+# Stylus 设备，因此依赖触摸驱动。
+CONFIG_HID_HUAWEI_PENCIL=m
+
+# 背光：RT8555 恒流升压，亮度通过 10 位 I2C 寄存器控制
+CONFIG_BACKLIGHT_RT8555=m
+
+# 电源：PM8150B 的 SMB5 充电器与电量计，MT5727 无线供电
+CONFIG_BATTERY_PM8150B=m
+CONFIG_CHARGER_MT5727=m
+
+# 指示与闪光灯：PM8150L 的红绿 LPG 通知灯与三通道闪光灯。
+# QCOM_PBS 在 gki_defconfig 之外保持关闭，LPG 因此使用内置 LUT；
+# LEDS_CLASS、LEDS_CLASS_MULTICOLOR 与 LEDS_CLASS_FLASH 由 GKI 内建。
+# ACK 6.18 的 leds-qcom-lpg 只把 LED_COLOR_ID_RGB 当多通道处理，板级设备树
+# 写的是 LED_COLOR_ID_MULTI，0022 补丁让两者等价，probe 才能通过。
+CONFIG_LEDS_QCOM_LPG=m
+CONFIG_LEDS_QCOM_FLASH=m
+
+# 显示与 GPU
+#
+# NVMEM_QCOM_QFPROM 提供 efuse 里的 gpu-speed-bin 单元：adreno 的 probe 以
+# nvmem-cells 引用它，provider 缺席时 GPU 永远停在 EPROBE_DEFER，而 GPU 是
+# msm 的 component，整张 DRM 卡（包括显示）都不会建立。
+#
+# msm 的每个 component（DPU、两路 DSI、两路 PHY、面板、adreno）都要从 dispcc
+# 从 gpucc 拿时钟和 GDSC。两个 provider 缺席时全部停在 -EPROBE_DEFER，component
+# master 永远不 bind，连一行 [drm] Initialized msm 都不会出现，屏幕上只剩
+# simpledrm 接管 U-Boot framebuffer 的 dbyfb 控制台。
+#
+# refgen 是 DSI PHY 的参考电压源（sm8250.dtsi 的 mdss_dsi0/1 带 refgen-supply），
+# 缺它时 DSI 控制器在 probe 里拿不到 supply，上游板级内核的显示链路就是卡在这一项。
+CONFIG_DRM_MSM=m
+CONFIG_DRM_MSM_DSI=y
+CONFIG_DRM_PANEL_NOVATEK_NT36523=m
+CONFIG_SM_DISPCC_8250=m
+CONFIG_SM_GPUCC_8250=m
+CONFIG_REGULATOR_QCOM_REFGEN=m
+CONFIG_NVMEM_QCOM_QFPROM=m
+
+# DMA-BUF 堆。gki_defconfig 只打开 DMABUF_HEAPS 框架，两个后端都没开，
+# /dev/dma_heap 下没有任何节点。minigbm 的 cros_gralloc 在 allocate() 里按名字
+# "system" 建 metadata reserved region（cros_gralloc_driver::create_reserved_region()
+# 调 BufferAllocator::Alloc("system")），堆缺席时回落 memfd_create()，文件落在
+# allocator 自己的 tmpfs 域（hal_graphics_allocator_default_tmpfs），客户端
+# SurfaceFlinger mmap 时被拒，GraphicBufferAllocator 报 Failed to allocate。
+# 像素缓冲本身经 MSM GEM（msm_bo_create 用 DRM_IOCTL_MSM_GEM_NEW），不经
+# dma-buf 堆，缺的只有 reserved region 这一条通路。
+# CMA 后端把 DMA_CMA 预留的默认区段导出成 default_cma_region 与 reserved 两个堆，
+# 供后续摄像头、编解码一类的连续内存申请。
+# 两个都写 =y：堆节点需要先于 SurfaceFlinger 与 bootanim 首次分配就存在，内建
+# 可以省掉 vendor_dlkm 的加载顺序依赖，也无须改动模块清单。
+CONFIG_DMABUF_HEAPS_SYSTEM=y
+CONFIG_DMABUF_HEAPS_CMA=y
+
+# 匿名共享内存。ACK 6.18 的 ASHMEM 是 Rust 重写版（drivers/staging/android/ashmem.rs），
+# Kconfig 写的是 depends on SHMEM && RUST；缺 bindgen 时 Kconfig 把 CONFIG_RUST 判为
+# 不可用，进而 /dev/ashmem 不存在，memfd 上也没有 ashmem 的兼容 ioctl——
+# mm/shmem.c 的 shmem_ashmem_ioctl() 同样包在 #ifdef CONFIG_ASHMEM 里。
+#
+# 两处都断的表现：libcutils 的 __has_memfd_support() 末一步查这条兼容
+# （ioctl(ASHMEM_GET_SIZE) 要等于页大小），查不到即认定“无 memfd 支持”，
+# ashmem_create_region() 退回 /dev/ashmem 再拿到 ENOENT。第三方 system 的
+# system_server 在 ApplicationSharedMemory 上创建共享内存，撞上这两条断路的后果是
+# 每次引导都在 sys.boot_completed 之前反复重启。
+CONFIG_RUST=y
+CONFIG_ASHMEM=y
+
+# 无线：GKI 默认关掉整个 wireless 栈，WLAN 与厂商开关是 ATH11K 的父开关。
+CONFIG_CFG80211=m
+CONFIG_MAC80211=m
+CONFIG_WLAN=y
+CONFIG_WLAN_VENDOR_ATH=y
+CONFIG_ATH11K=m
+CONFIG_ATH11K_PCI=m
+# PCIe0 的 PHY 与端点上电。qcom-pcie 是 GKI 内建，它 probe 时等 PHY 注册；
+# PHY 驱动缺席时 device_deferred 里只有 “1c00000.pcie: (reason unknown)”，
+# 没有链路训练，MHI 与 ath11k 都不出现。端点节点（wifi@0）由
+# pci-pwrctrl-pwrseq 按 qca6390-pmu 的 wlan 时序上电后再触发总线扫描，
+# 这两个模块都要排在 ath11k 之前加载。
+CONFIG_PHY_QCOM_QMP_PCIE=m
+CONFIG_PCI_PWRCTRL_PWRSEQ=m
+
+# 蓝牙：QCA6391 与 WLAN 共用一个 PMU，6.18 的 hci_qca 在 QCA6390 分支
+# 强制使用 pwrseq provider，缺少 CONFIG_POWER_SEQUENCING_QCOM_WCN 时 serdev
+# 子节点一直不绑定，没有 hci0。
+CONFIG_POWER_SEQUENCING_QCOM_WCN=m
+
+# 音频：ADSP 的 qdsp6 前端、SM8250 声卡与 WCD938x 编解码
+CONFIG_SND_SOC_QCOM=m
+CONFIG_SND_SOC_QDSP6=m
+CONFIG_QCOM_Q6V5_PAS=m
+CONFIG_QCOM_APR=m
+CONFIG_SOUNDWIRE=m
+CONFIG_SOUNDWIRE_QCOM=m
+CONFIG_SND_SOC_SM8250=m
+CONFIG_SND_SOC_WCD938X_SDW=m
+CONFIG_SND_SOC_LPASS_RX_MACRO=m
+CONFIG_SND_SOC_LPASS_TX_MACRO=m
+# VA macro 是 rx/tx macro 的 fsgen 时钟提供者：sm8250.dtsi 里两个 macro 的
+# clock-names 末项 "fsgen" 指向 &vamacro。驱动缺席时两个 SoundWire macro 在
+# probe 里报 “unable to get fsgen clock”，两条总线不建，声卡报
+# “WCD Playback: codec dai not found”。
+CONFIG_SND_SOC_LPASS_VA_MACRO=m
+# 扬声器与反馈链路的桩 codec
+CONFIG_SND_SOC_SPDIF=m
+# SoundWire 的 rx-swr-active/tx-swr-active 引脚状态挂在 LPASS 的 LPI tlmm
+# （sm8250.dtsi 的 pinctrl@33c0000）上。两个 pinctrl 驱动缺席时 rxmacro 与
+# txmacro 永远停在 EPROBE_DEFER，两条 soundwire 总线不建，wcd938x 不绑定，
+# 声卡只剩 “WCD Playback: codec dai not found”。PINCTRL_LPASS_LPI 是父开关。
+CONFIG_PINCTRL_LPASS_LPI=m
+CONFIG_PINCTRL_SM8250_LPASS_LPI=m
+
+# 传感器数据通道。qrtr 是服务发现总线，qrtr-smd 对应 glink 上的 “IPCRTR”
+# 通道；qrtr-mhi 对应 MHI 的 “IPCR” 通道，无线芯片的 QMI 服务就挂在那里。
+# ath11k 的 QMI 经 QRTR：它用 qmi_add_lookup() 找 WLFW 服务，qrtr-mhi 缺席时
+# 服务不会出现，驱动停在 MHI mission mode 之后，CE 与 DP 的中断计数全为 0，
+# 屏上没有任何报错。
+CONFIG_QRTR=m
+CONFIG_QRTR_MHI=m
+
+# 远端处理器通路
+#
+# ADSP 与 SLPI 都由 qcom_q6v5_pas 起，握手信号经 smp2p，而 sm8250.dtsi 里
+# smp2p 的 interrupts-extended 指向 ipcc。GKI 只开了 MAILBOX 框架，IPCC 驱动
+# 缺席时那个中断控制器不会注册，device_deferred 里是三条
+# “qcom_smp2p: IRQ index 0 not found”，smp2p-adsp/slpi 与两个 remoteproc 全部
+# 停在 probe 之前：ADSP 不起，声卡连一行 “No soundcards found” 之后都不再有；
+# SLPI 不起，传感器没有数据通道。
+#
+# 起完之后，glink 建 rpmsg 端点：APR（音频服务发现）与 QRTR（传感器服务发现）
+# 都要靠它；sysmon 承载 ssr 通知，fastrpc 给 SLPI 提供 /dev/fastrpc-sdsp，
+# SSC 的数据采集库与注册表服务经它下发 skel 库。
+#
+# 两个提供者需要先就位：smp2p 与 glink 都建在 SMEM 上，而 SMEM 的互斥量来自
+# tcsr_mutex，驱动是 CONFIG_HWSPINLOCK_QCOM。GKI 只开了 HWSPINLOCK 框架，
+# QCOM 提供者缺席时 smem 在 probe 里报 “failed to retrieve hwlock”，随后 smp2p
+# 打印 “unable to allocate local smp2p item”（实际是 SMEM 未就绪的 EPROBE_DEFER），
+# 整条链停在 remoteproc 之前。IPCC 与 hwspinlock 都要排在 smp2p 之前加载。
+CONFIG_QCOM_IPCC=m
+CONFIG_HWSPINLOCK_QCOM=m
+CONFIG_RPMSG_QCOM_GLINK_SMEM=m
+CONFIG_QCOM_SYSMON=m
+CONFIG_QRTR_SMD=m
+CONFIG_QCOM_FASTRPC=m
+
+# 安全世界：QSEECOM 通道
+#
+# 打开后 qcom_scm_probe() 先发一次 INFO/VERSION 的 SCM 调用，确认 TZ 侧的
+# QSEECOM 存在；随后按 0012 补丁的候选表逐个 APP_LOOKUP，把 keymaster TA 的
+# 名字与实际装载情况一次列全。QCOM_SCM 与 QCOM_TZMEM 已由 GKI 内建，这里只补
+# 通道开关。TZMEM 保持 GENERIC：先减少变量，被 TZ 拒绝再切 SHMBRIDGE。
+# QCOMTEE 的探针单独一轮构建，见 ../fragments/board-qcomtee.fragment。
+CONFIG_QCOM_QSEECOM=y
+
+# 通道的字符设备：/dev/qseecom。自写守护通过它 lookup、send 与登记监听者，
+# 供 TA 向用户态请求安全存储。
+CONFIG_QCOM_QSEECOM_DEV=y
+
+# 诊断
+CONFIG_PSTORE_BLK=m
+
+# /dev/mem：探针经它读写 GCC 寄存器。TZ 的 CE1 随机数在使能 gcc_prng_ahb_clk
+# 时失败，而它记的投票寄存器是 0x153024，与内核 gcc-sm8250 用的 0x152000 相差
+# 0x1024；两个寄存器谁在控制这颗时钟只能从硬件上读回来判定。
+# CONFIG_STRICT_DEVMEM 在 GKI 里本就是关的，这里只打开节点本身。
+CONFIG_DEVMEM=y
+
+# 面板上的内核日志。屏幕是阶段一唯一可见的输出通道，而 GKI 关掉了 VT 与
+# fbcon，DRM_MSM 又是模块，`console=tty0` 没有任何驱动接手。simpledrm 直接
+# 接管 U-Boot 留下的 chosen/framebuffer，drm_log 把它变成名为 drm_log 的
+# console：注册时按 CON_PRINTBUFFER 回放此前的全部日志，之后逐行同步输出。
+# 内核命令行用 console=drm_log 指定该 console，见 boot/cmdline。
+CONFIG_DRM_SIMPLEDRM=y
+CONFIG_DRM_CLIENT_LOG=y
+CONFIG_DRM_CLIENT_DEFAULT_LOG=y

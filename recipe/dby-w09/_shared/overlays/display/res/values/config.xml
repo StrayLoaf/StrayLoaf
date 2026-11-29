@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    设备侧的框架产品配置。
+
+    自动亮度：config_autoBrightnessLevels 是环境光的抬升阈值（lux），
+    config_autoBrightnessLcdBacklightValues 是对应的背光值（0 到 255），
+    两者相差一项：首个 0 lux 控制点由框架隐式补出。曲线按室内常光到
+    强光拉成五档，最低一档不让屏幕落到全黑。
+
+    没有覆盖 nits 那一组（config_autoBrightnessDisplayValuesNits 与
+    config_screenBrightnessNits）：数组留空时 BrightnessMappingStrategy
+    选 SimpleMappingStrategy，直接按背光值映射，不依赖本机亮度计标定。
+
+    电源键长按：GSI 的 framework-res 把 config_longPressOnPowerBehavior
+    定为 5（LONG_PRESS_POWER_ASSISTANT），而 GSI 不带助手应用，长按电源键
+    没有反应。改为 1（LONG_PRESS_POWER_GLOBAL_ACTIONS），交给 SystemUI
+    的全局菜单。PhoneWindowManager 在 init 时读一次，因此改完要开机一轮。
+-->
+<resources>
+    <bool name="config_automatic_brightness_available">true</bool>
+    <integer name="config_longPressOnPowerBehavior">1</integer>
+
+    <integer-array name="config_autoBrightnessLevels">
+        <item>10</item>
+        <item>100</item>
+        <item>1000</item>
+        <item>10000</item>
+    </integer-array>
+
+    <integer-array name="config_autoBrightnessLcdBacklightValues">
+        <item>8</item>
+        <item>40</item>
+        <item>100</item>
+        <item>180</item>
+        <item>255</item>
+    </integer-array>
+</resources>

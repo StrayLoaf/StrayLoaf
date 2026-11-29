@@ -1,0 +1,23 @@
+# 音效 HAL（AIDL，android.hardware.audio.effect）。
+#
+# AudioFlinger 的 FactoryHal::createPreferredImpl() 把 core 与 effect 两族 HAL
+# 当成一对：类型与主版本一致才继续，否则返回空指针，audioserver 在
+# onFirstRef() 里解引用即崩溃。旧方案里这一对是模拟器 vendor 分区的 HIDL 7.1
+# core + 7.0 effect；换成 AIDL core 之后需同时提供 AIDL effect。
+#
+# 本机没有音效库，服务只注册 IFactory/default，queryEffects() 返回空表，
+# 音效与空间音频因此不可用。
+#
+# 用户与组照 AOSP 参考实现的 rc：effect 服务同样以 audioserver 运行。
+#
+# 服务名与 GSI 的 audioserver.rc 一致（它会在 audioserver 启停时对这几个名字
+# 做 stop 与 start），写法见 audio.rc 的同一段说明。
+
+service vendor.audio-effect-hal-aidl /vendor/bin/hw/android.hardware.audio.effect.service.dby
+    class hal
+    user audioserver
+    group audio camera drmrpc inet media mediadrm net_bt net_bt_admin net_bw_acct wakelock context_hub
+    capabilities BLOCK_SUSPEND SYS_NICE
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh HighPerformance
+    shutdown critical

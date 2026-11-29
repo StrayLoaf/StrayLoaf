@@ -1,0 +1,8 @@
+# ERM 转子马达。HAL 打开 /dev/input/event* 并写 EV_FF，节点的默认属主是
+# root:input 0660，因此 rc 里带上 input 组。服务随 hal 类启动，崩溃时
+# shutdown critical 由 init 重启。
+service vendor.vibrator-default /vendor/bin/hw/android.hardware.vibrator-service.dby
+    class hal
+    user system
+    group input
+    shutdown critical

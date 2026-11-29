@@ -1,0 +1,1852 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Huawei MatePad 11 2021 (DBY-W09), Qualcomm SM8250 (kona).
+ *
+ * 板级设备树：内存与保留区、UFS/SD/USB、双 DSI 显示与触摸、
+ * 无线供电、WLAN 与蓝牙、RTC、按键以及 GPU 配置。
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/clock/qcom,camcc-sm8250.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/iio/qcom,spmi-vadc.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/media/video-interfaces.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/phy/phy.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
+#include "sm8250.dtsi"
+#include "pm8150.dtsi"
+#include "pm8150b.dtsi"
+#include "pm8150l.dtsi"
+
+/ {
+	model = "Huawei MatePad 11 (DBY-W09)";
+	compatible = "qcom,sm8250-mtp", "qcom,sm8250";
+	chassis-type = "tablet";
+
+	aliases {
+		serial0 = &uart12;
+	};
+
+	/*
+	 * 内存布局来自设备运行时设备树。三个区段之间由固件保留区隔开，
+	 * 中间区段从 0xc0000000 起，避开了 0x9c000000 附近的显示保留区。
+	 */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x3bb00000>,
+		      <0x0 0xc0000000 0x0 0xc0000000>,
+		      <0x1 0x80000000 0x1 0x0>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* XBL 保留的 UEFI 日志区，内核不得覆盖 */
+		xbl_uefi_log_mem: memory@80880000 {
+			reg = <0x0 0x80880000 0x0 0x14000>;
+			no-map;
+		};
+
+		/* U-Boot 初始化 DSI 面板后使用的连续帧缓冲 */
+		cont_splash_mem: memory@9c000000 {
+			reg = <0x0 0x9c000000 0x0 0x2300000>;
+			no-map;
+		};
+
+		/* 动态帧率切换数据区 */
+		dfps_data_mem: memory@9e300000 {
+			reg = <0x0 0x9e300000 0x0 0x100000>;
+			no-map;
+		};
+
+		/*
+		 * 崩溃日志区。实测引导链在每次启动时都会重写 DRAM，RAM
+		 * 无法跨重启保留，因此该节点停用；日志改由 pstore_blk
+		 * 写入 SD 卡的 strayloaf-pstore 分区。
+		 */
+		ramoops_mem: ramoops@140000000 {
+			compatible = "ramoops";
+			reg = <0x1 0x40000000 0x0 0x100000>;
+			record-size = <0x20000>;
+			console-size = <0x80000>;
+			pmsg-size = <0x40000>;
+			no-map;
+			status = "disabled";
+		};
+	};
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		stdout-path = "serial0:115200n8";
+
+		/*
+		 * 与 U-Boot 控制台共用同一块显存：引导阶段面板保持点亮，
+		 * 内核接管后继续向同一地址绘制。
+		 */
+		framebuffer: framebuffer@9c000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x9c000000 0x0 0x2300000>;
+			width = <1600>;
+			height = <2560>;
+			stride = <(1600 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	/*
+	 * 震动马达：tlmm gpio72 经驱动管控制 ERM 转子马达。原厂设备树在同一
+	 * 引脚上使用 qcom,qpnp-vibrator-gpio，拉高即通电；主线用通用
+	 * gpio-vibrator 驱动，通过 FF_RUMBLE 事件触发。
+	 */
+	vibrator {
+		compatible = "gpio-vibrator";
+		enable-gpios = <&tlmm 72 GPIO_ACTIVE_HIGH>;
+	};
+
+	/* 音量上键：PM8150 GPIO 6，低电平有效 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&vol_up_n>;
+
+		key-vol-up {
+			label = "Volume Up";
+			gpios = <&pm8150_gpios 6 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEUP>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * 保护盖霍尔：原厂 huawei,hall_0 对应 tlmm gpio113（0x71），
+	 * 与键盘、笔的霍尔共用 pm8150l L8 的 1.8 V 供电。磁铁靠近时
+	 * 引脚被拉低，按低有效描述。这里只向输入子系统上报开关状态，
+	 * 合盖后的熄屏与挂起由 strayloaf-lid 服务按平板设置执行。
+	 */
+	lid-switch {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&cover_hall_state>;
+		wakeup-source;
+
+		switch-lid {
+			label = "Lid Switch";
+			gpios = <&tlmm 113 GPIO_ACTIVE_LOW>;
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_LID>;
+			debounce-interval = <50>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * WCD938x 音频 codec。模拟输入输出经 SoundWire 挂在 LPASS 的
+	 * rx/tx macro 下，数字流由 ADSP 的 AFE 端口搬运。
+	 *
+	 * S4A 提供 buck、rxtx 与 I/O 三路 1.8 V；mic bias 的高压输入来自
+	 * BOB。复位脚为 tlmm gpio32，低电平复位。
+	 */
+	wcd938x: audio-codec {
+		compatible = "qcom,wcd9380-codec";
+
+		reset-gpios = <&tlmm 32 GPIO_ACTIVE_LOW>;
+
+		vdd-buck-supply = <&vreg_s4a_1p8>;
+		vdd-rxtx-supply = <&vreg_s4a_1p8>;
+		vdd-io-supply = <&vreg_s4a_1p8>;
+		vdd-mic-bias-supply = <&vreg_bob>;
+
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <1800000>;
+		qcom,micbias3-microvolt = <1800000>;
+		qcom,micbias4-microvolt = <1800000>;
+		qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
+		qcom,mbhc-headset-vthreshold-microvolt = <1700000>;
+		qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+		qcom,rx-device = <&wcd_rx>;
+		qcom,tx-device = <&wcd_tx>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&wcd938x_reset_default>;
+
+		#sound-dai-cells = <1>;
+	};
+
+	/*
+	 * 扬声器 TDM 通路的桩 codec。四颗 TFA9874 的初始化由用户态服务
+	 * 完成，内核侧只需要一个占位 DAI 让 PRIMARY_TDM_RX_0 链路成立。
+	 */
+	spdif_dit: spdif-transmitter {
+		compatible = "linux,spdif-dit";
+		#sound-dai-cells = <0>;
+	};
+
+	/*
+	 * 功放反馈采集的桩 codec。PRI_TDM_TX_0 从功放的 DATAO 线读回四个
+	 * 槽位，采集方向同样只需要一个占位 DAI。
+	 */
+	spdif_dir: spdif-receiver {
+		compatible = "linux,spdif-dir";
+		#sound-dai-cells = <0>;
+	};
+
+	/*
+	 * QCA6391 的电源管理单元。原厂树把蓝牙模块的 aon、rfa 与 asd 电源
+	 * 直接接到 PMIC，没有可控的 PMU LDO，因此这里的 regulators 子节点
+	 * 只用于给蓝牙节点提供电源引用，使电源时序驱动能够把蓝牙与 PMU
+	 * 关联起来；实际硬件不提供这些输出。
+	 */
+	qca6390_pmu: qca6390-pmu {
+		compatible = "qcom,qca6390-pmu";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_en_state>, <&wlan_en_state>;
+
+		vddaon-supply = <&vreg_s6a_0p95>;
+		vddpmu-supply = <&vreg_s6a_0p95>;
+		vddrfa0p95-supply = <&vreg_s6a_0p95>;
+		vddrfa1p3-supply = <&vreg_s8c_1p3>;
+		vddrfa1p9-supply = <&vreg_s5a_1p9>;
+		vddpcie1p3-supply = <&vreg_s8c_1p3>;
+		vddpcie1p9-supply = <&vreg_s5a_1p9>;
+		vddio-supply = <&vreg_s4a_1p8>;
+
+		/* 原厂 qca,bt-reset-gpio 与 wlan-en-gpio */
+		bt-enable-gpios = <&tlmm 21 GPIO_ACTIVE_HIGH>;
+		wlan-enable-gpios = <&tlmm 20 GPIO_ACTIVE_HIGH>;
+
+		regulators {
+			vreg_pmu_rfa_cmn: ldo0 {
+				regulator-name = "vreg_pmu_rfa_cmn";
+			};
+
+			vreg_pmu_aon_0p59: ldo1 {
+				regulator-name = "vreg_pmu_aon_0p59";
+			};
+
+			vreg_pmu_wlcx_0p8: ldo2 {
+				regulator-name = "vreg_pmu_wlcx_0p8";
+			};
+
+			vreg_pmu_wlmx_0p85: ldo3 {
+				regulator-name = "vreg_pmu_wlmx_0p85";
+			};
+
+			vreg_pmu_btcmx_0p85: ldo4 {
+				regulator-name = "vreg_pmu_btcmx_0p85";
+			};
+
+			vreg_pmu_rfa_0p8: ldo5 {
+				regulator-name = "vreg_pmu_rfa_0p8";
+			};
+
+			vreg_pmu_rfa_1p2: ldo6 {
+				regulator-name = "vreg_pmu_rfa_1p2";
+			};
+
+			vreg_pmu_rfa_1p7: ldo7 {
+				regulator-name = "vreg_pmu_rfa_1p7";
+			};
+
+			vreg_pmu_pcie_0p9: ldo8 {
+				regulator-name = "vreg_pmu_pcie_0p9";
+			};
+
+			vreg_pmu_pcie_1p8: ldo9 {
+				regulator-name = "vreg_pmu_pcie_1p8";
+			};
+		};
+	};
+
+	/*
+	 * 面板供电。厂商 huawei,lcd_panel 节点给出 iovcc_gpio = 6、
+	 * vsp_gpio_id = 11、vsn_gpio_id = 12：
+	 *   IOVCC 由 PM8150 LDO14 经 gpio6 控制的负载开关提供；
+	 *   VSP/VSN 由偏压芯片产生 +-5.7 V，gpio11/gpio12 分别是两路使能。
+	 * 固定稳压器只负责按顺序拉高使能脚，电压值仅用于描述。
+	 */
+	vreg_panel_iovcc: regulator-panel-iovcc {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-iovcc";
+		/* regulator-fixed 要求上下限相等，实际由 LDO14 提供 1.8 V */
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		vin-supply = <&vreg_l14a_1p8>;
+		enable-gpios = <&tlmm 6 GPIO_ACTIVE_HIGH>;
+		regulator-enable-ramp-delay = <2000>;
+	};
+
+	vreg_panel_vsp: regulator-panel-vsp {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vsp";
+		regulator-min-microvolt = <5700000>;
+		regulator-max-microvolt = <5700000>;
+		vin-supply = <&vreg_l11c_3p0>;
+		enable-gpios = <&tlmm 11 GPIO_ACTIVE_HIGH>;
+		regulator-enable-ramp-delay = <2000>;
+	};
+
+	vreg_panel_vsn: regulator-panel-vsn {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vsn";
+		regulator-min-microvolt = <5700000>;
+		regulator-max-microvolt = <5700000>;
+		vin-supply = <&vreg_l11c_3p0>;
+		enable-gpios = <&tlmm 12 GPIO_ACTIVE_HIGH>;
+		regulator-enable-ramp-delay = <2000>;
+	};
+
+	/*
+	 * 摄像头模组供电。原厂 cam-sensor 节点不引用稳压器，三路电源都由
+	 * 模组上的固定输出 LDO 提供，用 tlmm 引脚使能：
+	 *   gpio26  AVDD 2.8 V，前后摄共用；
+	 *   gpio48  后摄 DVDD 输入开关，gpio49 使能后摄 DVDD 1.2 V；
+	 *   gpio153 使能前摄 DVDD 1.2 V。
+	 * 原厂 sleep 状态把这些脚配置为下拉输出低，因此按高电平使能建模。
+	 */
+	cam_avdd: regulator-cam-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-avdd";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		gpios = <&tlmm 26 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	cam_dvdd_sw: regulator-cam-dvdd-sw {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-dvdd-sw";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpios = <&tlmm 48 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	cam_dvdd_rear: regulator-cam-dvdd-rear {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-dvdd-rear";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		vin-supply = <&cam_dvdd_sw>;
+		gpios = <&tlmm 49 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	cam_dvdd_front: regulator-cam-dvdd-front {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-dvdd-front";
+		regulator-min-microvolt = <1200000>;
+		regulator-max-microvolt = <1200000>;
+		gpios = <&tlmm 153 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/* 对焦马达供电：PM8150L L7 提供 2.856 V，GPIO154 控制通断 */
+	cam_afvdd: regulator-cam-afvdd {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-afvdd";
+		regulator-min-microvolt = <2856000>;
+		regulator-max-microvolt = <2856000>;
+		vin-supply = <&vreg_l7c_2p856>;
+		gpios = <&tlmm 154 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+};
+
+/*
+ * USB PHY 供电来自 PM8150（a）的三个 LDO：
+ * L5 0.88 V 供 PLL，L12 1.8 V 与 L2 3.072 V 供 PHY 模拟电路。
+ * 数值来自设备运行时设备树。
+ */
+&apps_rsc {
+	/*
+	 * 这些电源在 XBL 与 U-Boot 阶段已经打开，且被显示、存储等多个硬件模块
+	 * 共用。UFS 与 USB 尚未 probe 时，regulator 核心会在 late_initcall
+	 * 关闭无人认领的稳压器，因此全部标记为常开，避免引导阶段的硬件被断电。
+	 */
+	regulators-0 {
+		compatible = "qcom,pm8150-rpmh-regulators";
+		qcom,pmic-id = "a";
+
+		vreg_l2a_3p1: ldo2 {
+			regulator-name = "vreg_l2a_3p1";
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		vreg_l5a_0p88: ldo5 {
+			regulator-name = "vreg_l5a_0p88";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		vreg_l12a_1p8: ldo12 {
+			regulator-name = "vreg_l12a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		/* UFS 控制器与 PHY 供电 */
+		vreg_l6a_1p2: ldo6 {
+			regulator-name = "vreg_l6a_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		vreg_l9a_1p2: ldo9 {
+			regulator-name = "vreg_l9a_1p2";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		vreg_l17a_3p0: ldo17 {
+			regulator-name = "vreg_l17a_3p0";
+			regulator-min-microvolt = <2496000>;
+			regulator-max-microvolt = <3010000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		vreg_s4a_1p8: smps4 {
+			regulator-name = "vreg_s4a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1920000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		/*
+		 * 触摸屏模拟电源：原厂 st_fts 触摸节点的 avdd-supply 指向
+		 * pm8150_l13，电压 2.96 V。主线此前未定义该稳压器，触摸 IC 的
+		 * vdd 只可能由引导阶段遗留状态维持。标记常开，交由 RPMh 明确使能。
+		 */
+		vreg_l13a_ts_3p0: ldo13 {
+			regulator-name = "vreg_l13a_ts_3p0";
+			regulator-min-microvolt = <2960000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		/* 面板 IOVCC 的输入电源，经 gpio6 负载开关后送到面板 */
+		vreg_l14a_1p8: ldo14 {
+			regulator-name = "vreg_l14a_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1920000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * QCA6391（WiFi/蓝牙模块）供电。原厂树给 BT 节点标注的三路
+		 * 电源分别指向 smpa5、smpa6 与 ldoa16；WLAN 另用 smpa4 作 IO。
+		 * 电压数值来自原厂节点中的 voltage-level 字段。
+		 */
+		vreg_s5a_1p9: smps5 {
+			regulator-name = "vreg_s5a_1p9";
+			regulator-min-microvolt = <1904000>;
+			regulator-max-microvolt = <2000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_s6a_0p95: smps6 {
+			regulator-name = "vreg_s6a_0p95";
+			regulator-min-microvolt = <950000>;
+			regulator-max-microvolt = <1128000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l16a_3p0: ldo16 {
+			regulator-name = "vreg_l16a_3p0";
+			regulator-min-microvolt = <3022464>;
+			regulator-max-microvolt = <3304000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+};
+
+/*
+ * 内置 UFS：XBL 已完成链路初始化，内核接管控制器后即可枚举出 LUN
+ * 与 GPT 分区。首轮启动用它把内核日志写入 cache 分区并由 U-Boot 导出。
+ */
+&ufs_mem_hc {
+	status = "okay";
+
+	vcc-supply = <&vreg_l17a_3p0>;
+	vcc-max-microamp = <800000>;
+	vccq-supply = <&vreg_l6a_1p2>;
+	vccq-max-microamp = <800000>;
+	vccq2-supply = <&vreg_s4a_1p8>;
+	vccq2-max-microamp = <800000>;
+};
+
+&ufs_mem_phy {
+	status = "okay";
+
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+};
+
+/*
+ * USB 2.0 外设模式：initramfs 用它建立 ACM 串口，主机侧出现 /dev/ttyACM*，
+ * 作为无法读取屏幕时的控制台通道。
+ */
+&usb_1 {
+	status = "okay";
+
+	/* 未启用 SS PHY，由 UTMI 时钟充当 PIPE 时钟 */
+	qcom,select-utmi-as-pipe-clk;
+};
+
+&usb_1_dwc3 {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+	phys = <&usb_1_hsphy>;
+	phy-names = "usb2-phy";
+};
+
+&usb_1_hsphy {
+	status = "okay";
+
+	vdda-pll-supply = <&vreg_l5a_0p88>;
+	vdda18-supply = <&vreg_l12a_1p8>;
+	vdda33-supply = <&vreg_l2a_3p1>;
+};
+
+&qupv3_id_1 {
+	status = "okay";
+};
+
+/*
+ * 蓝牙：QCA6391 挂在 QUPv3 wrap0 SE6（uart6）上，四线流控，
+ * 主机侧使能脚为 tlmm gpio21，电源时序由 qca6390-pmu 节点管理。
+ */
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&uart6 {
+	status = "okay";
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart6_default_state>;
+
+	bluetooth {
+		compatible = "qcom,qca6390-bt";
+
+		/*
+		 * QCA6391 的 BD_ADDR 未被固化，控制器返回全零地址，内核会把设备判定为未配置
+		 * 并从 mgmt 索引列表中过滤掉。地址每台设备不同，来自原厂 oeminfo 的 MAC 记录，
+		 * 按设备树约定以小端字节序填写。
+		 *
+		 * 这里是占位值：配方在 inputs.placeholders 下声明它，开烤时换成实际值，
+		 * 未提供时 bake 在编译之前终止。
+		 */
+		local-bd-address = [01 00 00 00 00 02];
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+	};
+};
+
+/*
+ * PCIe0 承载板载 QCA6391（QCA6390 封装）。原厂节点 qcom,wlan-rc-num = <0>
+ * 确认 WLAN 使用 1x1 的 PCIe0；PHY 供电与其他 SM8250 参考设计一致，
+ * 用 PM8150 的 L5A 0.88 V 与 L9A 1.2 V。
+ */
+&pcie0 {
+	status = "okay";
+};
+
+&pcie0_phy {
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+	status = "okay";
+};
+
+/*
+ * PCI 端点节点由 pci-pwrctrl-pwrseq 创建平台设备，经 qca6390-pmu 的
+ * wlan 时序上电后再触发总线扫描。九个 supply 与原厂 cnss 节点的电压
+ * 一一对应，均指向 PMU 的逻辑 LDO；这些 LDO 没有可控输出，只用于建立
+ * 供电关系，实际电源由 PMIC 常开轨提供。
+ *
+ * 校准数据变体名与固件目录中 board-2.bin 的条目一致，board-2.bin
+ * 由原厂 dby_lx9 板级数据生成。
+ */
+&pcieport0 {
+	wifi@0 {
+		compatible = "pci17cb,1101";
+		reg = <0x10000 0x0 0x0 0x0 0x0>;
+
+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn>;
+		vddaon-supply = <&vreg_pmu_aon_0p59>;
+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
+		vddwlmx-supply = <&vreg_pmu_wlmx_0p85>;
+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
+		vddrfa1p7-supply = <&vreg_pmu_rfa_1p7>;
+		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
+		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
+
+		qcom,calibration-variant = "Huawei_DBY-W09";
+	};
+};
+
+/*
+ * 背光与偏压器件挂在 QUPv3 wrap1 SE3（0xa8c000，主线标号 i2c11）上。
+ * 厂商启动参数 hw_backlight=hw_rt8555 与 Android 日志中的 0x04/0x05
+ * 亮度写入共同确认板上贴装 RT8555，地址 0x31，使能脚为 tlmm gpio10。
+ * 总线上还保留 tps65132、icn68116、rt4801h 的候选地址，实际只贴装一组。
+ */
+&i2c11 {
+	status = "okay";
+
+	backlight: backlight@31 {
+		compatible = "richtek,rt8555";
+		reg = <0x31>;
+		enable-gpios = <&tlmm 10 GPIO_ACTIVE_HIGH>;
+
+		/*
+		 * 原厂 12 位亮度范围 30..3932（上限 4095），按 1023/4095
+		 * 换算到 10 位寄存器约为 7..982。驱动在这两个原始级别
+		 * 之间按明度曲线分配用户亮度。
+		 */
+		richtek,min-brightness = <7>;
+		richtek,max-brightness = <982>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&bl_en_default>;
+	};
+};
+
+/*
+ * 无线供电发射端：MT5727 挂在 QUPv3 wrap0 SE3（0x98c000，主线标号
+ * i2c3）上，地址 0x2b。芯片由 tlmm gpio50 使能的 5 V 升压供电，
+ * gpio92 为芯片使能（低电平有效），gpio117 与 gpio155 选择笔和键盘
+ * 线圈，gpio129 为中断。gpio121 与 gpio23 是键盘、笔的霍尔开关，
+ * 磁吸到位时拉低。
+ */
+&i2c3 {
+	status = "okay";
+	clock-frequency = <400000>;
+
+	wireless_tx: mt5727@2b {
+		compatible = "mediatek,mt5727";
+		reg = <0x2b>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <129 IRQ_TYPE_EDGE_FALLING>;
+
+		enable-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
+		boost-gpios = <&tlmm 50 GPIO_ACTIVE_HIGH>;
+		pen-en-gpios = <&tlmm 117 GPIO_ACTIVE_HIGH>;
+		keyboard-en-gpios = <&tlmm 155 GPIO_ACTIVE_HIGH>;
+		int-gpios = <&tlmm 129 GPIO_ACTIVE_LOW>;
+		keyboard-hall-gpios = <&tlmm 121 GPIO_ACTIVE_LOW>;
+		pen-hall-gpios = <&tlmm 23 GPIO_ACTIVE_LOW>;
+
+		mediatek,ping-freq-khz = <130>;
+		mediatek,ping-interval-ms = <120>;
+		mediatek,ping-ocp-ma = <900>;
+		mediatek,min-fop-khz = <120>;
+		mediatek,max-fop-khz = <145>;
+		mediatek,fod-threshold = <2700>;
+		mediatek,fod-count = <3>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&mt5727_boost_state &mt5727_enable_state
+			     &mt5727_coil_state &mt5727_int_state
+			     &mt5727_hall_kb_state &mt5727_hall_pen_state>;
+	};
+};
+
+/*
+ * DSI PHY 的参考电压源。ACK 6.18 的 sm8250.dtsi 还没有这个稳压器节点，
+ * 7.3.4 把它的位置写成 soc@0 下的 regulator@88e7000，两个 DSI 控制器的
+ * refgen-supply 指向它。缺这个引用时驱动只拿到 dummy regulator：上游板级内核的
+ * 显示链路在 refgen provider 缺席时停过一次，控制器 probe 直接拿不到
+ * supply，两路 PLL 都无法锁定。
+ */
+&soc {
+	refgen: regulator@88e7000 {
+		compatible = "qcom,sm8250-refgen-regulator";
+		/* soc@0 用两格地址，单格写法会被解析成「地址 0x88e7000、没有长度」，
+		 * devm_platform_ioremap_resource 拿到空 resource，probe 报 -EINVAL。 */
+		reg = <0x0 0x88e7000 0x0 0x84>;
+	};
+};
+
+/*
+ * 显示链路：MDSS/DPU 驱动两个 DSI 控制器，两块 7nm PHY 以 C-PHY 工作，
+ * 每侧 3 lane。DSI0 为主链路，DSI1 的控制器时钟与从 PHY 的位时钟都来自
+ * DSI0 的 PLL，绑定后由 DPU 合成 1600 x 2560 输出。
+ */
+&mdss {
+	status = "okay";
+};
+
+&mdss_mdp {
+	status = "okay";
+};
+
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l9a_1p2>;
+	refgen-supply = <&refgen>;
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+	qcom,master-dsi;
+	status = "okay";
+
+	panel: panel@0 {
+		compatible = "huawei,dby-w09-190-20d", "novatek,nt36523";
+		reg = <0>;
+
+		vddio-supply = <&vreg_panel_iovcc>;
+		vci-supply = <&vreg_l11c_3p0>;
+		vsp-supply = <&vreg_panel_vsp>;
+		vsn-supply = <&vreg_panel_vsn>;
+
+		reset-gpios = <&tlmm 38 GPIO_ACTIVE_LOW>;
+		backlight = <&backlight>;
+		rotation = <90>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				panel_in_0: endpoint {
+					remote-endpoint = <&mdss_dsi0_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				panel_in_1: endpoint {
+					remote-endpoint = <&mdss_dsi1_out>;
+				};
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	data-lanes = <0 1 2>;
+	remote-endpoint = <&panel_in_0>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l5a_0p88>;
+	phy-type = <PHY_TYPE_CPHY>;
+	status = "okay";
+};
+
+&mdss_dsi1 {
+	vdda-supply = <&vreg_l9a_1p2>;
+	refgen-supply = <&refgen>;
+	qcom,dual-dsi-mode;
+	qcom,sync-dual-dsi;
+	/*
+	 * 控制器时钟用 DSI0 PHY 的 PLL。probe 阶段 RCG 已经启用，改到 DSI1
+	 * 的 PLL 会返回 -EBUSY。原厂在双链路下同样把主 PHY 当作时钟源。
+	 */
+	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
+				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
+	status = "okay";
+};
+
+&mdss_dsi1_out {
+	data-lanes = <0 1 2>;
+	remote-endpoint = <&panel_in_1>;
+};
+
+&mdss_dsi1_phy {
+	vdds-supply = <&vreg_l5a_0p88>;
+	phy-type = <PHY_TYPE_CPHY>;
+	/*
+	 * 从 PHY 用主 PHY 输出的位时钟（外部 PLL），与原厂
+	 * dsi_display_phy_enable() 给从链路传 DSI_PLL_SOURCE_NON_NATIVE 的做法
+	 * 一致：右侧串行器与 DSI1 控制器的字节时钟同源，帧周期不存在偏差。
+	 * 两路各用自己的 PLL 时，串行器与控制器没有共同时基，右半屏会周期性
+	 * 闪烁。
+	 */
+	status = "okay";
+};
+
+&uart12 {
+	status = "okay";
+};
+
+/*
+ * 固件没有实现 PSCI SYSTEM_SUSPEND，S3 级睡眠由 CPU_SUSPEND 触发。
+ * 0x4100c244 由 CPU rail power collapse、cluster LLCC off、亲和级别 1
+ * 与 is-reset 位组成，与下游 lpm-levels 的 system sleep 状态一致。
+ */
+&psci {
+	arm,psci-s2ram-param = <0x4100c244>;
+};
+
+/* 电源键由 PM8150 PON 的 KPDPWR 输入提供。
+ *
+ * pm8941 这代驱动的 wakeup_source_default 为 false，wakeup-source 必须写在设备树里，
+ * 否则按键能上报但熄屏后不能把它唤醒（Android 侧也从 power/wakeup 看不到这一项）。
+ */
+&pon_pwrkey {
+	wakeup-source;
+	status = "okay";
+};
+
+/* 音量下键由 PM8150 PON 的 resin 输入提供 */
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	wakeup-source;
+	status = "okay";
+};
+
+/*
+ * PMIC RTC 的计数器对 AP 只读（寄存器写入返回 EPERM），Unix 时间基准由
+ * PM8150 SDAM 0xb1bc 处的 4 字节小端偏移量提供，含义是计数器归零时刻的
+ * Unix 秒。原厂内核读取同一槽，Linux 与 HarmonyOS 的时间可以互相继承。
+ */
+&pm8150_0 {
+	/*
+	 * 在板级设备树内补齐主 PMIC 的 RTC 属性与 SDAM 节点，避免改动
+	 * 共享的 pm8150.dtsi。同名节点与上游定义合并。
+	 */
+	rtc@6000 {
+		nvmem-cells = <&rtc_offset>;
+		nvmem-cell-names = "offset";
+	};
+
+	pm8150_sdam_2: nvram@b100 {
+		compatible = "qcom,spmi-sdam";
+		reg = <0xb100>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0 0xb100 0x100>;
+
+		rtc_offset: rtc-offset@bc {
+			reg = <0xbc 0x4>;
+		};
+	};
+};
+
+&pm8150_gpios {
+	vol_up_n: vol-up-n-state {
+		pins = "gpio6";
+		function = "normal";
+		power-source = <1>;
+		input-enable;
+		bias-pull-up;
+	};
+};
+
+/*
+ * SD 卡供电来自 PM8150L 的 LDO6（vqmmc）与 LDO9（vmmc）。
+ * 电压范围与 U-Boot 设备树、原厂设备树一致。
+ * SD 卡是当前除屏幕与 UFS 之外唯一可能可用的持久日志载体。
+ */
+&apps_rsc {
+	regulators-1 {
+		compatible = "qcom,pm8150l-rpmh-regulators";
+		qcom,pmic-id = "c";
+
+		/* QCA6391 的 rfa1 与 pcie 电源，原厂节点标注为 pm8150a_s8 */
+		vreg_s8c_1p3: smps8 {
+			regulator-name = "vreg_s8c_1p3";
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1352000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * 触摸屏 IO 电源：原厂 st_fts 触摸节点的 vdd-supply 指向
+		 * pm8150a_l1（资源 ldoc1），电压 1.8 V。与模拟电源一样标记常开。
+		 */
+		vreg_l1c_1p8: ldo1 {
+			regulator-name = "vreg_l1c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		/*
+		 * 前后摄 I/O 电源：原厂 cam-sensor 节点的 cam_vio-supply 指向
+		 * pm8150a_l5（资源 ldoc5），初始化电压 1.8 V。该路只给两个传感器
+		 * 供电，由驱动按需使能。
+		 */
+		vreg_l5c_1p8: ldo5 {
+			regulator-name = "vreg_l5c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * 后摄对焦马达电源：原厂 actuator 节点的 cam_vaf-supply 指向
+		 * pm8150a_l7（资源 ldoc7），固定 2.856 V。
+		 */
+		vreg_l7c_2p856: ldo7 {
+			regulator-name = "vreg_l7c_2p856";
+			regulator-min-microvolt = <2856000>;
+			regulator-max-microvolt = <2856000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/* 霍尔开关电源：原厂 hall 节点 vdd-supply 指向 pm8150a_l8 */
+		vreg_l8c_1p8: ldo8 {
+			regulator-name = "vreg_l8c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-always-on;
+			regulator-boot-on;
+		};
+
+		/*
+		 * 面板 VCI：原厂 lcd-vci 为 3.2 V，来自 pm8150a_l11，
+		 * 也是面板偏压芯片的输入电源。
+		 */
+		vreg_l11c_3p0: ldo11 {
+			regulator-name = "vreg_l11c_3p0";
+			regulator-min-microvolt = <3200000>;
+			regulator-max-microvolt = <3300000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l6c_2p96: ldo6 {
+			regulator-name = "vreg_l6c_2p96";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l9c_2p96: ldo9 {
+			regulator-name = "vreg_l9c_2p96";
+			regulator-min-microvolt = <2704000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
+			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+						   RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
+		 * WCD938x 的 mic bias 高压输入。该路属于 PM8150L（pmic-id
+		 * "c"），codec 内部 LDO 再把它降到 1.8 V，这里按原厂数值
+		 * 保持 3.008 至 4.0 V 可调范围。
+		 */
+		vreg_bob: bob {
+			regulator-name = "vreg_bob";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <4000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+		};
+	};
+};
+
+&sdhc_2 {
+	status = "okay";
+
+	bus-width = <4>;
+	cap-sd-highspeed;
+	/*
+	 * vqmmc（PM8150L LDO6）覆盖 1.8 V 到 2.96 V，可随 UHS 模式切换
+	 * 信号电平。max-frequency 为 OPP 表与 GCC 频率表共有的 202 MHz：
+	 * 该时钟由 GPLL9 提供，写成 201.5 MHz 会让 clk_rcg2_floor_ops 落到
+	 * 100 MHz 档，DLL 的 FLL 按 202 MHz 配置后无法锁定。
+	 */
+	sd-uhs-sdr50;
+	sd-uhs-ddr50;
+	sd-uhs-sdr104;
+	max-frequency = <202000000>;
+
+	vmmc-supply = <&vreg_l9c_2p96>;
+	vqmmc-supply = <&vreg_l6c_2p96>;
+
+	/*
+	 * 厂商树的卡检测脚为 gpio77 高电平有效；实测插卡后该脚仍为高电平，
+	 * 检测脚与卡槽开关的对应关系无法确认。broken-cd 让内核每秒轮询卡片，
+	 * 不再依赖该引脚；确认检测脚行为后可换回 cd-gpios。
+	 */
+	broken-cd;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdc2_default_state &sdc2_cd_default>;
+};
+
+/*
+ * 触摸屏：原厂 thp 驱动按 support_vendor_ic_type = 5 选中 Novatek N9Z 系列，
+ * 挂在 QUPv3 wrap2 SE0（主线 spi14）上，模式 0，16 MHz。
+ * 中断 gpio39 下降沿触发，复位 gpio98 高电平有效，CS 由 GENI 控制器产生。
+ */
+&gpi_dma2 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+&spi14 {
+	status = "okay";
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&qup_spi14_data_clk &qup_spi14_cs>;
+
+	touchscreen@0 {
+		compatible = "novatek,n9z-spi";
+		reg = <0>;
+		spi-max-frequency = <16000000>;
+
+		interrupt-parent = <&tlmm>;
+		interrupts = <39 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 98 GPIO_ACTIVE_HIGH>;
+		/*
+		 * 面板原生分辨率。面板以 90 度安装在横屏设备上（panel 节点的
+		 * rotation），逻辑显示为 2560 x 1600；驱动读 panel 的方向后
+		 * 自己把电极坐标旋转到逻辑方向，因此这里填原生尺寸。
+		 */
+		touchscreen-size-x = <1600>;
+		touchscreen-size-y = <2560>;
+
+		/*
+		 * 跟随面板电源状态。面板关屏时触摸 IC 掉电并停在
+		 * bootloader，只有重新执行固件下载才能恢复触摸。
+		 */
+		panel = <&panel>;
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active_state &ts_reset_active_state>;
+	};
+};
+
+&tlmm {
+	/*
+	 * 四颗 TFA9874 共用一根复位线。原厂 overlay 的 smartpa 节点把
+	 * 它标为高有效（gpio_reset = <&tlmm 0x6d 0x00>），运行态保持
+	 * 低电平。用 hog 固定为输出低：只靠默认的下拉输入虽然当前也能
+	 * 读到低电平，但引脚方向由控制器默认值决定，缺少明确约束。
+	 */
+	speaker_amps_reset_hog: speaker-amps-reset-hog {
+		gpio-hog;
+		gpios = <109 GPIO_ACTIVE_HIGH>;
+		output-low;
+		line-name = "speaker-amps-reset";
+	};
+
+	/*
+	 * 扬声器 TDM 的四条线。数值来自原厂 overlay 的 pri_tdm_* 节点：
+	 * 时钟与帧同步输出高电平，两条数据线关闭偏置。sm8250.dtsi 的
+	 * pri_mi2s_active 在两条数据线上多写了 output-high，并且 data1
+	 * 缺少 bias-disable，与原厂不一致。
+	 */
+	dby_tdm_active: dby-tdm-active-state {
+		sclk-pins {
+			pins = "gpio138";
+			function = "mi2s0_sck";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		ws-pins {
+			pins = "gpio141";
+			function = "mi2s0_ws";
+			drive-strength = <8>;
+			bias-disable;
+			output-high;
+		};
+
+		data0-pins {
+			pins = "gpio139";
+			function = "mi2s0_data0";
+			drive-strength = <8>;
+			bias-disable;
+		};
+
+		data1-pins {
+			pins = "gpio140";
+			function = "mi2s0_data1";
+			drive-strength = <8>;
+			bias-disable;
+		};
+	};
+
+	/*
+	 * WCD938x 复位脚。原厂还定义了把该脚拉低的 sleep 状态，但主线
+	 * 声卡挂起时不会重新走复位时序，保留低电平会让 codec 掉出
+	 * SoundWire 总线，因此只保留 default 状态。
+	 */
+	wcd938x_reset_default: wcd938x-reset-default-state {
+		pins = "gpio32";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
+		output-high;
+	};
+
+	/* 背光使能脚，输出高电平使能 RT8555 */
+	bl_en_default: bl-en-default-state {
+		pins = "gpio10";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-high;
+	};
+
+	/* 蓝牙使能脚，复位期间保持低电平；引脚偏置来自原厂配置 */
+	bt_en_state: bt-default-state {
+		pins = "gpio21";
+		function = "gpio";
+		drive-strength = <2>;
+		output-low;
+		bias-pull-up;
+	};
+
+	/*
+	 * WLAN 使能脚。pwrseq 驱动接管后先输出低电平，再由电源时序拉高；
+	 * 驱动强度与偏置来自原厂 cnss_wlan_en_active。
+	 */
+	wlan_en_state: wlan-default-state {
+		pins = "gpio20";
+		function = "gpio";
+		drive-strength = <16>;
+		output-low;
+		bias-pull-up;
+	};
+
+	/* uart6 四线流控的偏置与原厂 qupv3_se6_4uart_pins 一致 */
+	uart6_default_state: uart6-default-state {
+		cts-pins {
+			pins = "gpio16";
+			function = "qup6";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rts-pins {
+			pins = "gpio17";
+			function = "qup6";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio18";
+			function = "qup6";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio19";
+			function = "qup6";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	ts_int_active_state: ts-int-active-state {
+		pins = "gpio39";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	ts_reset_active_state: ts-reset-active-state {
+		pins = "gpio98";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	/*
+	 * 后摄 MCLK 走 gpio94，原厂 cam_sensor_mclk0_active 把它切到
+	 * cam_mclk 功能。前摄 MCLK2 与复位脚直接复用 sm8250.dtsi 中的
+	 * cam2_default（gpio96 与 gpio78）。
+	 */
+	cam_mclk0_default: cam-mclk0-default-state {
+		pins = "gpio94";
+		function = "cam_mclk";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	cam_mclk0_sleep: cam-mclk0-sleep-state {
+		pins = "gpio94";
+		function = "cam_mclk";
+		drive-strength = <8>;
+		bias-pull-down;
+	};
+
+	/* 对焦马达沿用原厂的 MCLK1（gpio95） */
+	cam_mclk1_default: cam-mclk1-default-state {
+		pins = "gpio95";
+		function = "cam_mclk";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	cam_mclk1_sleep: cam-mclk1-sleep-state {
+		pins = "gpio95";
+		function = "cam_mclk";
+		drive-strength = <8>;
+		bias-pull-down;
+	};
+
+	cam_reset0_default: cam-reset0-default-state {
+		pins = "gpio93";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	sdc2_default_state: sdc2-default-state {
+		clk-pins {
+			pins = "sdc2_clk";
+			bias-disable;
+			drive-strength = <16>;
+		};
+
+		cmd-pins {
+			pins = "sdc2_cmd";
+			bias-pull-up;
+			drive-strength = <10>;
+		};
+
+		data-pins {
+			pins = "sdc2_data";
+			bias-pull-up;
+			drive-strength = <10>;
+		};
+	};
+
+	sdc2_cd_default: sdc2-cd-default-state {
+		pins = "gpio77";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	/*
+	 * 无线供电的引脚状态。原厂把升压使能脚配置为 output-high，
+	 * 这里改为 output-low，避免驱动接管前空载升压。
+	 */
+	mt5727_boost_state: mt5727-boost-state {
+		pins = "gpio50";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	mt5727_enable_state: mt5727-enable-state {
+		pins = "gpio92";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		output-high;
+	};
+
+	mt5727_coil_state: mt5727-coil-state {
+		pins = "gpio117", "gpio155";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	mt5727_int_state: mt5727-int-state {
+		pins = "gpio129";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	mt5727_hall_kb_state: mt5727-hall-kb-state {
+		pins = "gpio121";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	mt5727_hall_pen_state: mt5727-hall-pen-state {
+		pins = "gpio23";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+
+	/* 保护盖霍尔，与键盘、笔的霍尔同组，上拉输入 */
+	cover_hall_state: cover-hall-state {
+		pins = "gpio113";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
+	};
+};
+
+/*
+ * GPU 与 GMU。zap shader 使用本机 vendor 分区中的签名固件，路径由
+ * firmware-name 直接指定，驱动不再自动补 qcom/ 前缀。
+ *
+ * gpu_mem 原为 0x2000。本机 a650_zap.mdt 只有一个可加载段（b02，
+ * 0x68c 字节，物理地址 0x5000），qcom_mdt_get_size() 需要 0x1000；
+ * 这里扩大到 0x4000 留出余量，结束地址 0x8681e000 仍低于 npu_mem
+ * 的 0x86900000。
+ */
+&gpu_mem {
+	reg = <0x0 0x8681a000 0x0 0x4000>;
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gmu {
+	status = "okay";
+};
+
+&gpu_zap_shader {
+	firmware-name = "qcom/sm8250/a650_zap.mdt";
+};
+
+/*
+ * PM8150B 内的充电器（SMB5）、电量计（FG gen4）与电池电压 ADC。
+ * 驱动按固定偏移访问各子外设，节点只需声明所属 PMIC 与寄存器基址。
+ * pm8150b.dtsi 已经展开 pmic@2，这里按相同路径追加电池节点。
+ */
+&spmi_bus {
+	pmic@2 {
+		battery@1000 {
+			compatible = "qcom,pm8150b-battery";
+			reg = <0x1000>;
+			io-channels = <&pm8150b_adc ADC5_VBAT_SNS>;
+			io-channel-names = "vbat";
+		};
+	};
+};
+
+&pm8150b_adc {
+	channel@84 {
+		reg = <ADC5_VBAT_SNS>;
+		qcom,pre-scaling = <1 3>;
+		label = "vbat_sns";
+	};
+};
+
+/*
+ * SLPI（sensor DSP，0x5c00000）。本机全部传感器只由 SLPI 固件访问：
+ * 加速度计与陀螺仪 t1000（SPI 实例 3）、磁力计 mmc56x3x（I2C 实例 5，
+ * 地址 0x30）、环境光与色彩 TCS3408（I2C 实例 5，地址 0x39）都出现在
+ * 原厂 SLPI 固件里，AP 设备树没有任何对应总线节点。因此这里加载原厂
+ * 分片固件启动 SLPI，再通过 glink 的 IPCRTR 通道把 QRTR 暴露给用户空间，
+ * 由 libssc 向 SSC 服务得到传感器数据。
+ *
+ * 固件必须是设备 vendor 分区里的原厂签名分片，放在 SD 卡根文件系统的
+ * /lib/firmware/qcom/sm8250/dby-w09/ 下。
+ */
+&slpi {
+	firmware-name = "qcom/sm8250/dby-w09/slpi.mdt";
+	status = "okay";
+
+	glink-edge {
+		qrtr_requests {
+			qcom,glink-channels = "IPCRTR";
+		};
+	};
+};
+
+/*
+ * ADSP（音频 DSP，PAS id 1）。固件来自 modem 分区的 FAT 镜像
+ * （image/adsp.mdt 与 image/adsp.b00..b18），与其他 PAS 固件一样放在
+ * SD 根文件系统的 /lib/firmware/qcom/sm8250/dby-w09/ 下。
+ */
+&adsp {
+	firmware-name = "qcom/sm8250/dby-w09/adsp.mdt";
+	status = "okay";
+
+	/*
+	 * APR 服务带 qcom,protection-domain，PDR 经由 QMI 查询 ADSP 的
+	 * tms/servreg 服务，需要 QRTR 的 IPCRTR 通道。
+	 */
+	glink-edge {
+		qrtr_requests {
+			qcom,glink-channels = "IPCRTR";
+		};
+	};
+};
+
+/*
+ * ADSP 音频服务通过 SID 0x1801 访问主机内存，q6asm 的 dais 节点已声明
+ * 该流。q6afe 的共享内存映射命令需要同一个流，否则 DSP 收到 CPU 物理
+ * 地址后无法经 SMMU 翻译，触发上下文错误并让 audio_process 崩溃。
+ * 与下游设备树一致，音频服务共用这一条流。
+ */
+&q6afe {
+	iommus = <&apps_smmu 0x1801 0x0>;
+};
+
+/* q6adm 的拓扑与 PP 数据块同样经该流映射，配置与 q6afe 一致。 */
+&q6adm {
+	iommus = <&apps_smmu 0x1801 0x0>;
+};
+
+/*
+ * q6core 注册自定义拓扑表时也要把缓冲交给 DSP。同 SID 的设备由
+ * arm-smmu 归入同一个 iommu_group，共用一套页表。
+ */
+&q6core {
+	iommus = <&apps_smmu 0x1801 0x0>;
+};
+
+/*
+ * LPASS 的 rx/tx macro 与它们各自的 SoundWire 主控。WCD938x 的 RX 侧
+ * 挂在 rx macro 的 swr1 上（地址 0,4），TX 侧挂在 tx macro 的 swr2 上
+ * （地址 0,3）；端口映射来自原厂设备树。
+ */
+&rxmacro {
+	status = "okay";
+};
+
+&swr1 {
+	status = "okay";
+
+	wcd_rx: codec@0,4 {
+		compatible = "sdw20217010d00";
+		reg = <0 4>;
+		qcom,rx-port-mapping = <1 2 3 4 5>;
+	};
+};
+
+&txmacro {
+	status = "okay";
+};
+
+&swr2 {
+	status = "okay";
+
+	wcd_tx: codec@0,3 {
+		compatible = "sdw20217010d00";
+		reg = <0 3>;
+		qcom,tx-port-mapping = <2 3 4 5>;
+	};
+};
+
+/*
+ * q6asm-dai 驱动按 dais 节点的子节点建立前端 DAI 列表，SoC dtsi 只
+ * 声明了 dais 本身，这里补齐 MultiMedia1..3。
+ */
+&q6asmdai {
+	dai@0 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+	};
+
+	dai@1 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA2>;
+	};
+
+	dai@2 {
+		reg = <MSM_FRONTEND_DAI_MULTIMEDIA3>;
+	};
+};
+
+/*
+ * 扬声器 TDM 的同步参数。q6afe-dai 驱动在 probe 时从子节点读取
+ * qcom,tdm-* 属性并存入对应端口的私有数据，hw_params 时再写入 AFE
+ * 参数。同步模式 2、同步源 1 来自原厂 overlay 的 fragment@118；
+ * data-out、invert-sync、data-delay 来自原厂基座 DTB 的 tdm_pri_rx
+ * 节点（该片段覆盖同步模式与时钟频率，这三项沿用基座数值）；
+ * data-align 为 0。
+ */
+&q6afedai {
+	dai@24 {
+		reg = <PRIMARY_TDM_RX_0>;
+		qcom,tdm-sync-mode = <2>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <1>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+	};
+
+	/* 反馈采集端口与扬声器端口共用同一个 TDM 帧，同步参数相同 */
+	dai@25 {
+		reg = <PRIMARY_TDM_TX_0>;
+		qcom,tdm-sync-mode = <2>;
+		qcom,tdm-sync-src = <1>;
+		qcom,tdm-data-out = <0>;
+		qcom,tdm-invert-sync = <1>;
+		qcom,tdm-data-delay = <1>;
+		qcom,tdm-data-align = <0>;
+	};
+};
+
+/*
+ * 声卡：前端使用 ADSP 的 MultiMedia1..3，后端为 WCD938x 的
+ * RX_CODEC_DMA_RX_0 播放与 TX_CODEC_DMA_TX_3 采集。路由来自原厂
+ * 设备树，模拟麦克风与数字麦克风都保留，实际贴装组合在录音阶段确认。
+ */
+&sound {
+	compatible = "qcom,sm8250-sndcard";
+	model = "StrayLoaf-DBY-W09";
+
+	/*
+	 * 扬声器 TDM 走 LPASS 的 PRIMARY_TDM_RX_0，四条线复用在 tlmm
+	 * gpio138 至 gpio141 上，引脚配置按原厂 pri_tdm_* 节点另行定义。
+	 */
+	pinctrl-names = "default";
+	pinctrl-0 = <&dby_tdm_active>;
+
+	audio-routing =
+		"IN1_HPHL", "HPHL_OUT",
+		"IN2_HPHR", "HPHR_OUT",
+		/* 偏置分配来自原厂 overlay 的 dby 声卡配置，与参考板不同 */
+		"AMIC1", "MIC BIAS3",
+		"AMIC2", "MIC BIAS2",
+		"AMIC3", "MIC BIAS4",
+		"AMIC4", "MIC BIAS1",
+		"AMIC5", "MIC BIAS1",
+		"TX SWR_ADC0", "ADC1_OUTPUT",
+		"TX SWR_ADC1", "ADC2_OUTPUT",
+		"TX SWR_ADC2", "ADC3_OUTPUT",
+		"TX SWR_ADC3", "ADC4_OUTPUT",
+		"TX SWR_DMIC0", "DMIC1_OUTPUT",
+		"TX SWR_DMIC1", "DMIC2_OUTPUT",
+		"TX SWR_DMIC2", "DMIC3_OUTPUT",
+		"TX SWR_DMIC3", "DMIC4_OUTPUT",
+		"TX SWR_DMIC4", "DMIC5_OUTPUT",
+		"TX SWR_DMIC5", "DMIC6_OUTPUT",
+		"TX SWR_DMIC6", "DMIC7_OUTPUT",
+		"TX SWR_DMIC7", "DMIC8_OUTPUT";
+
+	mm1-dai-link {
+		link-name = "MultiMedia1";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+		};
+	};
+
+	mm2-dai-link {
+		link-name = "MultiMedia2";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+		};
+	};
+
+	mm3-dai-link {
+		link-name = "MultiMedia3";
+		cpu {
+			sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+		};
+	};
+
+	wcd-playback-dai-link {
+		link-name = "WCD Playback";
+		cpu {
+			sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+		};
+		codec {
+			sound-dai = <&wcd938x 0>, <&swr1 0>, <&rxmacro 0>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	wcd-capture-dai-link {
+		link-name = "WCD Capture";
+		cpu {
+			sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+		};
+		codec {
+			sound-dai = <&wcd938x 1>, <&swr2 0>, <&txmacro 0>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	/*
+	 * 四颗 TFA9874 共用的 TDM 播放链路。codec 侧用桩 DAI 占位，
+	 * 数据实际由 AFE 的 PRIMARY_TDM_RX_0 搬到引脚上。
+	 */
+	speakers-dai-link {
+		link-name = "Speakers";
+		cpu {
+			sound-dai = <&q6afedai PRIMARY_TDM_RX_0>;
+		};
+		codec {
+			sound-dai = <&spdif_dit>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+
+	/*
+	 * 功放反馈采集链路：PRIMARY_TDM_TX_0 读回四个槽位里的电流检测
+	 * 样本，路由把 MultiMedia3 的采集流接到该端口。
+	 */
+	speakers-capture-dai-link {
+		link-name = "Speakers Capture";
+		cpu {
+			sound-dai = <&q6afedai PRIMARY_TDM_TX_0>;
+		};
+		codec {
+			sound-dai = <&spdif_dir>;
+		};
+		platform {
+			sound-dai = <&q6routing>;
+		};
+	};
+};
+
+/*
+ * Venus 视频加速器（PAS id 9）。主线 venus 驱动按 HFI 6xx 与 Iris2 的
+ * 定义与本机硬件通信；固件来自 modem 分区的 FAT 镜像（image/venus.mdt
+ * 与 image/venus.b00..b10、b19），已安装到 SD 卡的
+ * /lib/firmware/qcom/sm8250/dby-w09/。该固件的版本为
+ * VIDEO.VPU.1.0-00096，解码结束命令的 EOS 缓冲区地址需要为 NULL，
+ * 传入 0xdeadb000 会触发 SMMU 异常与固件终止；驱动把 NULL 地址的
+ * 判断放宽到 1.0.96，见 vdec_decoder_cmd() 中的 EOS 分支。所有可加载段带
+ * QCOM_MDT_RELOCATABLE，加载范围为 0xf500000 至 0xfa00000，正好 5 MiB，
+ * 与 video_mem 的大小相同。
+ */
+&venus {
+	firmware-name = "qcom/sm8250/dby-w09/venus.mdt";
+	status = "okay";
+};
+
+/*
+ * PM8150L 通知灯，位于后摄左侧。原厂节点为 qcom,tri-led，声明红、
+ * 绿、蓝三路，实测硬件只贴装红绿两颗 LED，蓝通道无光输出。这里按
+ * leds-qcom-lpg 的多色 LED 绑定接入两路，reg 从 1 开始编号；原厂
+ * 默认由 timer 触发红绿闪烁。
+ */
+&pm8150l_lpg {
+	status = "okay";
+
+	multi-led {
+		color = <LED_COLOR_ID_MULTI>;
+		function = LED_FUNCTION_STATUS;
+
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@1 {
+			reg = <1>;
+			color = <LED_COLOR_ID_RED>;
+		};
+
+		led@2 {
+			reg = <2>;
+			color = <LED_COLOR_ID_GREEN>;
+		};
+	};
+};
+
+/*
+ * PM8150L 闪光灯模块，硬件为 3 通道。原厂后摄只连接通道 0
+ * （led-sources 从 1 开始计数），torch 上限 500 mA，flash 上限
+ * 1.5 A、最长 1280 ms，参数来自原厂 qpnp-flash-led-v2 节点。
+ */
+&pm8150l_flash {
+	status = "okay";
+
+	led-0 {
+		function = LED_FUNCTION_FLASH;
+		color = <LED_COLOR_ID_WHITE>;
+		led-sources = <1>;
+		led-max-microamp = <500000>;
+		flash-max-microamp = <1500000>;
+		flash-max-timeout-us = <1280000>;
+	};
+};
+
+/*
+ * 摄像头子系统。后摄接 CSIPHY0（2 lane）与 CCI0 master 0，前摄接
+ * CSIPHY2（2 lane）与 CCI1 master 0；两路原厂 I2C 地址按 8 位写地址
+ * 记录为 0x20 与 0x42，对应 7 位地址 0x10 与 0x21。
+ *
+ * CAMSS 的 CSIPHY 模拟电源用 PM8150 L5A 0.88 V 与 L9A 1.2 V，与 USB、
+ * UFS PHY 共用；refgen 由 sm8250.dtsi 的 csiphy 节点引用。
+ */
+&camss {
+	status = "okay";
+
+	vdda-phy-supply = <&vreg_l5a_0p88>;
+	vdda-pll-supply = <&vreg_l9a_1p2>;
+
+	ports {
+		port@0 {
+			csiphy0_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&s5k3l6_ep>;
+			};
+		};
+
+		port@2 {
+			csiphy2_ep: endpoint {
+				clock-lanes = <7>;
+				data-lanes = <0 1>;
+				bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
+				remote-endpoint = <&hi846_ep>;
+			};
+		};
+	};
+};
+
+&cci0 {
+	status = "okay";
+};
+
+&cci1 {
+	status = "okay";
+};
+
+&cci0_i2c0 {
+	clock-frequency = <400000>;
+
+	/*
+	 * 后摄模组 c401xba_m031。原厂模组数据给出的 ID 寄存器地址为
+	 * 0x0000、ID 为 0x30C6、掩码 0xFFFF，对应 Samsung S5K3L6；
+	 * 对焦马达为 DW9714V。MCLK 为原厂的 24 MHz。
+	 */
+	camera_rear: camera@10 {
+		compatible = "samsung,s5k3l6";
+		reg = <0x10>;
+
+		vddio-supply = <&vreg_l5c_1p8>;
+		vdda-supply = <&cam_avdd>;
+		vddd-supply = <&cam_dvdd_rear>;
+
+		clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK0_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 93 GPIO_ACTIVE_LOW>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk0_default &cam_reset0_default>;
+		pinctrl-1 = <&cam_mclk0_sleep>;
+
+		lens-focus = <&camera_lens>;
+
+		orientation = <1>;
+		rotation = <90>;
+
+		port {
+			s5k3l6_ep: endpoint {
+				data-lanes = <1 2>;
+				remote-endpoint = <&csiphy0_ep>;
+			};
+		};
+	};
+
+	/* 后摄对焦马达，与原厂 actuator 节点使用同一 CCI master 0 */
+	camera_lens: lens@c {
+		compatible = "dongwoon,dw9714";
+		reg = <0x0c>;
+		vcc-supply = <&cam_afvdd>;
+
+		clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		clock-names = "cam_clk";
+		assigned-clocks = <&camcc CAM_CC_MCLK1_CLK>;
+		assigned-clock-rates = <24000000>;
+		power-domains = <&camcc TITAN_TOP_GDSC>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam_mclk1_default>;
+		pinctrl-1 = <&cam_mclk1_sleep>;
+	};
+};
+
+&cci1_i2c0 {
+	clock-frequency = <400000>;
+
+	/*
+	 * 前摄模组 c441uvo_m100。原厂模组数据给出的 ID 寄存器为
+	 * 0x0F16、ID 为 0x4608，对应 Hynix Hi-846；上游驱动按 2 lane
+	 * 与 24 MHz 输入时钟支持该芯片。
+	 */
+	camera_front: camera@21 {
+		compatible = "hynix,hi846";
+		reg = <0x21>;
+
+		vddio-supply = <&vreg_l5c_1p8>;
+		vdda-supply = <&cam_avdd>;
+		vddd-supply = <&cam_dvdd_front>;
+
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <24000000>;
+
+		reset-gpios = <&tlmm 78 GPIO_ACTIVE_LOW>;
+
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&cam2_default>;
+		pinctrl-1 = <&cam2_suspend>;
+
+		orientation = <0>;
+		rotation = <270>;
+
+		port {
+			hi846_ep: endpoint {
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <80000000 200000000>;
+				remote-endpoint = <&csiphy2_ep>;
+			};
+		};
+	};
+};

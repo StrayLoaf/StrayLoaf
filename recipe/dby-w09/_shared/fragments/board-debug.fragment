@@ -1,0 +1,43 @@
+# 诊断轮的追加 Kconfig 片段，临时加进配方的 build.fragments 再烘烤，不要并入
+# board.fragment：
+#
+#   fragments: [../_shared/fragments/board.fragment,
+#               ../_shared/fragments/board-debug.fragment]
+#
+# 目标现场：tmr 桶里 hlist 链表损坏，__hlist_del 在 next->pprev 上踩到
+# LIST_POISON2（0xdead00000000012a = LIST_POISON2 + 8），pc 落在
+# __run_timer_base+0x220，两轮都是同一个地址。形态要求同一节点在同一个桶里
+# 被链接了两次：第二次 detach 先把桶头写成毒值，再往毒值加 8 的偏移上写。
+
+# 定时器对象生命周期追踪。
+#
+# 定时器初始化、入队、摘除三处都会核对 debugobjects 里记录的状态：
+#   - enqueue_timer() 的 activate 见到 ACTIVE，说明同一个定时器在仍挂队的
+#     情况下被再次 add_timer()，报 "activate active"，WARN 栈就是重复入队的
+#     调用点，hint: %pS 给出定时器回调名，可以直接定位到驱动；
+#   - timer_setup() 的 init 见到 ACTIVE，说明初始化了一个仍挂队的定时器。
+# 三处都在 kernel/time/timer.c:789-804 的 debug_timer_* 里，无需改驱动。
+CONFIG_DEBUG_OBJECTS=y
+CONFIG_DEBUG_OBJECTS_TIMERS=y
+
+# 释放侧检测。debug_check_no_obj_freed() 挂在 kfree 上，编译开关是
+# DEBUG_OBJECTS_FREE 而不是 DEBUG_OBJECTS_TIMERS。缺它时「定时器仍挂队就被
+# 释放、内存随后被别的对象复用」这一类根因完全静默，而它产生的链表形态与
+# 重复入队无法从现场区分，两边都要覆盖。
+CONFIG_DEBUG_OBJECTS_FREE=y
+
+# KASAN_HW_TAGS 在 A77 上是空转：kasan_init_hw_tags_cpu() 在
+# system_supports_mte() 为假时让 kasan_hw_tags_enabled() 恒返回 false，
+# 影子内存与检查全部关闭，只剩符号负担。这里连同 KASAN 一起关掉。
+#
+# 只关 HW_TAGS 会落到 KASAN 模式 choice 的默认项 KASAN_GENERIC（1/8 影子内存，
+# 普遍慢 2~3 倍），那是另一轮的事：debugobjects 报告未命中时再单独打开
+# KASAN 与 KASAN_GENERIC 两项，两轮不要合并，报告会互相覆盖。
+#
+# 片段由 merge_config.sh 逐行解析，行首出现 CONFIG_ 就当配置项处理，注释里也不要写。
+# CONFIG_KASAN is not set
+
+# 不引入 CONFIG_DEBUG_LIST：这棵 6.18 的 lib/list_debug.c 只导出
+# __list_add_valid_or_report 与 __list_del_entry_valid_or_report，覆盖 list_head；
+# include/linux/list.h 的 hlist_add_head/hlist_del 没有任何校验调用点，
+# 对本次 hlist 损坏完全静默。

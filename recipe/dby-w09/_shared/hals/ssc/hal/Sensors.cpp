@@ -1,0 +1,555 @@
+/*
+ * DBY-W09 的 sensors HAL。
+ *
+ * 传感器只有四个，全部由 SDSP 固件访问：加速度计与陀螺仪是 t1000，
+ * 磁力计是 mmc56x3x，环境光是 tcs3408。HAL 自己不做采样与融合，
+ * 只把 SSC 客户端收到的测量值写进框架的 Event FMQ。
+ *
+ * 所有传感器都是非唤醒型，因此不实现唤醒锁与批处理 FIFO，flush 直接
+ * 回一条 META_DATA_FLUSH_COMPLETE。
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
+#include "Sensors.h"
+
+#include <aidl/android/hardware/sensors/SensorStatus.h>
+#include <android-base/logging.h>
+#include <cerrno>
+#include <climits>
+#include <cstdio>
+#include <ctime>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cstring>
+
+namespace aidl::android::hardware::sensors {
+
+using ::ndk::ScopedAStatus;
+
+namespace {
+
+constexpr uint64_t kQTimerHz = 19200000;
+constexpr int64_t kDefaultPeriodNs = 200000000;  // 5 Hz
+constexpr int64_t kMaxPeriodNs = 1000000000;     // 1 Hz
+
+struct SensorSpec {
+    const char* dataType;
+    SensorType type;
+    const char* name;
+    const char* vendor;
+    float maxRange;
+    float resolution;
+    float power;
+    int32_t minDelayUs;
+    int32_t maxDelayUs;
+    int32_t fifoMax;
+    int32_t flags;
+    enum ssc_sensor_kind kind;
+};
+
+/*
+ * 数值来自芯片手册与固件上报的属性。加速度与陀螺仪的最高速率 800 Hz，
+ * 磁力计 100 Hz，环境光按变化上报。全部是普通（非唤醒）传感器。
+ */
+const SensorSpec kSpecs[] = {
+        {"accel", SensorType::ACCELEROMETER, "t1000 Accelerometer", "TDK-Invensense",
+         39.2266f, 0.001f, 0.15f, 1250, 1000000, 100, 0, SSC_SENSOR_ACCEL},
+        {"gyro", SensorType::GYROSCOPE, "t1000 Gyroscope", "TDK-Invensense", 34.9066f,
+         0.001f, 0.15f, 1250, 1000000, 100, 0, SSC_SENSOR_GYRO},
+        {"mag", SensorType::MAGNETIC_FIELD, "mmc56x3x Magnetometer", "memsic", 4900.0f,
+         0.15f, 0.1f, 10000, 1000000, 0, 0, SSC_SENSOR_MAG},
+        {"ambient_light", SensorType::LIGHT, "als_s001_002 Light", "ams AG", 100000.0f,
+         0.01f, 0.1f, 0, 0, 0,
+         SensorInfo::SENSOR_FLAG_BITS_ON_CHANGE_MODE, SSC_SENSOR_LIGHT},
+};
+
+int64_t boottimeNs() {
+    struct timespec ts;
+
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+}
+
+/*
+ * 面板原生坐标系到机身自然坐标系的换算。
+ *
+ * 面板是 1600 x 2560 的竖屏，以 90 度装在横屏机身上：设备树的 panel 节点写
+ * rotation = <90>，DRM 报成 RIGHT_UP（面板右侧贴着机身顶边），SurfaceFlinger
+ * 据此给逻辑显示加 ROT_90 的安装方向。SLPI 的传感器坐标系跟着面板原生方向，
+ * 框架却按机身自然方向解释，候选旋转因此在任何姿态下都多一格：横屏正持时报
+ * ROTATION_90，画面比正确方位顺时针多转 90 度。
+ *
+ * 机身顶边是面板的 +x，机身右侧是面板的 -y，所以机身自然坐标系里的分量是
+ * (-y, x)。换算后候选旋转减小一格，画面相对修正前向左转 90 度。z 轴与面板朝向
+ * 一致，不参与换算。陀螺仪与磁力计同在这个坐标系里，一并换算。
+ *
+ * 这段换算的前提是框架把面板安装方向认成 90 度（自然横屏）。AOSP 的
+ * SurfaceFlinger 从 HWC3 的 getDisplayPhysicalOrientation() 得到这个值，厂商 GSI
+ * 的 SurfaceFlinger 落到 ro.surface_flinger.primary_display_orientation，属性写在
+ * configs/android17-6.18/vendor-build.prop。缺那一行时框架按自然竖屏判定，这里的
+ * 修正会把候选旋转再减一格，画面变成竖屏。
+ */
+void panelFrameToDeviceFrame(float& x, float& y) {
+    float px = x;
+    float py = y;
+
+    x = -py;
+    y = px;
+}
+
+}  // namespace
+
+/* 固件的时间戳是 19.2 MHz 的 DSP 计时器。第一条事件用它校准到 BOOTTIME。
+ * 成员函数只能定义在包含该类的命名空间里，无名命名空间算嵌套作用域，因此这里放在匿名
+ * 命名空间之外，而 boottimeNs 仍留在里面供本文件使用。 */
+int64_t Sensors::toElapsedRealtime(uint64_t ticks, int64_t* offset) {
+    int64_t dspNs = static_cast<int64_t>(
+            static_cast<long double>(ticks) * 1000000000.0L / kQTimerHz);
+
+    if (*offset == INT64_MIN) {
+        *offset = boottimeNs() - dspNs;
+    } else {
+        int64_t drift = (boottimeNs() - dspNs) - *offset;
+
+        /* 每 10 秒重新校准一次，抵消两个计时器的频率差 */
+        static thread_local int64_t lastCalibrationNs;
+        int64_t now = boottimeNs();
+
+        if (now - lastCalibrationNs > 10LL * 1000000000LL) {
+            *offset = now - dspNs;
+            lastCalibrationNs = now;
+        } else if (drift > 1000LL * 1000LL || drift < -1000LL * 1000LL) {
+            *offset = now - dspNs;
+        }
+    }
+
+    return dspNs + *offset;
+}
+
+std::shared_ptr<Sensors> Sensors::Create() {
+    struct ssc_client* client = nullptr;
+    char err[256] = {};
+
+    for (int attempt = 0; attempt < 60; attempt++) {
+        if (client == nullptr) {
+            if (ssc_open(&client, err, sizeof(err)) != 0) {
+                LOG(INFO) << "SSC 未就绪（" << err << "），1 秒后重试";
+                sleep(1);
+                continue;
+            }
+        }
+
+        if (ssc_wait_ready(client, 1000) == 0) {
+            break;
+        }
+
+        ssc_close(client);
+        client = nullptr;
+        sleep(1);
+    }
+
+    if (client == nullptr) {
+        LOG(ERROR) << "连不上 SSC，sensors HAL 退出";
+        return nullptr;
+    }
+
+    std::map<int32_t, SensorState> sensors;
+    int32_t handle = 1;
+
+    for (const SensorSpec& spec : kSpecs) {
+        struct ssc_sensor info;
+
+        if (ssc_query(client, spec.dataType, &info, err, sizeof(err)) != 0) {
+            LOG(WARNING) << "查询 " << spec.dataType << " 失败：" << err;
+            continue;
+        }
+        if (!info.available) {
+            LOG(WARNING) << spec.dataType << " 在固件里标记为不可用";
+            continue;
+        }
+
+        SensorState state;
+        state.handle = handle++;
+        state.type = spec.type;
+        state.kind = spec.kind;
+        state.info = info;
+        state.uid = info.uid;
+        state.samplingPeriodNs = kDefaultPeriodNs;
+
+        /*
+         * 固件的 placement 未配置时是全零。全零表示“未声明安装方向”，
+         * 不能当成变换矩阵使用：乘上去三轴全部为零，加速度记永远读 0，
+         * 自动旋转拿不到姿态。此时按单位阵处理。
+         */
+        if (state.info.has_mount_matrix) {
+            bool all_zero = true;
+
+            for (float v : state.info.mount_matrix) {
+                if (v != 0.0f) {
+                    all_zero = false;
+                    break;
+                }
+            }
+            if (all_zero) {
+                state.info.has_mount_matrix = 0;
+            }
+        }
+
+        sensors.emplace(state.handle, state);
+        LOG(INFO) << "传感器 " << spec.dataType << " handle=" << state.handle << " uid="
+                  << std::hex << info.uid.high << ":" << info.uid.low << std::dec
+                  << " stream=" << info.stream_type;
+    }
+
+    if (sensors.empty()) {
+        LOG(ERROR) << "SSC 上没有任何可用传感器";
+        ssc_close(client);
+        return nullptr;
+    }
+
+    // SharedRefBase 把 operator new 声明为私有，对象只能由 make 构造。
+    auto instance = ndk::SharedRefBase::make<Sensors>(client, std::move(sensors));
+    instance->mThread = std::thread(&Sensors::eventLoop, instance.get());
+    return instance;
+}
+
+Sensors::Sensors(struct ssc_client* client, std::map<int32_t, SensorState> sensors)
+    : mClient(client), mSensors(std::move(sensors)) {}
+
+Sensors::~Sensors() {
+    mRunning = false;
+    if (mThread.joinable()) {
+        mThread.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(mQueueLock);
+        if (mEventFlag != nullptr) {
+            ::android::hardware::EventFlag::deleteEventFlag(&mEventFlag);
+            mEventFlag = nullptr;
+        }
+    }
+    ssc_close(mClient);
+}
+
+ScopedAStatus Sensors::initialize(
+        const ::aidl::android::hardware::common::fmq::MQDescriptor<
+                Event, ::aidl::android::hardware::common::fmq::SynchronizedReadWrite>&
+                eventQueueDescriptor,
+        const ::aidl::android::hardware::common::fmq::MQDescriptor<
+                int32_t, ::aidl::android::hardware::common::fmq::SynchronizedReadWrite>&
+                wakeLockDescriptor,
+        const std::shared_ptr<ISensorsCallback>& callback) {
+    (void)wakeLockDescriptor;
+
+    if (callback == nullptr) {
+        LOG(ERROR) << "initialize 没有 callback";
+        return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+    }
+
+    disableAll();
+
+    std::lock_guard<std::mutex> lock(mQueueLock);
+
+    mEventQueue = std::make_unique<::android::AidlMessageQueue<
+            Event, ::aidl::android::hardware::common::fmq::SynchronizedReadWrite>>(
+            eventQueueDescriptor, true /* resetPointers */);
+
+    if (mEventFlag != nullptr) {
+        ::android::hardware::EventFlag::deleteEventFlag(&mEventFlag);
+        mEventFlag = nullptr;
+    }
+    if (::android::hardware::EventFlag::createEventFlag(mEventQueue->getEventFlagWord(),
+                                                        &mEventFlag) != ::android::OK) {
+        LOG(ERROR) << "initialize 无法给事件队列建立 eventflag："
+                   << mEventQueue->getEventFlagWord();
+        return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+    }
+
+    mCallback = callback;
+
+    return ScopedAStatus::ok();
+}
+
+ScopedAStatus Sensors::activate(int32_t sensorHandle, bool enabled) {
+    std::lock_guard<std::mutex> lock(mStateLock);
+    auto it = mSensors.find(sensorHandle);
+
+    if (it == mSensors.end()) {
+        return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+    }
+
+    SensorState& state = it->second;
+    if (state.enabled == enabled) {
+        return ScopedAStatus::ok();
+    }
+
+    int ret;
+    if (enabled) {
+        double rateHz = static_cast<double>(1000000000LL) / state.samplingPeriodNs;
+
+        ret = ssc_enable(mClient, &state.uid, state.info.stream_type, rateHz);
+    } else {
+        ret = ssc_disable(mClient, &state.uid);
+    }
+
+    if (ret != 0) {
+        LOG(ERROR) << "切换传感器 " << state.handle << (enabled ? " 开启" : " 关闭")
+                   << " 失败：" << ret;
+        return ScopedAStatus::fromServiceSpecificError(BnSensors::ERROR_BAD_VALUE);
+    }
+
+    state.enabled = enabled;
+    return ScopedAStatus::ok();
+}
+
+ScopedAStatus Sensors::batch(int32_t sensorHandle, int64_t samplingPeriodNs,
+                             int64_t maxReportLatencyNs) {
+    (void)maxReportLatencyNs;
+
+    std::lock_guard<std::mutex> lock(mStateLock);
+    auto it = mSensors.find(sensorHandle);
+
+    if (it == mSensors.end()) {
+        return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+    }
+
+    SensorState& state = it->second;
+    if (state.info.stream_type != 0) {
+        /* 变化上报的传感器没有速率可调 */
+        return ScopedAStatus::ok();
+    }
+
+    int64_t minNs = 1000000000LL / 800;
+    int64_t period = std::clamp(samplingPeriodNs, minNs, kMaxPeriodNs);
+
+    if (period == state.samplingPeriodNs) {
+        return ScopedAStatus::ok();
+    }
+    state.samplingPeriodNs = period;
+
+    if (state.enabled) {
+        double rateHz = static_cast<double>(1000000000LL) / period;
+
+        if (ssc_enable(mClient, &state.uid, state.info.stream_type, rateHz) != 0) {
+            return ScopedAStatus::fromServiceSpecificError(BnSensors::ERROR_BAD_VALUE);
+        }
+    }
+
+    return ScopedAStatus::ok();
+}
+
+ScopedAStatus Sensors::flush(int32_t sensorHandle) {
+    std::lock_guard<std::mutex> lock(mStateLock);
+    auto it = mSensors.find(sensorHandle);
+
+    if (it == mSensors.end()) {
+        return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+    }
+    if (!it->second.enabled) {
+        return ScopedAStatus::fromServiceSpecificError(BnSensors::ERROR_BAD_VALUE);
+    }
+
+    Event event;
+    event.timestamp = boottimeNs();
+    event.sensorHandle = sensorHandle;
+    event.sensorType = SensorType::META_DATA;
+    EventPayload::MetaData meta = {
+            .what = EventPayload::MetaData::MetaDataEventType::META_DATA_FLUSH_COMPLETE,
+    };
+    event.payload.set<EventPayload::Tag::meta>(meta);
+    postEvent(event);
+
+    return ScopedAStatus::ok();
+}
+
+ScopedAStatus Sensors::getSensorsList(std::vector<SensorInfo>* list) {
+    std::lock_guard<std::mutex> lock(mStateLock);
+
+    for (const auto& entry : mSensors) {
+        const SensorState& state = entry.second;
+        const SensorSpec* spec = nullptr;
+
+        for (const SensorSpec& candidate : kSpecs) {
+            if (candidate.type == state.type) {
+                spec = &candidate;
+                break;
+            }
+        }
+        if (spec == nullptr) {
+            continue;
+        }
+
+        SensorInfo info;
+        info.sensorHandle = state.handle;
+        info.name = spec->name;
+        info.vendor = spec->vendor;
+        info.version = 1;
+        info.type = spec->type;
+        info.typeAsString = "";
+        info.maxRange = spec->maxRange;
+        info.resolution = spec->resolution;
+        info.power = spec->power;
+        info.minDelayUs = spec->minDelayUs;
+        info.maxDelayUs = spec->maxDelayUs;
+        info.fifoMaxEventCount = spec->fifoMax;
+        info.fifoReservedEventCount = 0;
+        info.requiredPermission = "";
+        info.flags = spec->flags;
+        list->push_back(info);
+    }
+
+    return ScopedAStatus::ok();
+}
+
+ScopedAStatus Sensors::setOperationMode(OperationMode mode) {
+    if (mode == OperationMode::NORMAL) {
+        return ScopedAStatus::ok();
+    }
+    return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+}
+
+ScopedAStatus Sensors::injectSensorData(const Event& event) {
+    (void)event;
+    return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+}
+
+ScopedAStatus Sensors::configDirectReport(int32_t sensorHandle, int32_t channelHandle,
+                                          ISensors::RateLevel rate, int32_t* _aidl_return) {
+    (void)sensorHandle;
+    (void)channelHandle;
+    (void)rate;
+    *_aidl_return = EX_UNSUPPORTED_OPERATION;
+    return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+}
+
+ScopedAStatus Sensors::registerDirectChannel(const ISensors::SharedMemInfo& mem,
+                                             int32_t* _aidl_return) {
+    (void)mem;
+    *_aidl_return = EX_UNSUPPORTED_OPERATION;
+    return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+}
+
+ScopedAStatus Sensors::unregisterDirectChannel(int32_t channelHandle) {
+    (void)channelHandle;
+    return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+}
+
+void Sensors::disableAll() {
+    std::lock_guard<std::mutex> lock(mStateLock);
+
+    for (auto& entry : mSensors) {
+        SensorState& state = entry.second;
+        if (state.enabled) {
+            ssc_disable(mClient, &state.uid);
+            state.enabled = false;
+        }
+    }
+}
+
+Sensors::SensorState* Sensors::findByUid(const struct ssc_uid& uid) {
+    for (auto& entry : mSensors) {
+        SensorState& state = entry.second;
+        if (state.uid.low == uid.low && state.uid.high == uid.high) {
+            return &state;
+        }
+    }
+    return nullptr;
+}
+
+void Sensors::postEvent(const Event& event) {
+    std::lock_guard<std::mutex> lock(mQueueLock);
+
+    if (mEventQueue == nullptr || mEventFlag == nullptr) {
+        LOG(WARNING) << "事件队列未就绪，丢弃本次测量值";
+        return;
+    }
+
+    if (!mEventQueue->write(&event, 1)) {
+        LOG(WARNING) << "事件队列已满，丢弃本次测量值";
+        return;
+    }
+
+    mEventFlag->wake(
+            static_cast<uint32_t>(BnSensors::EVENT_QUEUE_FLAG_BITS_READ_AND_PROCESS));
+}
+
+void Sensors::eventLoop() {
+    int64_t offset = INT64_MIN;
+
+    while (mRunning) {
+        struct ssc_event ev;
+        int ret = ssc_wait_event(mClient, &ev, 500);
+
+        if (ret == -ETIMEDOUT) {
+            continue;
+        }
+        if (ret != 0) {
+            LOG(WARNING) << "读取 SSC 事件失败：" << ret;
+            usleep(100000);
+            continue;
+        }
+
+        if (ev.msg_id != SSC_MSG_REPORT_MEASUREMENT) {
+            ssc_event_free(&ev);
+            continue;
+        }
+
+        SensorState* state;
+        {
+            std::lock_guard<std::mutex> lock(mStateLock);
+            state = findByUid(ev.uid);
+        }
+
+        if (state == nullptr) {
+            ssc_event_free(&ev);
+            continue;
+        }
+
+        struct ssc_sample sample;
+        if (ssc_decode_sample(&ev, state->kind, &sample) == 0) {
+            Event event;
+            event.timestamp = toElapsedRealtime(ev.timestamp, &offset);
+            event.sensorHandle = state->handle;
+            event.sensorType = state->type;
+
+            if (state->type == SensorType::LIGHT) {
+                event.payload.set<EventPayload::Tag::scalar>(
+                        static_cast<float>(sample.value[0]));
+            } else {
+                float x = static_cast<float>(sample.value[0]);
+                float y = static_cast<float>(sample.value[1]);
+                float z = static_cast<float>(sample.value[2]);
+
+                if (state->kind == SSC_SENSOR_ACCEL && state->info.has_mount_matrix) {
+                    const float* m = state->info.mount_matrix;
+
+                    float rx = m[0] * x + m[1] * y + m[2] * z;
+                    float ry = m[3] * x + m[4] * y + m[5] * z;
+                    float rz = m[6] * x + m[7] * y + m[8] * z;
+
+                    x = rx;
+                    y = ry;
+                    z = rz;
+                }
+
+                panelFrameToDeviceFrame(x, y);
+
+                EventPayload::Vec3 vec3;
+                vec3.x = x;
+                vec3.y = y;
+                vec3.z = z;
+                vec3.status = static_cast<SensorStatus>(
+                        std::clamp(sample.accuracy, 0, 3));
+                event.payload.set<EventPayload::Tag::vec3>(vec3);
+            }
+
+            postEvent(event);
+        }
+
+        ssc_event_free(&ev);
+    }
+}
+
+}  // namespace aidl::android::hardware::sensors

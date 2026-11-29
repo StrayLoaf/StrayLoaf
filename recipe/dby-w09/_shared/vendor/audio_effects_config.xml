@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 本机的音效配置：两个列表都为空。
+     文件本身需存在——EffectMain 找不到 audio_effects_config.xml 时直接退出，
+     而 AudioFlinger 要求 core 与 effect 两族 HAL 同时在线（类型与主版本一致），
+     缺它 audioserver 起不来。
+     原厂 ROM 的 /odm/etc/audio 里也没有可用的音效库：本机没有音效实现的来源，
+     这一层只提供空实现，音效与空间音频不可用。 -->
+<audio_effects_conf version="2.0" xmlns="http://schemas.android.com/audio/audio_effects_conf/v2_0">
+    <libraries />
+    <effects />
+</audio_effects_conf>

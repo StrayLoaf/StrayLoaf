@@ -1,0 +1,943 @@
+diff --git a/drivers/firmware/qcom/Kconfig b/drivers/firmware/qcom/Kconfig
+index b477d54b4..0733b1f2b 100644
+--- a/drivers/firmware/qcom/Kconfig
++++ b/drivers/firmware/qcom/Kconfig
+@@ -58,6 +58,18 @@ config QCOM_QSEECOM
+ 
+ 	  Select Y here to enable the QSEECOM interface driver.
+ 
++config QCOM_QSEECOM_DEV
++	bool "Qualcomm QSEECOM character device"
++	depends on QCOM_QSEECOM
++	help
++	  Exposes the QSEECOM channel as /dev/qseecom so that a userspace
++	  daemon can talk to applications running in the Secure Execution
++	  Environment. This includes the listener mechanism which Trusted
++	  Applications use to request services such as secure storage.
++
++	  The interface is also used by the userspace side of the platform's
++	  keymaster implementation.
++
+ config QCOM_QSEECOM_UEFISECAPP
+ 	bool "Qualcomm SEE UEFI Secure App client driver"
+ 	depends on QCOM_QSEECOM
+diff --git a/drivers/firmware/qcom/Makefile b/drivers/firmware/qcom/Makefile
+index 0be40a1ab..159869c07 100644
+--- a/drivers/firmware/qcom/Makefile
++++ b/drivers/firmware/qcom/Makefile
+@@ -7,4 +7,5 @@ obj-$(CONFIG_QCOM_SCM)		+= qcom-scm.o
+ qcom-scm-objs += qcom_scm.o qcom_scm-smc.o qcom_scm-legacy.o
+ obj-$(CONFIG_QCOM_TZMEM)	+= qcom_tzmem.o
+ obj-$(CONFIG_QCOM_QSEECOM)	+= qcom_qseecom.o
++obj-$(CONFIG_QCOM_QSEECOM_DEV)	+= qcom_qseecom_dev.o
+ obj-$(CONFIG_QCOM_QSEECOM_UEFISECAPP) += qcom_qseecom_uefisecapp.o
+diff --git a/drivers/firmware/qcom/qcom_qseecom_dev.c b/drivers/firmware/qcom/qcom_qseecom_dev.c
+new file mode 100644
+index 000000000..8eabb2c71
+--- /dev/null
++++ b/drivers/firmware/qcom/qcom_qseecom_dev.c
+@@ -0,0 +1,800 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * QSEECOM 通道的字符设备：/dev/qseecom
++ *
++ * 上游的 qcom_qseecom 只为 uefisecapp 一个客户端存在，通道本身不对外暴露，
++ * TA 需要的监听者机制（incomplete 与 blocked-on-listener）也没有实现。这里
++ * 补一条通用通道，供自写的守护进程访问 TEE 内的 TA：
++ *
++ *   LOOKUP                          按名字查 app id
++ *   SEND                            把请求交给 TA 并拿回应答
++ *   LISTENER_REGISTER/DEREGISTER    注册与注销监听者
++ *   LISTENER_RECV/RESP              监听者收请求、回应答
++ *
++ * 与 TZ 共享的缓冲区一律由 qcom_tzmem 分配：页对齐、物理连续、非缓存。请求
++ * 与应答经复制进出用户态；监听者的共享缓冲区内容也用两个 ioctl 复制，因此
++ * 不需要把 TZ 内存映射给用户态，也就没有缓存属性别名的问题。
++ *
++ * 监听者的工作方式（对齐 CAF 的 QSEECOM 行为）：
++ *
++ *   SEND 的 SCM 调用返回 incomplete 时，TZ 已经把请求写进该监听者的共享
++ *   缓冲区，并把监听者 id 放在应答的 data 里。SEND 线程唤醒监听者，等它用
++ *   RESP 交回结果，再发一次 listener send-resp 调用让 TA 继续。整个过程在
++ *   SEND 的 ioctl 里同步进行，因此 SEND 是阻塞调用，超时后按失败应答。
++ *
++ *   返回 blocked-on-listener 时说明该监听者正被占用：等它空闲后用 continue
++ *   调用通知 TZ 继续，TA 会再走一次 incomplete 流程。
++ */
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/fs.h>
++#include <linux/firmware/qcom/qcom_scm.h>
++#include <linux/firmware/qcom/qcom_tzmem.h>
++#include <linux/io.h>
++#include <linux/ioctl.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/types.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#include <uapi/linux/qcom_qseecom.h>
++
++/* 单次请求或应答的上限。keymaster 的 attestation 证书链在数 KB 量级 */
++#define QSEECOM_MAX_TRANSFER	SZ_1M
++/* 监听者的共享缓冲区下限，TZ 侧按页粒度使用 */
++#define QSEECOM_SB_MIN_SIZE	PAGE_SIZE
++/* 等监听者交回应答的上限，超时后按失败应答，避免 TA 永久挂起 */
++#define QSEECOM_LISTENER_TIMEOUT_MS	5000
++/*
++ * 首次 app_send 会被 TZ 以错误码 22 退掉（SCM 层映射成 -EINVAL）。实测
++ * 25 ms 一轮的八次重试全部失败，而同一进程稍后的调用正常，因此把窗口放
++ * 到一秒以上；同一请求重发是幂等的：被退掉的请求 TA 没收到。
++ */
++#define QSEECOM_SEND_ATTEMPTS	30
++#define QSEECOM_SEND_RETRY_MS	40
++
++/* TZ 侧日志缓冲的尺寸：diag 版本决定用哪一档，见 qseecom_log_init() */
++/*
++ * TZ 诊断区（TZBSP 自己的日志环形缓冲）。地址来自同代机型的 tz-log 节点：
++ * kona.dtsi 的 tz-log@146bf720，长度 0x3000。实测本机读它会挂住整台设
++ * （HLOS 侧被 XPU 拦下后总线停住，不是可恢复的缺页），因此默认不映射，
++ * 需要时用 qcom_qseecom_dev.tz_diag_phys=0x146bf720 显式打开。
++ */
++static unsigned long qseecom_tz_diag_phys;
++module_param_named(tz_diag_phys, qseecom_tz_diag_phys, ulong, 0444);
++MODULE_PARM_DESC(qseecom_tz_diag_phys,
++		 "TZ 诊断区的物理地址，0 表示不映射（默认 0）");
++#define QSEECOM_TZ_DIAG_SIZE	0x3000
++
++#define QSEECOM_LOG_BUF_SIZE_LEGACY	SZ_1M
++#define QSEECOM_LOG_BUF_SIZE_V2		SZ_128K
++
++/* QSEE OS 的功能号，值来自下游 tz_log 驱动 */
++#define QSEECOM_TZ_FEATURE_LOG		0x0a
++#define QSEECOM_TZ_FEATURE_DIAG		0x06
++
++struct qseecom_dev;
++
++struct qseecom_listener {
++	struct list_head list;
++	struct qseecom_dev *qdev;
++	struct file *owner;
++
++	u32 id;
++	u32 sb_size;
++	void *sb;
++	phys_addr_t sb_phys;
++
++	/* has_req 表示 TZ 已把请求写进 sb，等监听者拿走 */
++	bool has_req;
++	/* in_use 表示一次 incomplete 往返尚未结束 */
++	bool in_use;
++	/* release 时置位，让阻塞中的收发两侧立刻退出 */
++	bool aborted;
++
++	u32 resp_status;
++	struct completion resp_done;
++	wait_queue_head_t req_wq;
++};
++
++struct qseecom_dev {
++	struct miscdevice misc;
++	struct device *dev;
++	struct qcom_tzmem_pool *pool;
++
++	/*
++	 * 串行化与 TZ 的交互。CAF 的 QSEECOM 也不允许并发调用；监听者路径
++	 * 由持有该锁的 SEND 线程完成收尾，因此监听者的 RECV/RESP 不加此锁。
++	 */
++	struct mutex scm_lock;
++	struct mutex listeners_lock;
++	struct list_head listeners;
++
++	/*
++	 * TZ 侧日志。QSEE OS 把 qsee_log 的每条输出追加到这块缓冲：8 字节的
++	 * 写指针头，之后是纯文本。TA 内部的失败原因只出现在这里，平台没有
++	 * tz_log 驱动时这是唯一能看到它的途径。
++	 */
++	void *log_buf;
++	phys_addr_t log_phys;
++	size_t log_size;
++	bool log_ready;
++
++	/* TZ 诊断区，按页对齐映射后按页内偏移访问 */
++	void *diag_base;
++	size_t diag_offset;
++	size_t diag_size;
++};
++
++static struct qseecom_listener *qseecom_listener_find(struct qseecom_dev *qdev,
++						      u32 listener_id)
++{
++	struct qseecom_listener *lstnr;
++
++	lockdep_assert_held(&qdev->listeners_lock);
++
++	list_for_each_entry(lstnr, &qdev->listeners, list)
++		if (lstnr->id == listener_id)
++			return lstnr;
++
++	return NULL;
++}
++
++/*
++ * 唤醒监听者并等它交回结果。返回 true 表示监听者给出了应答，
++ * 共享缓冲区里的内容可以交给 TZ。
++ */
++static bool qseecom_listener_serve(struct qseecom_listener *lstnr)
++{
++	long ret;
++
++	lockdep_assert_not_held(&lstnr->qdev->listeners_lock);
++
++	lstnr->resp_status = QSEECOM_LISTENER_STATUS_FAILURE;
++	lstnr->in_use = true;
++	reinit_completion(&lstnr->resp_done);
++	WRITE_ONCE(lstnr->has_req, true);
++	wake_up_interruptible(&lstnr->req_wq);
++
++	ret = wait_for_completion_interruptible_timeout(&lstnr->resp_done,
++			msecs_to_jiffies(QSEECOM_LISTENER_TIMEOUT_MS));
++
++	WRITE_ONCE(lstnr->has_req, false);
++	lstnr->in_use = false;
++
++	if (ret <= 0) {
++		dev_warn(lstnr->qdev->dev,
++			 "listener %u: no response (%ld), answering failure\n",
++			 lstnr->id, ret);
++		return false;
++	}
++
++	return lstnr->resp_status == QSEECOM_LISTENER_STATUS_SUCCESS;
++}
++
++static int qseecom_send_one(struct qseecom_dev *qdev,
++			    struct qseecm_send_req *arg,
++			    void *req, void *rsp)
++{
++	struct qcom_scm_qseecom_resp res = {};
++	struct qseecom_listener *lstnr;
++	unsigned int attempt;
++	bool ok;
++	int ret;
++
++	for (attempt = 1;; attempt++) {
++		ret = qcom_scm_qseecom_app_send_raw(arg->app_id, req,
++						    arg->req_len, rsp,
++						    arg->rsp_len, &res);
++		if (ret == -EINVAL && attempt < QSEECOM_SEND_ATTEMPTS) {
++			if (attempt == 1)
++				dev_warn(qdev->dev,
++					 "app %u: TZ rejected the request (-EINVAL), retrying\n",
++					 arg->app_id);
++			msleep(QSEECOM_SEND_RETRY_MS);
++			continue;
++		}
++		if (ret)
++			return ret;
++
++		arg->result = res.result;
++		arg->resp_type = res.resp_type;
++		arg->data = res.data;
++
++		switch (res.result) {
++		case QCOM_SCM_QSEECOM_RESULT_SUCCESS:
++			return 0;
++
++		case QCOM_SCM_QSEECOM_RESULT_INCOMPLETE:
++			/* TZ 已把请求写进该监听者的共享缓冲区 */
++			mutex_lock(&qdev->listeners_lock);
++			lstnr = qseecom_listener_find(qdev, res.data);
++			mutex_unlock(&qdev->listeners_lock);
++
++			if (!lstnr) {
++				dev_warn(qdev->dev,
++					 "listener %llu not registered, replying failure\n",
++					 res.data);
++				return qcom_scm_qseecom_listener_send_resp(
++					res.data, QSEECOM_LISTENER_STATUS_FAILURE);
++			}
++
++			ok = qseecom_listener_serve(lstnr);
++			ret = qcom_scm_qseecom_listener_send_resp(
++				lstnr->id,
++				ok ? QSEECOM_LISTENER_STATUS_SUCCESS :
++				     QSEECOM_LISTENER_STATUS_FAILURE);
++			if (ret)
++				return ret;
++			break;
++
++		case QCOM_SCM_QSEECOM_RESULT_BLOCKED_ON_LISTENER:
++			/*
++			 * 监听者被占用：等它空出来再让 TZ 继续。SEND 线程自己
++			 * 正持有 scm_lock 且不在监听者一侧，因此这里不会被自己
++			 * 阻塞，等待上限靠监听者应答超时兜住。
++			 */
++			mutex_lock(&qdev->listeners_lock);
++			lstnr = qseecom_listener_find(qdev, res.data);
++			mutex_unlock(&qdev->listeners_lock);
++
++			if (!lstnr) {
++				dev_warn(qdev->dev,
++					 "blocked on unknown listener %llu\n",
++					 res.data);
++				return -ENODEV;
++			}
++			ret = qcom_scm_qseecom_listener_continue(arg->app_id);
++			if (ret)
++				return ret;
++			break;
++
++		default:
++			dev_warn(qdev->dev, "app %u: result 0x%llx type 0x%llx\n",
++				 arg->app_id, res.result, res.resp_type);
++			return -EIO;
++		}
++	}
++}
++
++static long qseecom_ioctl_lookup(struct qseecom_dev *qdev,
++				 void __user *argp)
++{
++	struct qseecm_lookup_req arg;
++	int ret;
++
++	if (copy_from_user(&arg, argp, sizeof(arg)))
++		return -EFAULT;
++
++	if (memchr(arg.name, '\0', sizeof(arg.name)) == NULL)
++		return -EINVAL;
++
++	mutex_lock(&qdev->scm_lock);
++	ret = qcom_scm_qseecom_app_get_id(arg.name, &arg.app_id);
++	mutex_unlock(&qdev->scm_lock);
++	if (ret)
++		return ret;
++
++	if (copy_to_user(argp, &arg, sizeof(arg)))
++		return -EFAULT;
++
++	return 0;
++}
++
++static long qseecom_ioctl_send(struct qseecom_dev *qdev, void __user *argp)
++{
++	struct qseecm_send_req arg;
++	void *req __free(qcom_tzmem) = NULL;
++	void *rsp __free(qcom_tzmem) = NULL;
++	int ret;
++
++	if (copy_from_user(&arg, argp, sizeof(arg)))
++		return -EFAULT;
++
++	if (!arg.req || !arg.rsp)
++		return -EINVAL;
++	if (!arg.req_len || arg.req_len > QSEECOM_MAX_TRANSFER ||
++	    !arg.rsp_len || arg.rsp_len > QSEECOM_MAX_TRANSFER)
++		return -EINVAL;
++
++	req = qcom_tzmem_alloc(qdev->pool, arg.req_len, GFP_KERNEL);
++	rsp = qcom_tzmem_alloc(qdev->pool, arg.rsp_len, GFP_KERNEL);
++	if (!req || !rsp)
++		return -ENOMEM;
++
++	memset(rsp, 0, arg.rsp_len);
++	if (copy_from_user(req, u64_to_user_ptr(arg.req), arg.req_len))
++		return -EFAULT;
++
++	mutex_lock(&qdev->scm_lock);
++	ret = qseecom_send_one(qdev, &arg, req, rsp);
++	mutex_unlock(&qdev->scm_lock);
++
++	if (ret)
++		return ret;
++
++	if (copy_to_user(u64_to_user_ptr(arg.rsp), rsp, arg.rsp_len))
++		return -EFAULT;
++
++	if (copy_to_user(argp, &arg, sizeof(arg)))
++		return -EFAULT;
++
++	return 0;
++}
++
++static long qseecom_ioctl_listener_register(struct qseecom_dev *qdev,
++					    struct file *file,
++					    void __user *argp)
++{
++	struct qseecm_listener_req arg;
++	struct qseecom_listener *lstnr;
++	u32 sb_size;
++	int ret;
++
++	if (copy_from_user(&arg, argp, sizeof(arg)))
++		return -EFAULT;
++
++	sb_size = max(arg.sb_size, (u32)QSEECOM_SB_MIN_SIZE);
++	if (sb_size > QSEECOM_MAX_TRANSFER)
++		return -EINVAL;
++
++	lstnr = kzalloc(sizeof(*lstnr), GFP_KERNEL);
++	if (!lstnr)
++		return -ENOMEM;
++
++	lstnr->qdev = qdev;
++	lstnr->owner = file;
++	lstnr->id = arg.listener_id;
++	lstnr->sb_size = sb_size;
++	init_completion(&lstnr->resp_done);
++	init_waitqueue_head(&lstnr->req_wq);
++
++	lstnr->sb = qcom_tzmem_alloc(qdev->pool, sb_size, GFP_KERNEL);
++	if (!lstnr->sb) {
++		ret = -ENOMEM;
++		goto err_free;
++	}
++
++	lstnr->sb_phys = qcom_tzmem_to_phys(lstnr->sb);
++	if (!lstnr->sb_phys) {
++		ret = -EIO;
++		goto err_sb;
++	}
++
++	mutex_lock(&qdev->listeners_lock);
++	if (qseecom_listener_find(qdev, arg.listener_id)) {
++		mutex_unlock(&qdev->listeners_lock);
++		ret = -EBUSY;
++		goto err_sb;
++	}
++	mutex_unlock(&qdev->listeners_lock);
++
++	mutex_lock(&qdev->scm_lock);
++	ret = qcom_scm_qseecom_listener_register(lstnr->id, lstnr->sb_phys,
++						 lstnr->sb_size);
++	mutex_unlock(&qdev->scm_lock);
++	if (ret)
++		goto err_sb;
++
++	mutex_lock(&qdev->listeners_lock);
++	list_add_tail(&lstnr->list, &qdev->listeners);
++	mutex_unlock(&qdev->listeners_lock);
++
++	dev_info(qdev->dev, "listener %u registered (%u bytes)\n",
++		 lstnr->id, lstnr->sb_size);
++
++	return 0;
++
++err_sb:
++	qcom_tzmem_free(lstnr->sb);
++err_free:
++	kfree(lstnr);
++	return ret;
++}
++
++/* 注销监听者；@force 用于文件关闭路径，此时必须无条件清掉 */
++static void qseecom_listener_remove(struct qseecom_dev *qdev,
++				    struct qseecom_listener *lstnr,
++				    bool force)
++{
++	if (lstnr->in_use && !force)
++		return;
++
++	mutex_lock(&qdev->listeners_lock);
++	list_del(&lstnr->list);
++	lstnr->aborted = true;
++	mutex_unlock(&qdev->listeners_lock);
++
++	/*
++	 * 正在等应答的 SEND 线程要先醒过来：它会用失败状态回应答，
++	 * 之后 TZ 侧才可以安全地注销这个监听者。
++	 */
++	if (lstnr->in_use)
++		complete(&lstnr->resp_done);
++
++	mutex_lock(&qdev->scm_lock);
++	qcom_scm_qseecom_listener_deregister(lstnr->id);
++	mutex_unlock(&qdev->scm_lock);
++
++	dev_info(qdev->dev, "listener %u deregistered\n", lstnr->id);
++
++	qcom_tzmem_free(lstnr->sb);
++	kfree(lstnr);
++}
++
++static long qseecom_ioctl_listener_deregister(struct qseecom_dev *qdev,
++					      struct file *file,
++					      void __user *argp)
++{
++	struct qseecm_listener_req arg;
++	struct qseecom_listener *lstnr;
++
++	if (copy_from_user(&arg, argp, sizeof(arg)))
++		return -EFAULT;
++
++	mutex_lock(&qdev->listeners_lock);
++	lstnr = qseecom_listener_find(qdev, arg.listener_id);
++	if (!lstnr || lstnr->owner != file) {
++		mutex_unlock(&qdev->listeners_lock);
++		return -EINVAL;
++	}
++	if (lstnr->in_use) {
++		mutex_unlock(&qdev->listeners_lock);
++		return -EBUSY;
++	}
++	mutex_unlock(&qdev->listeners_lock);
++
++	qseecom_listener_remove(qdev, lstnr, false);
++
++	return 0;
++}
++
++static long qseecom_ioctl_listener_recv(struct qseecom_dev *qdev,
++					struct file *file,
++					void __user *argp)
++{
++	struct qseecm_listener_req arg;
++	struct qseecom_listener *lstnr;
++	u32 len;
++	int ret;
++
++	if (copy_from_user(&arg, argp, sizeof(arg)))
++		return -EFAULT;
++
++	mutex_lock(&qdev->listeners_lock);
++	lstnr = qseecom_listener_find(qdev, arg.listener_id);
++	if (!lstnr || lstnr->owner != file) {
++		mutex_unlock(&qdev->listeners_lock);
++		return -EINVAL;
++	}
++	mutex_unlock(&qdev->listeners_lock);
++
++	ret = wait_event_interruptible(lstnr->req_wq,
++				       READ_ONCE(lstnr->has_req) ||
++				       lstnr->aborted);
++	if (ret)
++		return ret;
++	if (lstnr->aborted)
++		return -ENODEV;
++
++	len = min(arg.len, lstnr->sb_size);
++	if (copy_to_user(u64_to_user_ptr(arg.buf), lstnr->sb, len))
++		return -EFAULT;
++
++	arg.len = len;
++	arg.sb_size = lstnr->sb_size;
++	if (copy_to_user(argp, &arg, sizeof(arg)))
++		return -EFAULT;
++
++	return 0;
++}
++
++static long qseecom_ioctl_listener_resp(struct qseecom_dev *qdev,
++					struct file *file,
++					void __user *argp)
++{
++	struct qseecm_listener_req arg;
++	struct qseecom_listener *lstnr;
++	u32 len;
++
++	if (copy_from_user(&arg, argp, sizeof(arg)))
++		return -EFAULT;
++
++	mutex_lock(&qdev->listeners_lock);
++	lstnr = qseecom_listener_find(qdev, arg.listener_id);
++	if (!lstnr || lstnr->owner != file) {
++		mutex_unlock(&qdev->listeners_lock);
++		return -EINVAL;
++	}
++	if (!lstnr->in_use) {
++		mutex_unlock(&qdev->listeners_lock);
++		return -EINVAL;
++	}
++	mutex_unlock(&qdev->listeners_lock);
++
++	len = min(arg.len, lstnr->sb_size);
++	if (arg.len && copy_from_user(lstnr->sb, u64_to_user_ptr(arg.buf), len))
++		return -EFAULT;
++
++	lstnr->resp_status = arg.status;
++	complete(&lstnr->resp_done);
++
++	return 0;
++}
++
++static long qseecom_ioctl_tzlog(struct qseecom_dev *qdev, void __user *argp)
++{
++	struct qseecm_tzlog_req arg;
++	u32 len;
++
++	if (!qdev->log_ready)
++		return -ENODEV;
++
++	if (copy_from_user(&arg, argp, sizeof(arg)))
++		return -EFAULT;
++
++	len = min_t(u32, arg.len, qdev->log_size);
++	if (len && copy_to_user(u64_to_user_ptr(arg.buf), qdev->log_buf, len))
++		return -EFAULT;
++
++	arg.len = len;
++	arg.size = qdev->log_size;
++	if (copy_to_user(argp, &arg, sizeof(arg)))
++		return -EFAULT;
++
++	return 0;
++}
++
++static long qseecom_ioctl_tzdiag(struct qseecom_dev *qdev, void __user *argp)
++{
++	struct qseecm_tzlog_req arg;
++	u32 len;
++
++	if (!qdev->diag_base)
++		return -ENODEV;
++
++	if (copy_from_user(&arg, argp, sizeof(arg)))
++		return -EFAULT;
++
++	len = min_t(u32, arg.len, qdev->diag_size);
++	if (len && copy_to_user(u64_to_user_ptr(arg.buf),
++				qdev->diag_base + qdev->diag_offset, len))
++		return -EFAULT;
++
++	arg.len = len;
++	arg.size = qdev->diag_size;
++	if (copy_to_user(argp, &arg, sizeof(arg)))
++		return -EFAULT;
++
++	return 0;
++}
++
++static long qseecom_dev_ioctl(struct file *file, unsigned int cmd,
++			      unsigned long arg)
++{
++	struct qseecom_dev *qdev = file->private_data;
++	void __user *argp = (void __user *)arg;
++
++	switch (cmd) {
++	case QSEECOM_IOC_LOOKUP:
++		return qseecom_ioctl_lookup(qdev, argp);
++	case QSEECOM_IOC_SEND:
++		return qseecom_ioctl_send(qdev, argp);
++	case QSEECOM_IOC_LISTENER_REGISTER:
++		return qseecom_ioctl_listener_register(qdev, file, argp);
++	case QSEECOM_IOC_LISTENER_DEREGISTER:
++		return qseecom_ioctl_listener_deregister(qdev, file, argp);
++	case QSEECOM_IOC_LISTENER_RECV:
++		return qseecom_ioctl_listener_recv(qdev, file, argp);
++	case QSEECOM_IOC_LISTENER_RESP:
++		return qseecom_ioctl_listener_resp(qdev, file, argp);
++	case QSEECOM_IOC_TZLOG:
++		return qseecom_ioctl_tzlog(qdev, argp);
++	case QSEECOM_IOC_TZDIAG:
++		return qseecom_ioctl_tzdiag(qdev, argp);
++	default:
++		return -ENOTTY;
++	}
++}
++
++static struct qseecom_dev *qseecom_dev_instance;
++
++static int qseecom_dev_open(struct inode *inode, struct file *file)
++{
++	/* misc_open 不替我们填 private_data，本设备只有一个实例 */
++	if (!qseecom_dev_instance)
++		return -ENODEV;
++
++	file->private_data = qseecom_dev_instance;
++	return 0;
++}
++
++static int qseecom_dev_release(struct inode *inode, struct file *file)
++{
++	struct qseecom_dev *qdev = file->private_data;
++	struct qseecom_listener *lstnr, *next;
++
++	/* 只清理本文件注册的监听者，其余交给它们各自的所有者 */
++	mutex_lock(&qdev->listeners_lock);
++	list_for_each_entry_safe(lstnr, next, &qdev->listeners, list) {
++		if (lstnr->owner != file)
++			continue;
++		mutex_unlock(&qdev->listeners_lock);
++		qseecom_listener_remove(qdev, lstnr, true);
++		mutex_lock(&qdev->listeners_lock);
++	}
++	mutex_unlock(&qdev->listeners_lock);
++
++	return 0;
++}
++
++static const struct file_operations qseecom_dev_fops = {
++	.owner = THIS_MODULE,
++	.open = qseecom_dev_open,
++	.release = qseecom_dev_release,
++	.unlocked_ioctl = qseecom_dev_ioctl,
++	.compat_ioctl = qseecom_dev_ioctl,
++	.llseek = noop_llseek,
++};
++
++/*
++ * 把一块 TZ 内存交给 QSEE OS 当日志落盘地。diag 版本决定它用哪一档尺寸与
++ * 头部格式：9.2/9.3 是 128 KiB 的新版，其余是 1 MiB 的旧版。这块缓冲只是
++ * 调试用的观察点，登记失败时通道照旧可用，TZLOG 返回 -ENODEV。
++ */
++static int qseecom_log_init(struct qseecom_dev *qdev)
++{
++	u32 log_version = 0;
++	u32 diag_version = 0;
++	u32 major, minor;
++	size_t size = QSEECOM_LOG_BUF_SIZE_LEGACY;
++	int ret;
++
++	ret = qcom_scm_qseecom_get_feature_version(QSEECOM_TZ_FEATURE_LOG,
++						&log_version);
++	if (ret)
++		return ret;
++
++	ret = qcom_scm_qseecom_get_feature_version(QSEECOM_TZ_FEATURE_DIAG,
++						&diag_version);
++	if (ret)
++		return ret;
++
++	major = (diag_version >> 22) & 0x3ff;
++	minor = (diag_version >> 12) & 0x3ff;
++	if (major == 9 && (minor == 2 || minor == 3))
++		size = QSEECOM_LOG_BUF_SIZE_V2;
++
++	dev_info(qdev->dev,
++		 "TZ log feature 0x%x, diag 0x%x (major %u minor %u), log buffer %zu KiB\n",
++		 log_version, diag_version, major, minor, size / SZ_1K);
++
++	qdev->log_buf = qcom_tzmem_alloc(qdev->pool, size, GFP_KERNEL);
++	if (!qdev->log_buf)
++		return -ENOMEM;
++
++	memset(qdev->log_buf, 0, size);
++	qdev->log_phys = qcom_tzmem_to_phys(qdev->log_buf);
++	qdev->log_size = size;
++
++	ret = qcom_scm_qseecom_register_log_buf(qdev->log_phys, size);
++	if (ret) {
++		qcom_tzmem_free(qdev->log_buf);
++		qdev->log_buf = NULL;
++		return ret;
++	}
++
++	qdev->log_ready = true;
++	return 0;
++}
++
++static int qseecom_diag_init(struct qseecom_dev *qdev)
++{
++	phys_addr_t base;
++	size_t offset;
++	size_t len;
++
++	if (!qseecom_tz_diag_phys)
++		return -ENODEV;
++
++	base = round_down(qseecom_tz_diag_phys, PAGE_SIZE);
++	offset = qseecom_tz_diag_phys - base;
++	len = ALIGN(offset + QSEECOM_TZ_DIAG_SIZE, PAGE_SIZE);
++
++	qdev->diag_base = memremap(base, len, MEMREMAP_WB);
++	if (!qdev->diag_base)
++		return -ENOMEM;
++
++	qdev->diag_offset = offset;
++	qdev->diag_size = QSEECOM_TZ_DIAG_SIZE;
++
++	dev_info(qdev->dev, "TZ diag area 0x%lx+0x%x mapped (%zu bytes)\n",
++		 qseecom_tz_diag_phys, QSEECOM_TZ_DIAG_SIZE, len);
++
++	return 0;
++}
++
++static int qseecom_dev_probe(struct platform_device *pdev)
++{
++	struct qcom_tzmem_pool_config pool_config = {
++		.policy = QCOM_TZMEM_POLICY_ON_DEMAND,
++		.max_size = SZ_8M,
++	};
++	struct qseecom_dev *qdev;
++	int ret;
++
++	qdev = devm_kzalloc(&pdev->dev, sizeof(*qdev), GFP_KERNEL);
++	if (!qdev)
++		return -ENOMEM;
++
++	qdev->dev = &pdev->dev;
++	mutex_init(&qdev->scm_lock);
++	mutex_init(&qdev->listeners_lock);
++	INIT_LIST_HEAD(&qdev->listeners);
++
++	/*
++	 * 自带内存池：qcom_scm 的那个只有 256 KiB 上限，keymaster 的
++	 * attestation 与密钥操作会超过它。
++	 */
++	qdev->pool = devm_qcom_tzmem_pool_new(&pdev->dev, &pool_config);
++	if (IS_ERR(qdev->pool))
++		return dev_err_probe(&pdev->dev, PTR_ERR(qdev->pool),
++				     "failed to create TZ memory pool\n");
++
++	qdev->misc.minor = MISC_DYNAMIC_MINOR;
++	qdev->misc.name = "qseecom";
++	qdev->misc.fops = &qseecom_dev_fops;
++	qdev->misc.parent = &pdev->dev;
++	qdev->misc.mode = 0600;
++
++	ret = misc_register(&qdev->misc);
++	if (ret)
++		return ret;
++
++	platform_set_drvdata(pdev, qdev);
++	qseecom_dev_instance = qdev;
++
++	dev_info(&pdev->dev, "/dev/%s ready\n", qdev->misc.name);
++
++	ret = qseecom_log_init(qdev);
++	if (ret)
++		dev_warn(&pdev->dev,
++			 "TZ log buffer unavailable (%d), TZLOG disabled\n", ret);
++
++	ret = qseecom_diag_init(qdev);
++	if (ret)
++		dev_warn(&pdev->dev,
++			 "TZ diag area unavailable (%d), TZDIAG disabled\n", ret);
++
++	return 0;
++}
++
++static void qseecom_dev_remove(struct platform_device *pdev)
++{
++	struct qseecom_dev *qdev = platform_get_drvdata(pdev);
++
++	qseecom_dev_instance = NULL;
++	misc_deregister(&qdev->misc);
++
++	if (qdev->log_buf)
++		qcom_tzmem_free(qdev->log_buf);
++
++	if (qdev->diag_base)
++		memunmap(qdev->diag_base);
++}
++
++static struct platform_driver qseecom_dev_driver = {
++	.driver = {
++		.name = "qcom_qseecom_dev",
++	},
++	.probe = qseecom_dev_probe,
++	.remove = qseecom_dev_remove,
++};
++module_platform_driver(qseecom_dev_driver);
++
++MODULE_DESCRIPTION("Qualcomm QSEECOM character device");
++MODULE_LICENSE("GPL");
+diff --git a/include/uapi/linux/qcom_qseecom.h b/include/uapi/linux/qcom_qseecom.h
+new file mode 100644
+index 000000000..610bbb399
+--- /dev/null
++++ b/include/uapi/linux/qcom_qseecom.h
+@@ -0,0 +1,98 @@
++/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
++/*
++ * /dev/qseecom 的 ioctl 定义。
++ *
++ * 这一层只搬运数据与状态，不含任何 TA 协议：请求与应答的缓冲区由用户态
++ * 准备，内核侧分配 TZ 内存并复制。监听者的共享缓冲区由内核分配、用户态
++ * 通过 RECV/RESP 两个 ioctl 读写。
++ */
++#ifndef _UAPI_LINUX_QCOM_QSEECOM_H
++#define _UAPI_LINUX_QCOM_QSEECOM_H
++
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++#define QSEECOM_APP_NAME_MAX	64
++
++/* 监听者应答的状态数值，与 SCM 侧一致 */
++#define QSEECOM_LISTENER_STATUS_SUCCESS	0
++#define QSEECOM_LISTENER_STATUS_FAILURE	0xFFFFFFFF
++
++/**
++ * struct qseecm_lookup_req - 按名字查询 TEE 内的 app id
++ * @name:   app 名字，以 NUL 结尾
++ * @app_id: 查到的 app id（输出）
++ */
++struct qseecm_lookup_req {
++	char name[QSEECOM_APP_NAME_MAX];
++	__u32 app_id;
++	__u32 reserved;
++};
++
++/**
++ * struct qseecm_send_req - 向 app 发送请求并拿回应答
++ * @app_id:   目标 app 的 id
++ * @req:      用户态请求缓冲区地址
++ * @req_len:  请求长度
++ * @rsp:      用户态应答缓冲区地址
++ * @rsp_len:  应答缓冲区容量
++ * @result:   SCM 应答的 result（输出）
++ * @resp_type: SCM 应答的 resp_type（输出）
++ * @data:     SCM 应答的 data（输出）
++ *
++ * 监听者请求（incomplete 与 blocked-on-listener）在内核侧就地处理，
++ * 因此正常返回时 @result 恒为 0；调试用的三个输出字段保留原始数值。
++ */
++struct qseecm_send_req {
++	__u64 req;
++	__u64 rsp;
++	__u32 req_len;
++	__u32 rsp_len;
++	__u32 app_id;
++	__u32 result;
++	__u64 resp_type;
++	__u64 data;
++};
++
++/**
++ * struct qseecm_listener_req - 监听者的注册、注销、收请求与回应答
++ * @listener_id: 监听者 id，由请求方 TA 决定
++ * @sb_size:     共享缓冲区大小（注册时给出，之后只读）
++ * @len:         用户缓冲区长度（recv 时输出实际拷贝字节数）
++ * @status:      应答状态，填 QSEECOM_LISTENER_STATUS_*
++ * @buf:         用户缓冲区地址
++ */
++struct qseecm_listener_req {
++	__u32 listener_id;
++	__u32 sb_size;
++	__u32 len;
++	__u32 status;
++	__u64 buf;
++};
++
++/**
++ * struct qseecm_tzlog_req - 读取 TZ 侧的日志与诊断区域
++ * @buf:  用户缓冲区地址
++ * @len:  输入容量，输出实际拷贝字节数
++ * @size: 区域总大小（输出）
++ *
++ * TZLOG 读的是用 SCM 登记给 QSEE OS 的 qsee_log 缓冲，布局是 8 字节写指针
++ * 头加纯文本环形区；TZDIAG 读的是 TZBSP 诊断区，头部是 magic 与各表偏移。
++ * 两处内容都由 TZ 写入，用户态只做可打印片段筛出，不解析头部。
++ */
++struct qseecm_tzlog_req {
++	__u64 buf;
++	__u32 len;
++	__u32 size;
++};
++
++#define QSEECOM_IOC_LOOKUP		_IOWR('q', 0x01, struct qseecm_lookup_req)
++#define QSEECOM_IOC_SEND		_IOWR('q', 0x02, struct qseecm_send_req)
++#define QSEECOM_IOC_LISTENER_REGISTER	_IOW('q', 0x10, struct qseecm_listener_req)
++#define QSEECOM_IOC_LISTENER_DEREGISTER	_IOW('q', 0x11, struct qseecm_listener_req)
++#define QSEECOM_IOC_LISTENER_RECV	_IOWR('q', 0x12, struct qseecm_listener_req)
++#define QSEECOM_IOC_LISTENER_RESP	_IOW('q', 0x13, struct qseecm_listener_req)
++#define QSEECOM_IOC_TZLOG		_IOWR('q', 0x20, struct qseecm_tzlog_req)
++#define QSEECOM_IOC_TZDIAG		_IOWR('q', 0x21, struct qseecm_tzlog_req)
++
++#endif /* _UAPI_LINUX_QCOM_QSEECOM_H */

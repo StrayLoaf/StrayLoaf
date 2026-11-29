@@ -1,0 +1,529 @@
+diff --git a/init/Makefile b/init/Makefile
+index d6f75d890..d11615e1b 100644
+--- a/init/Makefile
++++ b/init/Makefile
+@@ -5,7 +5,7 @@
+ 
+ ccflags-y := -fno-function-sections -fno-data-sections
+ 
+-obj-y                          := main.o version.o mounts.o dby-fb.o
++obj-y                          := main.o version.o mounts.o dby-fb.o rawdump-log.o
+ ifneq ($(CONFIG_BLK_DEV_INITRD),y)
+ obj-y                          += noinitramfs.o
+ else
+diff --git a/init/rawdump-log.c b/init/rawdump-log.c
+new file mode 100644
+index 000000000..a28f1a2cb
+--- /dev/null
++++ b/init/rawdump-log.c
+@@ -0,0 +1,510 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * DBY-W09 引导期日志落盘（仅用于阶段一诊断）。
++ *
++ * 阶段一没有串口，面板 console 只留最后一屏；first-stage init 出错时走
++ * InitFatalReboot() 直接 reboot(2)，panic=0 拦不住这条路，屏幕内容随 U-Boot
++ * 重绘菜单一起消失。
++ *
++ * pstore/blk 用不上：CONFIG_DEVTMPFS 未开，它作为模块加载时 /dev 还是空的；
++ * 内建时 late_initcall 又早于 UFS 模块 probe；UFS 也不提供 panic_write，
++ * SHUTDOWN 阶段 device_shutdown() 已经把设备关掉。
++ *
++ * 这里起一个内核线程，周期把 log buffer 的快照写到两个位置：
++ *
++ *   rawdump 分区开头   LUN 4，原厂引导链每次启动会重写这块分区，只在同一次
++ *                      启动内有效
++ *   staging 分区 200 MiB  LUN 0，主目标，复位后仍能拿回
++ *
++ * 两个位置同时写，哪边出现日志头就说明那边可用。init 的日志经 /dev/kmsg 进内核
++ * log buffer，因此 first stage 的输出同样会被落下来。需要 cmdline 给 log_buf_len=，
++ * 默认的 128 KiB 装不下启动阶段全部日志。
++ *
++ * 落盘格式（回读由 taste 的检查项执行）：
++ *
++ *   偏移 +0    16 字节头：magic "DBYLOG01"、文本长度、快照序号
++ *   偏移 +16   日志文本，最多 RD_LIMIT 字节
++ *
++ * 每次写整份快照而不是追加，回读按头里的长度截出，旧内容不影响解析。
++ *
++ * 首阶段 init 的 InitFatalReboot 直接 reboot(2)，落盘线程往往来不及再写一次。
++ * 因此另外注册 reboot 通知：通知链在 kernel_restart_prepare() 里、device_shutdown()
++ * 之前执行，此时块设备仍然可用，可以同步补一份最终快照并 fsync。
++ */
++
++#define pr_fmt(fmt) "rawdump_log: " fmt
++
++#include <linux/blkdev.h>
++#include <linux/dcache.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/file.h>
++#include <linux/fs.h>
++#include <linux/namei.h>
++#include <linux/slab.h>
++#include <linux/init.h>
++#include <linux/kmsg_dump.h>
++#include <linux/kthread.h>
++#include <linux/limits.h>
++#include <linux/mutex.h>
++#include <linux/reboot.h>
++#include <linux/string.h>
++#include <linux/vmalloc.h>
++
++#define RD_MAGIC "DBYLOG01"
++#define RD_HEADER_SIZE 16
++#define RD_LIMIT (2 * 1024 * 1024)
++/* UFS probe 与分区扫描在模块加载之后才完成，先按这个间隔排查询问。 */
++#define RD_RETRY_INTERVAL_MS 200
++#define RD_RETRY_LIMIT 600
++/*
++ * 每次落盘都调 kmsg_dump 拷一份 log buffer，并与 printk 抢同一把锁，因此周期
++ * 直接决定启动期每行日志的节奏：200 ms 时 register dump 的一行就要等一拍。
++ * 1 s 的粒度足够把启动阶段分开，启动期的写盘总量也随之降到五分之一。
++ */
++#define RD_PERIOD_MS 1000
++/* 屏幕钉行的心跳，按周期数换算，30 拍一次。 */
++#define RD_REPORT_EVERY 30
++
++struct rd_header {
++	char magic[8];
++	__le32 length;
++	__le32 seq;
++};
++static_assert(sizeof(struct rd_header) == RD_HEADER_SIZE);
++
++struct rd_want {
++	/* GPT 分区名，内核解析分区表时存进 bd_meta_info->volname。 */
++	const char *part;
++	const char *uuid;
++	size_t len;
++	unsigned long long bytes;
++};
++
++struct rd_out {
++	const char *label;
++	/* GPT 分区名，主判据。 */
++	const char *part;
++	const char *uuid;
++	/* 分区容量，名字与 UUID 都对不上时的兜底判据。 */
++	unsigned long long bytes;
++	/* 分区内的写入起点，staging 的尾部要避开开头的 FIT。 */
++	loff_t offset;
++	struct file *file;
++	char *previous;
++	size_t prev_len;
++	u32 seq;
++	int waited;
++	bool gave_up;
++};
++
++/*
++ * rawdump 在固件 LUN（LUN 4）；staging 在 LUN 0，FIT 占开头 86 MiB，日志落到
++ * 200 MiB 处。两个目标都按 GPT 分区名匹配，名字与 UUID、容量都来自
++ * dumps/gpt/lun*-primary.bin。
++ */
++static struct rd_out rd_outs[] = {
++	{
++		.label = "rawdump",
++		.part = "rawdump",
++		.uuid = "dbd102bf-6c3c-ac6c-3e2b-5279ff512341",
++		.bytes = 26214400ULL,
++		.offset = 0,
++	},
++	{
++		.label = "staging tail",
++		.part = "staging",
++		.uuid = NULL,
++		.bytes = 267386880ULL,
++		.offset = 200LL * 1024 * 1024,
++	},
++};
++
++static char *rd_partuuid;
++static char *rd_snapshot;
++
++static int __init rd_setup_partuuid(char *str)
++{
++	rd_partuuid = str;
++	return 1;
++}
++__setup("rawdump_log.partuuid=", rd_setup_partuuid);
++
++static int rd_match(struct device *dev, const void *data)
++{
++	const struct rd_want *want = data;
++	struct block_device *bdev = dev_to_bdev(dev);
++
++	if (!bdev->bd_meta_info)
++		return 0;
++	if (want->part && !strcmp(want->part, (const char *)bdev->bd_meta_info->volname))
++		return 1;
++	if (want->len && bdev->bd_meta_info->uuid[0] &&
++	    !strncasecmp(want->uuid, bdev->bd_meta_info->uuid, want->len))
++		return 1;
++	return want->bytes && bdev_nr_bytes(bdev) == want->bytes;
++}
++
++/*
++ * 分区此时可能还没注册，返回错误由调用者重试。previous 缓冲随文件一起建立，
++ * 只有拿到文件的目标才参与写入与比对。
++ */
++static int rd_attach(struct rd_out *out)
++{
++	struct rd_want want = {
++		.part = out->part,
++		.uuid = out->uuid,
++		.len = out->uuid ? strlen(out->uuid) : 0,
++		.bytes = out->bytes,
++	};
++	struct device *dev;
++	dev_t devt;
++
++	dev = class_find_device(&block_class, NULL, &want, rd_match);
++	if (!dev)
++		return -ENODEV;
++	devt = dev->devt;
++	put_device(dev);
++
++	out->file = bdev_file_open_by_dev(devt, BLK_OPEN_WRITE, NULL, NULL);
++	if (IS_ERR(out->file)) {
++		out->file = NULL;
++		return -EIO;
++	}
++
++	out->previous = vmalloc(RD_LIMIT);
++	if (!out->previous) {
++		fput(out->file);
++		out->file = NULL;
++		return -ENOMEM;
++	}
++	out->prev_len = 0;
++	pr_info("%s ready (dev %u:%u), logging\n", out->label, MAJOR(devt), MINOR(devt));
++	return 0;
++}
++
++/*
++ * kmsg_dump_get_buffer() 从最年轻的记录开始填充，一次调用给出的就是最新的、
++ * 能装进 buffer 的那段。分次调用会依次返回更早的块，拼起来顺序就会倒置，
++ * 因此这里只调用一次：buffer 不小于 log buffer 时一次拿全量，超出时保留尾部。
++ */
++static size_t rd_collect(char *buf, size_t size)
++{
++	struct kmsg_dump_iter iter;
++	size_t len = 0;
++
++	kmsg_dump_rewind(&iter);
++	kmsg_dump_get_buffer(&iter, false, buf, size, &len);
++	return len;
++}
++
++struct rd_scan {
++	unsigned int count;
++	unsigned int shown;
++};
++
++static int rd_scan_one(struct device *dev, void *data)
++{
++	struct rd_scan *scan = data;
++	struct block_device *bdev = dev_to_bdev(dev);
++
++	scan->count++;
++	if (scan->shown < 6) {
++		pr_info("device %s: %llu bytes, part %s\n", dev_name(dev),
++			(unsigned long long)bdev_nr_bytes(bdev),
++			bdev->bd_meta_info ? (const char *)bdev->bd_meta_info->volname : "-");
++		scan->shown++;
++	}
++	return 0;
++}
++
++static const char *rd_state(const struct rd_out *out)
++{
++	if (out->file)
++		return "ready";
++	return out->gave_up ? "gave-up" : "waiting";
++}
++
++/*
++ * 周期性把状态打到日志里，dby-fb 的钉行机制把最后一行钉在屏幕首行，录像能
++ * 直接读到。块设备数量与名字用于区分「UFS 没起来」与「分区大小对不上」。
++ */
++static void rd_report(unsigned int scan_no)
++{
++	struct rd_scan scan = {};
++
++	class_for_each_device(&block_class, NULL, &scan, rd_scan_one);
++	pr_info("scan %u: block devices %u, rawdump %s, staging %s\n", scan_no,
++		scan.count, rd_state(&rd_outs[0]), rd_state(&rd_outs[1]));
++}
++
++static int rd_store(struct rd_out *out, const char *text, size_t len)
++{
++	struct rd_header header;
++	loff_t pos = out->offset;
++	size_t done = 0;
++	ssize_t ret;
++
++	memcpy(header.magic, RD_MAGIC, sizeof(header.magic));
++	header.length = cpu_to_le32(len);
++	header.seq = cpu_to_le32(out->seq);
++
++	ret = kernel_write(out->file, (const char *)&header, sizeof(header), &pos);
++	if (ret != sizeof(header))
++		return ret < 0 ? ret : -EIO;
++
++	while (done < len) {
++		ret = kernel_write(out->file, text + done, len - done, &pos);
++		if (ret <= 0)
++			return ret < 0 ? ret : -EIO;
++		done += ret;
++	}
++	/*
++	 * 块设备写入经过 page cache，reboot(2) 之前没有回写机会，
++	 * 首阶段 init 复位时整份快照仍是脏页。这里每次写完显式回写
++	 * 并下发缓存刷新，保证复位后分区上能看到最新的快照。
++	 */
++	ret = vfs_fsync(out->file, 1);
++	if (ret)
++		return ret;
++	return 0;
++}
++
++static DEFINE_MUTEX(rd_lock);
++
++/*
++ * 调用者持有 rd_lock。只处理已经 attach 的目标，attach 由落盘线程负责。
++ * 还没有任何目标时直接返回：collect 要拷一份 log buffer 并与 printk 抢锁，
++ * 启动早期目标未就绪的那几秒里这一步完全是空转。
++ */
++static void rd_flush_locked(void)
++{
++	size_t len;
++	size_t i;
++	bool attached = false;
++
++	for (i = 0; i < ARRAY_SIZE(rd_outs); i++)
++		if (rd_outs[i].file)
++			attached = true;
++	if (!attached)
++		return;
++
++	len = rd_collect(rd_snapshot, RD_LIMIT);
++
++	for (i = 0; i < ARRAY_SIZE(rd_outs); i++) {
++		struct rd_out *out = &rd_outs[i];
++		int ret;
++
++		if (!out->file)
++			continue;
++		if (!len || (len == out->prev_len &&
++			     !memcmp(rd_snapshot, out->previous, len)))
++			continue;
++
++		ret = rd_store(out, rd_snapshot, len);
++		if (ret) {
++			pr_err("%s store failed: %d\n", out->label, ret);
++			continue;
++		}
++		memcpy(out->previous, rd_snapshot, len);
++		out->prev_len = len;
++		out->seq++;
++	}
++}
++
++/*
++ * reboot(2) 的通知链在 device_shutdown() 之前执行，块设备此时仍然可用。
++ * init 的 InitFatalReboot 不经过 panic，落盘线程来不及再写一次快照，
++ * 这里同步补上最后一份，保证复位后能看到首阶段的退出原因。
++ */
++/*
++ * 诊断：rawdump_log.devdump=1 时在复位前把 /dev 的目录内容与 by-name 的解析结果
++ * 打进日志。阶段一没有串口也没有可用的 shell，init 报设备节点缺失时只能靠这份
++ * 清单判断 ueventd 到底造出了哪些节点。落盘与块设备列表同时给，便于把设备名
++ * 对回 sysfs 路径。
++ */
++struct rd_dump_ctx {
++	struct dir_context ctx;
++	const char *dir;
++};
++
++static bool rd_dump_actor(struct dir_context *ctx, const char *name, int namelen,
++			  loff_t pos, u64 ino, unsigned type)
++{
++	struct rd_dump_ctx *dump = container_of(ctx, struct rd_dump_ctx, ctx);
++
++	pr_info("devdump: %s/%s type=%u\n", dump->dir, name, type);
++	return true;
++}
++
++static void rd_dump_dir(const char *dir)
++{
++	struct rd_dump_ctx dump = {
++		.ctx.actor = rd_dump_actor,
++		.dir = dir,
++	};
++	struct file *file;
++
++	file = filp_open(dir, O_RDONLY | O_DIRECTORY, 0);
++	if (IS_ERR(file)) {
++		pr_info("devdump: open %s: %ld\n", dir, PTR_ERR(file));
++		return;
++	}
++	iterate_dir(file, &dump.ctx);
++	filp_close(file, NULL);
++}
++
++static bool rd_devdump;
++
++static int __init rd_setup_devdump(char *str)
++{
++	rd_devdump = str[0] == '1';
++	return 1;
++}
++__setup("rawdump_log.devdump=", rd_setup_devdump);
++
++static void rd_dump_link(const char *path)
++{
++	struct path resolved;
++	char *buf, *target;
++	int ret;
++
++	buf = kmalloc(PATH_MAX, GFP_KERNEL);
++	if (!buf)
++		return;
++	ret = kern_path(path, 0, &resolved);
++	if (ret) {
++		pr_info("devdump: %s unresolved (%d)\n", path, ret);
++	} else {
++		target = d_path(&resolved, buf, PATH_MAX);
++		pr_info("devdump: %s -> %s\n", path,
++			IS_ERR(target) ? "?" : target);
++		path_put(&resolved);
++	}
++	kfree(buf);
++}
++
++static int rd_dump_devpath(struct device *dev, void *data)
++{
++	struct block_device *bdev = dev_to_bdev(dev);
++	char *path = kobject_get_path(bdev_kobj(bdev), GFP_KERNEL);
++
++	pr_info("devdump: devpath %s = %s\n", dev_name(dev), path ? path : "?");
++	kfree(path);
++	return 0;
++}
++
++static void rd_dump_dev(void)
++{
++	static const char *const links[] = {
++		"/dev/block/by-name/super",
++		"/dev/block/by-name/metadata",
++		"/dev/block/by-name/userdata",
++		"/dev/block/by-name/staging",
++	};
++	int i;
++
++	rd_dump_dir("/dev");
++	rd_dump_dir("/dev/block");
++	rd_dump_dir("/dev/block/by-name");
++	for (i = 0; i < ARRAY_SIZE(links); i++)
++		rd_dump_link(links[i]);
++	class_for_each_device(&block_class, NULL, NULL, rd_dump_devpath);
++}
++
++static int rd_reboot_notify(struct notifier_block *nb, unsigned long action,
++			    void *data)
++{
++	if (action != SYS_RESTART)
++		return NOTIFY_DONE;
++
++	if (rd_devdump)
++		rd_dump_dev();
++
++	mutex_lock(&rd_lock);
++	rd_flush_locked();
++	mutex_unlock(&rd_lock);
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block rd_reboot_nb = {
++	.notifier_call = rd_reboot_notify,
++};
++
++static int rd_thread(void *data)
++{
++	unsigned int scans = 0;
++	size_t i;
++
++	(void)data;
++
++	while (!kthread_should_stop()) {
++		mutex_lock(&rd_lock);
++
++		for (i = 0; i < ARRAY_SIZE(rd_outs); i++) {
++			struct rd_out *out = &rd_outs[i];
++
++			if (out->gave_up)
++				continue;
++
++			if (!out->file) {
++				if (rd_attach(out)) {
++					if (++out->waited > RD_RETRY_LIMIT) {
++						pr_err("gave up waiting for %s\n", out->label);
++						out->gave_up = true;
++					}
++					continue;
++				}
++				out->waited = 0;
++			}
++		}
++
++		rd_flush_locked();
++		mutex_unlock(&rd_lock);
++
++		if (++scans == 1 || scans % RD_REPORT_EVERY == 0)
++			rd_report(scans);
++
++		msleep(RD_PERIOD_MS);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(rd_outs); i++) {
++		struct rd_out *out = &rd_outs[i];
++
++		if (out->file) {
++			fput(out->file);
++			out->file = NULL;
++		}
++		vfree(out->previous);
++		out->previous = NULL;
++	}
++	return 0;
++}
++
++static int __init rd_init(void)
++{
++	struct task_struct *task;
++
++	if (rd_partuuid) {
++		rd_outs[0].uuid = rd_partuuid;
++	} else {
++		pr_info("no rawdump_log.partuuid=, locating rawdump by capacity\n");
++		rd_outs[0].uuid = NULL;
++	}
++
++	rd_snapshot = vmalloc(RD_LIMIT);
++	if (!rd_snapshot)
++		return -ENOMEM;
++
++	task = kthread_run(rd_thread, rd_snapshot, "rawdump_log");
++	if (IS_ERR(task)) {
++		vfree(rd_snapshot);
++		rd_snapshot = NULL;
++		return PTR_ERR(task);
++	}
++
++	if (register_reboot_notifier(&rd_reboot_nb))
++		pr_warn("register reboot notifier failed\n");
++	return 0;
++}
++late_initcall(rd_init);

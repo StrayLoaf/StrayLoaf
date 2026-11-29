@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    设备侧框架配置的第二份覆盖，与 StrayLoafAutoBrightness 互补。
+
+    通知灯：AOSP 的 config_intrusiveNotificationLed 默认 false，
+    NotificationAttentionHelper 因此在 mHasLight 为假时跳过所有通知灯请求，
+    lights HAL 拿不到 LIGHT_ID_NOTIFICATIONS 的状态。改成 true 之后，
+    通知灯还要受 Settings.System.NOTIFICATION_LIGHT_PULSE 控制（默认 true）。
+
+    充电灯颜色：GSI 的 config_notificationsBatteryMediumARGB 是黄色
+    （0xFFFFFF00），原厂行为是红色，与低电量同色。改成本机习惯的红色。
+
+    targetSdkVersion 为 28，理由与自动亮度包相同：overlayable 的限制只对
+    targetSdk >= Q 的覆盖包生效，framework-res 没有声明 overlayable。
+    签名用 AOSP 的测试 platform 密钥，与 framework-res 相同。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.strayloaf.dby.deviceconfig"
+    android:versionCode="1"
+    android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28" />
+    <application android:hasCode="false" />
+    <overlay
+        android:targetPackage="android"
+        android:priority="1" />
+</manifest>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    设备侧的框架产品配置：通知灯开关与充电中的电池灯颜色。
+
+    通知灯需要这一项打开，否则 NotificationAttentionHelper 的 mHasLight 为假，
+    lights HAL 的 NOTIFICATIONS 逻辑灯永远不会收到请求。
+
+    电池灯的三档颜色由 BatteryService 使用：
+      config_notificationsBatteryLowARGB     低电量，默认红
+      config_notificationsBatteryMediumARGB  充电中，默认黄
+      config_notificationsBatteryFullARGB    满电，默认绿
+    本机把充电中改成红色，与原厂服务一致。
+-->
+<resources>
+    <bool name="config_intrusiveNotificationLed">true</bool>
+    <integer name="config_notificationsBatteryMediumARGB">0xFFFF0000</integer>
+</resources>

@@ -1,0 +1,108 @@
+# 设备侧文件标签。init 在设备内编译策略时把这份文件与平台、system_ext、product
+# 的 file_contexts 一起交给 libselinux，交给编译器的就是这份标签来源。
+#
+# 平台策略里没有 vendor HAL 服务二进制的路径规则：AOSP 把它们放在各 HAL 的实现
+# 目录，由 vendor 侧提供。这里按服务逐行指定标签，其余路径（/vendor/lib64、
+# /vendor/etc）由平台策略的通用规则覆盖。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.security\.keymint-service	u:object_r:hal_keymint_default_exec:s0
+
+# health 参考实现的两个服务。exec 类型需与服务域的名字对应，否则 init 执行时
+# 落到 vendor_file，服务进程仍在 init 域里，registerService 会被 servicemanager 拒绝。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.health-service\.example	u:object_r:hal_health_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.health\.storage-service\.default	u:object_r:hal_health_storage_default_exec:s0
+
+# audio 参考实现。AIDL 与 HIDL 两条路线共用同一个 exec 类型。
+# AIDL 那份（.dby）是 vendor/audio-hal 的设备化复刻；HIDL 那份（模拟器 vendor
+# 分区的 7.1 参考实现）暂时保留，AIDL 实例缺失时可以退回它。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.audio\.service(\.dby)?	u:object_r:hal_audio_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.audio\.effect\.service\.dby	u:object_r:hal_audio_default_exec:s0
+
+# power 参考实现的两个服务（来自 power APEX，装在 /vendor/bin/hw）。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.power-service\.example	u:object_r:hal_power_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.power\.stats-service\.example	u:object_r:hal_power_stats_default_exec:s0
+
+# 图形 HAL 的两个服务二进制。AOSP 把这两条规则放在各自的实现目录，平台策略里没有。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.composer\.hwc3-service\.drm	u:object_r:hal_graphics_composer_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.graphics\.allocator-service\.minigbm	u:object_r:hal_graphics_allocator_default_exec:s0
+
+# 图形栈里会在应用进程内被 dlopen 的库。平台策略的 system/sepolicy/vendor/file_contexts
+# 已经把 /vendor/lib64 下的 libbase、libcutils、libutils、libhardware、libhidlbase、
+# libdmabufheap、libgralloctypes 与 android.hardware.graphics.* 标为 same_process_hal_file；
+# 本镜像的标签由清单生成，会盖掉平台那几条，所以这里逐条重写。2026-11-24 20:2x 实测：
+# 这些库标成 vendor_file 时，SystemUI 与 launcher 在 RenderThread 里读
+# /vendor/lib64/hw/vulkan.pastel.so 与 /vendor/lib64/hw/mapper.minigbm.so 被拒，
+# 依次 abort 成 EGL_NOT_INITIALIZED 与 gralloc-mapper is missing，锁屏与桌面都出不来。
+# libc++ 与 libdrm 平台未给规则（真机上应用用系统 libc++，minigbm 后端在 vendor 进程），
+# 本机把 SwiftShader 与 minigbm 都放进应用进程，需要一并开放。
+/(vendor|system/vendor)/lib64/hw/vulkan\.pastel\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/hw/mapper\.minigbm\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libminigbm_gralloc\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libdrm\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libdmabufheap\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libgralloctypes\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libhardware\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libhidlbase\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libbase\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libcutils\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libutils\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libc\+\+\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/android\.hardware\.common-V2-ndk\.so	u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/android\.hardware\.common\.fmq-V1-ndk\.so	u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/android\.hardware\.graphics\.[^/]+\.so	u:object_r:same_process_hal_file:s0
+
+# DRM 节点。平台策略只给 /dev/pvrsrvkm 一类节点标了 gpu_device，/dev/dri 下的节点落到
+# 通用的 device 类型；两个 HAL 都需要按 gpu_device 访问，这里补标签。目录本身也要标：
+# turnip 打开 renderD128 之前会列 /dev/dri 找节点，dom.te 只给 domain 发了 device 的
+# search，没有 read，enforcing 下 surfaceflinger 与 app 进程都停在
+# avc denied { read } /dev/dri 上。标成 gpu_device 后平台既有的
+# gpu_device:dir r_dir_perms 立刻覆盖这两个域。
+/dev/dri		u:object_r:gpu_device:s0
+/dev/dri/card1		u:object_r:gpu_device:s0
+/dev/dri/renderD128	u:object_r:gpu_device:s0
+
+# 内核固件。/vendor/firmware 下的文件由 kworker 以 kernel 域读取，平台策略没有固件
+# 类型，这里给出自建的 vendor_firmware_file，与 vendor_sepolicy.cil 里的定义成对。
+/(vendor|system/vendor)/firmware(/.*)?	u:object_r:vendor_firmware_file:s0
+
+# 无线。两个服务的 exec 类型随上面的域一起在 vendor_sepolicy.cil 里声明。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.wifi-service	u:object_r:hal_wifi_default_exec:s0
+/(vendor|system/vendor)/bin/hw/wpa_supplicant	u:object_r:hal_wifi_supplicant_default_exec:s0
+
+# supplicant 的配置与套接字目录。平台策略里 /data/vendor 没有通往 wifi 的规则
+# （只有 /data/misc/wifi），这里把整棵 /data/vendor/wifi 标成自建的 wpa_data_file：
+# supplicant 在其中建 wpa/ 与 wpa/sockets/，并把自己那份 wpa_supplicant.conf 写进去。
+/data/vendor/wifi(/.*)?		u:object_r:wpa_data_file:s0
+
+# 传感器。HAL 与 hexagonrpcd 的域与 exec 类型在 vendor_sepolicy.cil 里声明。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.sensors-service\.dby-w09	u:object_r:hal_sensors_default_exec:s0
+/(vendor|system/vendor)/bin/hexagonrpcd	u:object_r:hexagonrpcd_exec:s0
+
+# 蓝牙。HAL 以 bluetooth 身份运行，要写 /dev/rfkill 的软阻断：节点的类型在
+# vendor_sepolicy.cil 里声明（平台策略只有 sysfs 侧的 rfkill 属性，没有设备类型），
+# ueventd.rc 再把属主改成 bluetooth。exec 类型与域同样在 vendor_sepolicy.cil 里。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.bluetooth-service\.default	u:object_r:hal_bluetooth_default_exec:s0
+/dev/rfkill	u:object_r:dby_rfkill_device:s0
+
+# FastRPC 的 misc 节点由内核创建，ueventd 按这两条规则给它自己的类型。
+/dev/fastrpc-adsp	u:object_r:fastrpc_device:s0
+/dev/fastrpc-sdsp	u:object_r:fastrpc_device:s0
+
+# 四颗 TFA9874 的 I2C 总线，由音频 HAL 的 SmartPa 直接读写。
+/dev/i2c-3	u:object_r:speaker_amp_i2c_device:s0
+
+# persist 上的传感器注册表。原厂盘上带的是 HarmonyOS 的类型，本机策略里没有，
+# dby-w09.rc 的 restorecon_recursive 会把它们改成下面这个类型。
+/mnt/vendor/persist/sensors(/.*)?	u:object_r:dby_persist_sensors_file:s0
+
+# 自动亮度的资源覆盖包。target 是 android，包本身使用 /vendor/overlay 的通用类型，
+# OverlayManagerService 与 idmap2 对它的读许可在平台策略里已经有。
+/(vendor|system/vendor)/overlay(/.*)?	u:object_r:vendor_overlay_file:s0
+
+# 指示灯与震动 HAL 的 exec 类型，域与 exec 类型在 vendor_sepolicy.cil 里声明。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.lights-service\.dby	u:object_r:hal_light_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.vibrator-service\.dby	u:object_r:hal_vibrator_default_exec:s0
+
+# [OEM:OneUI] display quality 桩的 exec 类型。这一条漏掉时 init 因为拿不到从 init
+# 到该域的过渡而拒绝启动服务，日志报「labeled u:object_r:vendor_file:s0 has
+# incorrect label or no domain transition」。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.displayquality\.seh-service	u:object_r:hal_samsung_displayquality_default_exec:s0

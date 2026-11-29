@@ -1,0 +1,7 @@
+# 从 GSI 的 system 镜像解出的系统侧私有库，和模拟器 vendor 里的 audio HAL 一起装进
+# /vendor/lib64。libapexsupport 不在 LLNDK 名单里，vendor 命名空间的链接器不会去
+# /system 查找；模拟器 vendor 的 libbinder 依赖它。
+#
+# 两列：system 镜像内的路径、SELinux 标签。导入根是 GSI 镜像本身，由配方的
+# ``gsi-root`` 声明。
+lib64/libapexsupport.so	vendor_file

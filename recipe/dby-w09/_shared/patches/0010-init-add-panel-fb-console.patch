@@ -1,0 +1,358 @@
+diff --git a/include/linux/dby_fb.h b/include/linux/dby_fb.h
+new file mode 100644
+index 000000000..e9e3b9ba6
+--- /dev/null
++++ b/include/linux/dby_fb.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_DBY_FB_H
++#define _LINUX_DBY_FB_H
++
++/* 阶段一的面板日志通道与存活指示器，实现在 init/dby-fb.c */
++void dby_fb_start(void);
++
++#endif /* _LINUX_DBY_FB_H */
+diff --git a/init/Makefile b/init/Makefile
+index d6f75d890..7619ddcd7 100644
+--- a/init/Makefile
++++ b/init/Makefile
+@@ -5,7 +5,7 @@
+ 
+ ccflags-y := -fno-function-sections -fno-data-sections
+ 
+-obj-y                          := main.o version.o mounts.o
++obj-y                          := main.o version.o mounts.o dby-fb.o
+ ifneq ($(CONFIG_BLK_DEV_INITRD),y)
+ obj-y                          += noinitramfs.o
+ else
+diff --git a/init/dby-fb.c b/init/dby-fb.c
+new file mode 100644
+index 000000000..ba546a692
+--- /dev/null
++++ b/init/dby-fb.c
+@@ -0,0 +1,303 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * DBY-W09 引导期面板日志通道与存活指示器（仅用于阶段一诊断）。
++ *
++ * 阶段一没有串口，面板是唯一的本地输出。GKI 关掉了 VT 与 fbcon，DRM_MSM 又是
++ * 模块，所以只能借用 DRM 客户端日志（drm_log）。drm_log 走 nbcon，在独立的打印
++ * 线程里绘制，比内核实际进度落后约 0.3 秒：屏幕上停住的那一行不是真正的死点。
++ *
++ * 这里直接往 U-Boot 留下的帧缓冲里写字，绕开 DRM：
++ *
++ *   - 旧式 console（只实现 write()）在非 RT 内核上由 printk 调用者同步执行
++ *     （见 kernel/printk/printk.c 的 force_legacy_kthread()），因此屏幕内容与
++ *     内核进度一致，等价于一条串口；
++ *   - 注册时带 CON_PRINTBUFFER，注册点之前缓冲的早期日志会整段回放；
++ *   - 字体用内核自带的 VGA8x16（CONFIG_FONT_8x16=y），不引入新依赖。
++ *
++ * 另配一个 200 ms 周期的存活方块，画在右下角（右侧基本不出文字）：
++ *
++ *   - 方块在动 -> 内核仍在调度；
++ *   - 方块停住 -> 整个系统停了；
++ *   - 绿色为 CPU0 上的计时器，蓝色为其他核。
++ *
++ * 由 kernel_init_freeable() 在 do_basic_setup() 之前启动，因此 initcall 阶段一
++ * 开始就有输出与心跳。
++ */
++
++#include <linux/console.h>
++#include <linux/dby_fb.h>
++#include <linux/font.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/jiffies.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/smp.h>
++#include <linux/string.h>
++#include <linux/timer.h>
++
++#define DBY_HB_BLOCK 64
++#define DBY_HB_PERIOD_MS 200
++#define DBY_FB_FG 0xffffffff
++#define DBY_FB_BG 0xff000000
++
++/*
++ * 临时诊断：行内出现 DBY_PIN_PREFIX 的行，从该处起钉在首行，不被后续日志
++ * 滚走。首行从滚动区里让出来（见 dby_log_top），钉子因此不会被后来的文字覆盖。
++ * printk 给控制台的文本带 "[    0.000005] " 时间戳前缀（CONFIG_PRINTK_TIME），
++ * 所以按行内任意位置命中，钉住时从命中处开始画，数字就在最左边。
++ */
++#define DBY_PIN_PREFIX "rawdump_log"
++#define DBY_PIN_LINE_MAX 160
++#define DBY_LOG_TOP 1
++
++static void __iomem *dby_fb_base;
++static u32 dby_fb_stride;
++static u32 dby_fb_width;
++static u32 dby_fb_height;
++static bool dby_fb_ready;
++
++static const struct font_desc *dby_font;
++static u32 dby_font_pitch;	/* 每个字符每行的字节数 */
++static u32 dby_cols;
++static u32 dby_rows;
++static u32 dby_col;
++static u32 dby_row;
++static u32 dby_log_top;		/* 滚动区首行，其上留给钉住的行 */
++
++static char dby_pin_line[DBY_PIN_LINE_MAX];
++static u32 dby_pin_len;
++
++static u32 dby_hb_steps;
++static unsigned int dby_hb_ticks;
++static struct timer_list dby_hb_timer;
++
++static inline void dby_fb_pixel(u32 x, u32 y, u32 color)
++{
++	iowrite32(color, dby_fb_base + y * dby_fb_stride + x * 4);
++}
++
++static void dby_fb_fill(u32 x0, u32 y0, u32 x1, u32 y1, u32 color)
++{
++	u32 x, y;
++
++	for (y = y0; y < y1; y++)
++		for (x = x0; x < x1; x++)
++			dby_fb_pixel(x, y, color);
++}
++
++static void dby_fb_draw_glyph(unsigned char ch, u32 col, u32 row)
++{
++	const u8 *glyph = dby_font->data +
++			  (size_t)ch * dby_font->height * dby_font_pitch;
++	u32 x0 = col * dby_font->width;
++	u32 y0 = row * dby_font->height;
++	u32 gx, gy;
++
++	for (gy = 0; gy < dby_font->height; gy++) {
++		for (gx = 0; gx < dby_font->width; gx++) {
++			u8 bits = glyph[gy * dby_font_pitch + gx / 8];
++			u32 color = (bits & (0x80 >> (gx % 8))) ? DBY_FB_FG : DBY_FB_BG;
++
++			dby_fb_pixel(x0 + gx, y0 + gy, color);
++		}
++	}
++}
++
++/* 从当前位置到行尾填背景色，避免上一次的长行留下残影 */
++static void dby_fb_clear_to_eol(void)
++{
++	u32 x0 = dby_col * dby_font->width;
++	u32 y0 = dby_row * dby_font->height;
++
++	dby_fb_fill(x0, y0, dby_fb_width, y0 + dby_font->height, DBY_FB_BG);
++}
++
++static void dby_fb_newline(void)
++{
++	dby_fb_clear_to_eol();
++	dby_col = 0;
++	dby_row++;
++	if (dby_row >= dby_rows)
++		dby_row = dby_log_top;	/* 写到底部回到滚动区首行 */
++}
++
++/* 只留行首一段，够判定前缀并钉出两个总量数字即可 */
++static void dby_pin_putc(unsigned char ch)
++{
++	if (dby_pin_len < DBY_PIN_LINE_MAX)
++		dby_pin_line[dby_pin_len++] = ch;
++}
++
++/* 当前行凑齐后调用：命中前缀就从命中处起整行画到首行，与滚动位置无关 */
++static void dby_fb_pin(void)
++{
++	const u32 prefix_len = sizeof(DBY_PIN_PREFIX) - 1;
++	u32 i, start = dby_pin_len, len;
++
++	for (i = 0; i + prefix_len <= dby_pin_len; i++) {
++		if (!memcmp(dby_pin_line + i, DBY_PIN_PREFIX, prefix_len)) {
++			start = i;
++			break;
++		}
++	}
++	if (start == dby_pin_len)
++		return;
++
++	len = dby_pin_len - start;
++	if (len > dby_cols)
++		len = dby_cols;
++	dby_fb_fill(0, 0, dby_fb_width, dby_font->height, DBY_FB_BG);
++	for (i = 0; i < len; i++)
++		dby_fb_draw_glyph(dby_pin_line[start + i], i, 0);
++}
++
++static void dby_fb_putc(unsigned char ch)
++{
++	dby_fb_draw_glyph(ch, dby_col, dby_row);
++	dby_col++;
++	if (dby_col >= dby_cols)
++		dby_fb_newline();
++}
++
++static void dby_fb_write(struct console *con, const char *s, unsigned int count)
++{
++	unsigned int i;
++
++	if (!dby_fb_ready)
++		return;
++
++	for (i = 0; i < count; i++) {
++		unsigned char ch = s[i];
++
++		if (ch == '\n') {
++			dby_fb_pin();
++			dby_pin_len = 0;
++			dby_fb_newline();
++		} else if (ch == '\r') {
++			dby_pin_len = 0;
++			dby_fb_clear_to_eol();
++			dby_col = 0;
++		} else if (ch == '\t') {
++			dby_pin_putc(' ');
++			do {
++				dby_fb_putc(' ');
++			} while ((dby_col % 8) && dby_col);
++		} else if (ch >= 0x20 && ch != 0x7f) {
++			dby_fb_putc(ch);
++			dby_pin_putc(ch);
++		}
++	}
++}
++
++static struct console dby_console = {
++	.name = "dbyfb",
++	.write = dby_fb_write,
++	.flags = CON_PRINTBUFFER,
++	.index = -1,
++};
++
++static void dby_hb_block(u32 x, u32 y, u32 color)
++{
++	u32 row, col;
++
++	if (x + DBY_HB_BLOCK > dby_fb_width || y + DBY_HB_BLOCK > dby_fb_height)
++		return;
++
++	for (row = 0; row < DBY_HB_BLOCK; row++)
++		for (col = 0; col < DBY_HB_BLOCK; col++)
++			dby_fb_pixel(x + col, y + row, color);
++}
++
++/* 方块只在右半边移动：日志从 x=0 起画，右半边的空白区域不会被文字盖住 */
++static u32 dby_hb_x(unsigned int tick)
++{
++	return dby_fb_width / 2 + (tick % dby_hb_steps) * DBY_HB_BLOCK;
++}
++
++static void dby_hb_tick(struct timer_list *t)
++{
++	u32 y = dby_fb_height - DBY_HB_BLOCK;
++	u32 prev = dby_hb_x(dby_hb_ticks);
++	u32 next = dby_hb_x(dby_hb_ticks + 1);
++
++	dby_hb_block(prev, y, DBY_FB_BG);
++	dby_hb_block(next, y, smp_processor_id() == 0 ? 0xff00ff00 : 0xff0000ff);
++
++	dby_hb_ticks++;
++	mod_timer(&dby_hb_timer, jiffies + msecs_to_jiffies(DBY_HB_PERIOD_MS));
++}
++
++void dby_fb_start(void)
++{
++	struct device_node *np;
++	struct resource res;
++	int ret;
++
++	np = of_find_compatible_node(NULL, NULL, "simple-framebuffer");
++	if (!np) {
++		pr_info("dbyfb: no simple-framebuffer node, skipped\n");
++		return;
++	}
++
++	ret = of_property_read_u32(np, "stride", &dby_fb_stride);
++	ret |= of_property_read_u32(np, "width", &dby_fb_width);
++	ret |= of_property_read_u32(np, "height", &dby_fb_height);
++	if (ret || of_address_to_resource(np, 0, &res)) {
++		pr_info("dbyfb: framebuffer node lacks geometry, skipped\n");
++		of_node_put(np);
++		return;
++	}
++	of_node_put(np);
++
++	dby_font = find_font("VGA8x16");
++	if (!dby_font)
++		dby_font = get_default_font(dby_fb_width, dby_fb_height, NULL, NULL);
++	if (!dby_font) {
++		pr_info("dbyfb: no kernel font available, skipped\n");
++		return;
++	}
++	dby_font_pitch = DIV_ROUND_UP(dby_font->width, 8);
++	dby_cols = dby_fb_width / dby_font->width;
++	dby_rows = dby_fb_height / dby_font->height;
++	if (!dby_cols || !dby_rows) {
++		pr_info("dbyfb: mode %ux%u fits no text, skipped\n",
++			dby_fb_width, dby_fb_height);
++		return;
++	}
++
++	dby_fb_base = ioremap(res.start, resource_size(&res));
++	if (!dby_fb_base) {
++		pr_info("dbyfb: ioremap failed\n");
++		return;
++	}
++
++	dby_fb_fill(0, 0, dby_fb_width, dby_fb_height, DBY_FB_BG);
++	dby_log_top = dby_rows > DBY_LOG_TOP ? DBY_LOG_TOP : 0;
++	dby_row = dby_log_top;
++	dby_fb_ready = true;
++
++	/*
++	 * 自检：注册前直接喂一行给 write()，钉行路径坏掉时屏幕上看不到它；
++	 * 这行不带 pin 前缀，首行留给真正的状态日志行。
++	 */
++	{
++		static const char pin_test[] =
++			"dbyfb: framebuffer console self-test\n";
++
++		dby_fb_write(&dby_console, pin_test, sizeof(pin_test) - 1);
++	}
++
++	/* 注册后 CON_PRINTBUFFER 会把启动以来的记录整段回放一遍 */
++	register_console(&dby_console);
++	pr_info("dbyfb: framebuffer console active, %ux%u chars, font %s\n",
++		dby_cols, dby_rows, dby_font->name);
++
++	dby_hb_steps = (dby_fb_width - dby_fb_width / 2) / DBY_HB_BLOCK;
++	if (dby_hb_steps && dby_fb_height >= DBY_HB_BLOCK) {
++		timer_setup(&dby_hb_timer, dby_hb_tick, 0);
++		dby_hb_timer.expires = jiffies + msecs_to_jiffies(DBY_HB_PERIOD_MS);
++		add_timer(&dby_hb_timer);
++		pr_info("dbyfb: heartbeat running at bottom-right\n");
++	}
++}
+diff --git a/init/main.c b/init/main.c
+index 3516a7182..1d3573e77 100644
+--- a/init/main.c
++++ b/init/main.c
+@@ -13,6 +13,7 @@
+ #define DEBUG		/* Enable initcall_debug */
+ 
+ #include <linux/types.h>
++#include <linux/dby_fb.h>
+ #include <linux/export.h>
+ #include <linux/extable.h>
+ #include <linux/module.h>
+@@ -1712,6 +1713,9 @@ static noinline void __init kernel_init_freeable(void)
+ 	padata_init();
+ 	page_alloc_init_late();
+ 
++	/* 阶段一诊断：initcall 阶段就启动的存活指示器，不经过 printk */
++	dby_fb_start();
++
+ 	do_basic_setup();
+ 
+ 	kunit_run_all_tests();

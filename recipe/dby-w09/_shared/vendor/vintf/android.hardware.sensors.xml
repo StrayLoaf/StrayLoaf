@@ -1,0 +1,10 @@
+<!-- sensors HAL 的 VINTF 声明。
+     ISensors 的 AIDL 版本为 3，实例名 default，与平台 service_contexts 里的
+     android.hardware.sensors.ISensors/default 对应。 -->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.sensors</name>
+        <version>3</version>
+        <fqname>ISensors/default</fqname>
+    </hal>
+</manifest>

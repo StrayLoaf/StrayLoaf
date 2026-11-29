@@ -1,0 +1,101 @@
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index cebc158..001fdfa 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -2280,6 +2280,59 @@ module_param_named(probe_apps, qseecom_probe_apps, charp, 0444);
+ MODULE_PARM_DESC(qseecom_probe_apps,
+ 		 "逗号分隔的 QSEE app 名字，覆盖内置候选表");
+ 
++/*
++ * 通道冒烟：把几条最小请求依次交给 TA，并把应答前八个字打进日志。
++ *
++ * QTI 的 keymaster TA 用 LE32 命令字开头。0x200 是 GET_VERSION，应答没有长度
++ * 字段：status、API 主次版本、TA 主次版本各一个 u32；0x207 是厂商客户端在其它
++ * 命令之前固定发一次的版本协商，请求为 { 0x207, 4, 5, 4, 5, 0 }。这组数值来自
++ * 同代机型的实测记录，本机由这条日志确认。
++ */
++#define QSEECOM_PROBE_RSP_WORDS	8
++
++static bool qseecom_probe_send;
++module_param_named(probe_send, qseecom_probe_send, bool, 0444);
++MODULE_PARM_DESC(qseecom_probe_send,
++		 "向探到的 TA 发 GET_VERSION 与版本协商的冒烟请求");
++
++static const u32 qseecom_probe_get_version[] = { 0x200 };
++static const u32 qseecom_probe_negotiate[] = { 0x207, 4, 5, 4, 5, 0 };
++
++static void qcom_scm_qseecom_probe_smoke(const struct qcom_scm *scm, u32 app_id,
++					 const char *label, const u32 *cmd,
++					 size_t words)
++{
++	struct qcom_scm_qseecom_resp res = {};
++	void *req __free(qcom_tzmem) = NULL;
++	void *rsp __free(qcom_tzmem) = NULL;
++	__le32 *word;
++	size_t i;
++	int ret;
++
++	req = qcom_tzmem_alloc(__scm->mempool, PAGE_SIZE, GFP_KERNEL);
++	rsp = qcom_tzmem_alloc(__scm->mempool, PAGE_SIZE, GFP_KERNEL);
++	if (!req || !rsp) {
++		dev_warn(scm->dev, "qseecom: smoke %s: out of TZ memory\n", label);
++		return;
++	}
++
++	memset(rsp, 0, PAGE_SIZE);
++	word = req;
++	for (i = 0; i < words; i++)
++		word[i] = cpu_to_le32(cmd[i]);
++
++	ret = qcom_scm_qseecom_app_send_raw(app_id, req, words * sizeof(u32),
++					    rsp, PAGE_SIZE, &res);
++	dev_info(scm->dev,
++		 "qseecom: smoke %s: ret %d result 0x%llx type 0x%llx data 0x%llx\n",
++		 label, ret, res.result, res.resp_type, res.data);
++
++	word = rsp;
++	for (i = 0; i < QSEECOM_PROBE_RSP_WORDS; i++)
++		dev_info(scm->dev, "qseecom: smoke %s: rsp[%zu] = 0x%08x\n",
++			 label, i, le32_to_cpu(word[i]));
++}
++
+ static void qcom_scm_qseecom_probe_one(const struct qcom_scm *scm,
+ 				       const char *app_name)
+ {
+@@ -2287,14 +2340,31 @@ static void qcom_scm_qseecom_probe_one(const struct qcom_scm *scm,
+ 	int ret;
+ 
+ 	ret = qcom_scm_qseecom_app_get_id(app_name, &app_id);
+-	if (ret == -ENOENT)
++	if (ret == -ENOENT) {
+ 		dev_info(scm->dev, "qseecom: probe %s: not loaded\n", app_name);
+-	else if (ret)
++		return;
++	}
++
++	if (ret) {
+ 		dev_info(scm->dev, "qseecom: probe %s: failed with %d\n",
+ 			 app_name, ret);
+-	else
+-		dev_info(scm->dev, "qseecom: probe %s: app id 0x%x\n",
+-			 app_name, app_id);
++		return;
++	}
++
++	dev_info(scm->dev, "qseecom: probe %s: app id 0x%x\n", app_name, app_id);
++
++	if (!qseecom_probe_send)
++		return;
++
++	qcom_scm_qseecom_probe_smoke(scm, app_id, "get_version",
++				     qseecom_probe_get_version,
++				     ARRAY_SIZE(qseecom_probe_get_version));
++	qcom_scm_qseecom_probe_smoke(scm, app_id, "negotiate",
++				     qseecom_probe_negotiate,
++				     ARRAY_SIZE(qseecom_probe_negotiate));
++	qcom_scm_qseecom_probe_smoke(scm, app_id, "get_version2",
++				     qseecom_probe_get_version,
++				     ARRAY_SIZE(qseecom_probe_get_version));
+ }
+ 
+ static void qcom_scm_qseecom_probe(const struct qcom_scm *scm)

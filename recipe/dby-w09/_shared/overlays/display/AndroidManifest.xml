@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    显示屏自动亮度所需的资源覆盖。
+
+    GSI 的 framework-res 把自动亮度关着（config_automatic_brightness_available
+    为 false），亮度映射的几组数组也是空的，而这两项属于产品配置，由设备侧
+    覆盖。targetSdkVersion 为 28：overlayable 的限制只对 targetSdk >= Q 的
+    覆盖包生效，本机 framework-res 没有声明 overlayable，沿用 Q 之前的旧路径
+    即可覆盖。包签名用 AOSP 的测试 platform 密钥，与 framework-res 相同。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.strayloaf.dby.autobrightness"
+    android:versionCode="1"
+    android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="28" />
+    <application android:hasCode="false" />
+    <overlay
+        android:targetPackage="android"
+        android:priority="1" />
+</manifest>

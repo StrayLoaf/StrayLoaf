@@ -1,0 +1,420 @@
+diff --git a/drivers/power/supply/pm8150b_battery.c b/drivers/power/supply/pm8150b_battery.c
+index d4ab0a3..a698d1b 100644
+--- a/drivers/power/supply/pm8150b_battery.c
++++ b/drivers/power/supply/pm8150b_battery.c
+@@ -5,8 +5,8 @@
+  * PM8150B 内含 SMB5 充电器、FG gen4 电量计与 RRADC。下行内核把这三部分
+  * 拆成 qpnp-smb5、qpnp-fg-gen4 与 fg-core，依赖 battery profile 解析、
+  * SDAM 与 IMA 访问；主线没有对应框架。本驱动只实现设备当前需要的最小
+- * 集合：SMB5 的充电状态与输入检测、FG 的硬件单调 SOC、RRADC 的电池
+- * 温度，以及 VADC 的电池电压。容量优先使用 FG 的单调 SOC，FG 未运行
++ * 集合：SMB5 的充电状态与输入检测、FG 的硬件单调 SOC，以及 VADC 的
++ * 电池电压与电池温度。容量优先使用 FG 的单调 SOC，FG 未运行
+  * 时退回开路电压查表。
+  *
+  * 固件在插件时启动 SMB5 看门狗，bite 动作配置为关闭充电；原厂驱动在
+@@ -113,9 +113,24 @@
+ #define FG_IMA_ADDR_MSB		(FG_MEM_IF_BASE + 0x62)
+ #define FG_IMA_RD_DATA0		(FG_MEM_IF_BASE + 0x67)
+ #define FG_IMA_RD_DATA1		(FG_MEM_IF_BASE + 0x68)
++#define FG_IMA_BYTE_EN		(FG_MEM_IF_BASE + 0x60)
++#define FG_IMA_WR_DATA0		(FG_MEM_IF_BASE + 0x63)
++#define FG_IMA_WR_DATA1		(FG_MEM_IF_BASE + 0x64)
++#define FG_IMA_WR_EN		BIT(6)
++
++/* RRADC 的电池热敏配置 */
++#define FG_RRADC_BATT_THERM_CFG1	(FG_RRADC_BASE + 0x81)
++#define FG_RRADC_BATT_THERM_FREQ	(FG_RRADC_BASE + 0x82)
++#define FG_RRADC_PULL_UP_MASK		GENMASK(1, 0)
++#define FG_RRADC_PULL_UP_30K		1
++#define FG_RRADC_THERM_FREQ		8
+ 
+ /* FG SRAM 字地址 */
+-#define FG_SRAM_BATT_TEMP	328
++#define FG_SRAM_BATT_THERM_CONFIG	3
++#define FG_SRAM_BATT_THERM_COEFF	4
++#define FG_SRAM_BATT_TEMP		328
++#define FG_THERM_CENTER_OFFSET		1
++#define FG_THERM_NUM_COEFFS		5
+ 
+ #define FG_SOC_RAW_MAX		255
+ 
+@@ -129,10 +144,15 @@ struct pm8150b_battery {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+ 	struct iio_channel *vbat_chan;
++	struct iio_channel *batt_therm_chan;
+ 	struct power_supply *battery_psy;
+ 	struct power_supply *usb_psy;
+ 	struct mutex ima_lock;
+ 	struct delayed_work wdog_work;
++	u32 therm_coeffs[FG_THERM_NUM_COEFFS];
++	u32 therm_center_offset;
++	u32 *therm_ir;
++	int therm_ir_len;
+ };
+ 
+ /*
+@@ -258,6 +278,96 @@ out:
+ 	return ret;
+ }
+ 
++/*
++ * 写 FG SRAM 的一个字。总线申请与地址设置都与读一致，区别是 IMA 控制位
++ * 选写入、数据经 WR_DATA 寄存器下发。GEN4 的一个字两个字节，写完高字节
++ * 才算整次事务；高字节未使能时按原厂做法写一个哑元来触发。
++ */
++static int pm8150b_ima_write_word(struct pm8150b_battery *batt, u16 word,
++				  u8 offset, const u8 *data, size_t len)
++{
++	unsigned int val;
++	u8 byte_en = 0;
++	size_t i;
++	int ret;
++
++	if (offset + len > 2)
++		return -EINVAL;
++
++	mutex_lock(&batt->ima_lock);
++
++	for (i = 0; i < 8; i++) {
++		ret = pm8150b_read(batt, FG_MEM_INTF_CFG, &val);
++		if (ret)
++			goto out;
++		if (!(val & FG_MEM_ACCESS_REQ))
++			break;
++		usleep_range(2000, 2500);
++	}
++	if (i == 8) {
++		ret = -EBUSY;
++		goto out;
++	}
++
++	ret = regmap_write(batt->regmap, FG_MEM_INTF_CFG,
++			   FG_MEM_ACCESS_REQ | FG_MEM_IACS_SLCT);
++	if (ret)
++		goto out;
++
++	ret = regmap_update_bits(batt->regmap, FG_IMA_CTL, FG_IMA_CTL_MASK,
++				 FG_IMA_WR_EN);
++	if (ret)
++		goto release;
++
++	ret = pm8150b_ima_wait_ready(batt);
++	if (ret)
++		goto release;
++
++	ret = regmap_write(batt->regmap, FG_IMA_ADDR_LSB, word & 0xff);
++	if (ret)
++		goto release;
++	ret = regmap_write(batt->regmap, FG_IMA_ADDR_MSB, word >> 8);
++	if (ret)
++		goto release;
++
++	for (i = 0; i < len; i++)
++		byte_en |= BIT(offset + i);
++	ret = regmap_write(batt->regmap, FG_IMA_BYTE_EN, byte_en);
++	if (ret)
++		goto release;
++
++	for (i = 0; i < len; i++) {
++		ret = regmap_write(batt->regmap, FG_IMA_WR_DATA0 + offset + i,
++				   data[i]);
++		if (ret)
++			goto release;
++	}
++	if (!(byte_en & BIT(1))) {
++		ret = regmap_write(batt->regmap, FG_IMA_WR_DATA1, 0);
++		if (ret)
++			goto release;
++	}
++
++	ret = pm8150b_ima_wait_ready(batt);
++	if (ret)
++		goto release;
++
++	ret = pm8150b_read(batt, FG_IMA_EXP_STS, &val);
++	if (ret)
++		goto release;
++	if (val) {
++		dev_warn_ratelimited(batt->dev, "IMA write error: 0x%02x\n", val);
++		ret = -EIO;
++		goto release;
++	}
++
++release:
++	regmap_write(batt->regmap, FG_MEM_INTF_CFG, 0);
++out:
++	mutex_unlock(&batt->ima_lock);
++	return ret;
++}
++
+ /*
+  * FG 的电压与电流寄存器各有一份影子副本，两份读数一致才说明
+  * 硬件完成了本次更新。
+@@ -405,11 +515,110 @@ static int pm8150b_read_capacity(struct pm8150b_battery *batt, int *capacity)
+ 	return 0;
+ }
+ 
++static int pm8150b_input_present(struct pm8150b_battery *batt, bool *present)
++{
++	unsigned int usbin, dcin, path;
++	int ret;
++
++	ret = pm8150b_read(batt, USBIN_INT_RT_STS, &usbin);
++	if (ret)
++		return ret;
++	ret = pm8150b_read(batt, DCIN_INT_RT_STS, &dcin);
++	if (ret)
++		return ret;
++	ret = pm8150b_read(batt, DCDC_POWER_PATH, &path);
++	if (ret)
++		return ret;
++
++	*present = (usbin & USBIN_PLUGIN_BIT) || (dcin & DCIN_PLUGIN_BIT) ||
++		   (path & (USE_USBIN_BIT | USE_DCIN_BIT));
++	return 0;
++}
++
+ /*
+- * 电池温度只保存在 FG SRAM 的 BATT_TEMP 字中：10 位有符号数，
+- * 每个 LSB 代表 0.25 摄氏度。
++ * 电芯 NTC 接在 PM8150B 的 BAT_THERM 引脚，原厂用 30k 上拉。表来自原厂
++ * vadc 的 30k LUT（vendor 内核 lut_index 1，MLP356477 电芯）：X 为通道
++ * 电压（mV），Y 为 0.1 摄氏度。
+  */
+-static int pm8150b_read_temperature(struct pm8150b_battery *batt, int *temp)
++static const struct {
++	int mv;
++	int tenths;
++} pm8150b_therm_curve[] = {
++	{ 1626, -400 }, { 1600, -380 }, { 1573, -360 }, { 1545, -340 },
++	{ 1514, -320 }, { 1483, -300 }, { 1449, -280 }, { 1414, -260 },
++	{ 1378, -240 }, { 1341, -220 }, { 1302, -200 }, { 1263, -180 },
++	{ 1223, -160 }, { 1182, -140 }, { 1141, -120 }, { 1099, -100 },
++	{ 1057, -80 }, { 1015, -60 }, { 974, -40 }, { 933, -20 },
++	{ 892, 0 }, { 852, 20 }, { 813, 40 }, { 775, 60 },
++	{ 737, 80 }, { 701, 100 }, { 666, 120 }, { 632, 140 },
++	{ 600, 160 }, { 568, 180 }, { 538, 200 }, { 510, 220 },
++	{ 482, 240 }, { 456, 260 }, { 431, 280 }, { 407, 300 },
++	{ 384, 320 }, { 363, 340 }, { 343, 360 }, { 323, 380 },
++	{ 305, 400 }, { 288, 420 }, { 272, 440 }, { 256, 460 },
++	{ 242, 480 }, { 228, 500 }, { 216, 520 }, { 203, 540 },
++	{ 192, 560 }, { 181, 580 }, { 171, 600 }, { 162, 620 },
++	{ 153, 640 }, { 145, 660 }, { 137, 680 }, { 130, 700 },
++	{ 123, 720 }, { 116, 740 }, { 110, 760 }, { 104, 780 },
++	{ 99, 800 }, { 94, 820 }, { 89, 840 }, { 84, 860 },
++	{ 80, 880 }, { 76, 900 }, { 72, 920 }, { 69, 940 },
++	{ 65, 960 }, { 62, 980 },
++};
++
++static int pm8150b_therm_mv_to_tenths(int mv)
++{
++	const size_t n = ARRAY_SIZE(pm8150b_therm_curve);
++	size_t i = 0;
++
++	while (i < n && pm8150b_therm_curve[i].mv > mv)
++		i++;
++
++	if (i == 0)
++		return pm8150b_therm_curve[0].tenths;
++	if (i == n)
++		return pm8150b_therm_curve[n - 1].tenths;
++
++	/* 与原厂 vadc 的 fixp_linear_interpolate 同一插值式 */
++	return pm8150b_therm_curve[i - 1].tenths +
++	       (pm8150b_therm_curve[i].tenths - pm8150b_therm_curve[i - 1].tenths) *
++	       (mv - pm8150b_therm_curve[i - 1].mv) /
++	       (pm8150b_therm_curve[i].mv - pm8150b_therm_curve[i - 1].mv);
++}
++
++/*
++ * 原厂按放电电流给采样温度再加一段 IR 抬升，表内成对存放「电流 mA、
++ * 0.1 摄氏度」，第一条门槛低于实测电流的项。原厂只在充电器在线时补偿，
++ * 这里用同一判据。
++ */
++static int pm8150b_compensate_ir(struct pm8150b_battery *batt, int *temp)
++{
++	int current_ua, i, ret;
++	bool input;
++
++	ret = pm8150b_input_present(batt, &input);
++	if (ret || !input)
++		return ret;
++
++	ret = pm8150b_read_current_ua(batt, &current_ua);
++	if (ret)
++		return ret;
++
++	/* IBATT 放电时为负，用放电幅值与正门槛比较 */
++	for (i = 0; i + 1 < batt->therm_ir_len; i += 2) {
++		if (-current_ua > (int)batt->therm_ir[i] * 1000) {
++			*temp += batt->therm_ir[i + 1];
++			break;
++		}
++	}
++
++	return 0;
++}
++
++/*
++ * FG 自己算出的电池温度，同样按 10 位有符号数、0.25 摄氏度每 LSB 解码。
++ * 它依赖 SRAM 里的热敏系数与 RRADC 配置，本驱动开机时按原厂 profile
++ * 写入；上报给系统的温度采用 VADC，这里只用于对照。
++ */
++static int pm8150b_read_fg_temperature(struct pm8150b_battery *batt, int *temp)
+ {
+ 	u16 raw;
+ 	int ret;
+@@ -422,24 +631,61 @@ static int pm8150b_read_temperature(struct pm8150b_battery *batt, int *temp)
+ 	return 0;
+ }
+ 
+-static int pm8150b_input_present(struct pm8150b_battery *batt, bool *present)
++/*
++ * 电池温度由 VADC 的 BAT_THERM 通道给出。原厂 DBY 设备树给 FG 节点挂了
++ * batt_therm 通道，FG 驱动在通道存在时改用 ADC 读数，SRAM 的 BATT_TEMP
++ * 字只在没有通道时使用。
++ */
++static int pm8150b_read_temperature(struct pm8150b_battery *batt, int *temp)
+ {
+-	unsigned int usbin, dcin, path;
+-	int ret;
++	int voltage_uv, fg_temp, ret;
+ 
+-	ret = pm8150b_read(batt, USBIN_INT_RT_STS, &usbin);
++	ret = iio_read_channel_processed(batt->batt_therm_chan, &voltage_uv);
+ 	if (ret)
+ 		return ret;
+-	ret = pm8150b_read(batt, DCIN_INT_RT_STS, &dcin);
++
++	*temp = pm8150b_therm_mv_to_tenths(voltage_uv / 1000);
++
++	/* 方便用 dynamic debug 对照两路温度，正式运行时不打印 */
++	if (!pm8150b_read_fg_temperature(batt, &fg_temp))
++		dev_dbg(batt->dev, "电池温度：VADC %d.%d，FG %d.%d\n",
++			*temp / 10, *temp % 10, fg_temp / 10, fg_temp % 10);
++
++	return pm8150b_compensate_ir(batt, temp);
++}
++
++/*
++ * 把原厂电池 profile 里的热敏系数写进 FG SRAM，并配置 RRADC 的上拉与
++ * 采样频率。FG 的 BATT_TEMP 字由这组系数把 NTC 电压换算成温度，缺了
++ * 它就只能得到固定偏置的读数。
++ */
++static int pm8150b_program_therm(struct pm8150b_battery *batt)
++{
++	u8 center = batt->therm_center_offset;
++	int i, ret;
++
++	for (i = 0; i < FG_THERM_NUM_COEFFS; i++) {
++		u8 coeff[2] = { batt->therm_coeffs[i] & 0xff,
++				batt->therm_coeffs[i] >> 8 };
++
++		ret = pm8150b_ima_write_word(batt, FG_SRAM_BATT_THERM_COEFF + i,
++					     0, coeff, sizeof(coeff));
++		if (ret)
++			return ret;
++	}
++
++	ret = pm8150b_ima_write_word(batt, FG_SRAM_BATT_THERM_CONFIG,
++				     FG_THERM_CENTER_OFFSET, &center, 1);
+ 	if (ret)
+ 		return ret;
+-	ret = pm8150b_read(batt, DCDC_POWER_PATH, &path);
++
++	ret = regmap_update_bits(batt->regmap, FG_RRADC_BATT_THERM_CFG1,
++				 FG_RRADC_PULL_UP_MASK, FG_RRADC_PULL_UP_30K);
+ 	if (ret)
+ 		return ret;
+ 
+-	*present = (usbin & USBIN_PLUGIN_BIT) || (dcin & DCIN_PLUGIN_BIT) ||
+-		   (path & (USE_USBIN_BIT | USE_DCIN_BIT));
+-	return 0;
++	return regmap_write(batt->regmap, FG_RRADC_BATT_THERM_FREQ,
++			    FG_RRADC_THERM_FREQ);
+ }
+ 
+ static int pm8150b_get_status(struct pm8150b_battery *batt)
+@@ -728,6 +974,55 @@ static void pm8150b_wdog_work(struct work_struct *work)
+ 			      msecs_to_jiffies(WDOG_PET_INTERVAL_MS));
+ }
+ 
++static int pm8150b_parse_therm_dt(struct pm8150b_battery *batt)
++{
++	struct device *dev = batt->dev;
++	u32 pull_up_kohm;
++	int ret, len;
++
++	ret = of_property_read_u32_array(dev->of_node, "qcom,therm-coefficients",
++					 batt->therm_coeffs,
++					 FG_THERM_NUM_COEFFS);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "缺少 qcom,therm-coefficients\n");
++
++	ret = of_property_read_u32(dev->of_node, "qcom,therm-center-offset",
++				   &batt->therm_center_offset);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "缺少 qcom,therm-center-offset\n");
++
++	ret = of_property_read_u32(dev->of_node, "qcom,therm-pull-up",
++				   &pull_up_kohm);
++	if (ret)
++		return dev_err_probe(dev, ret, "缺少 qcom,therm-pull-up\n");
++	if (pull_up_kohm != 30)
++		return dev_err_probe(dev, -EINVAL,
++				     "qcom,therm-pull-up 只实现了 30k\n");
++
++	len = of_property_count_u32_elems(dev->of_node,
++					  "qcom,fg-temp-ir-for-current");
++	if (len <= 0 || len % 2)
++		return dev_err_probe(dev, len < 0 ? len : -EINVAL,
++				     "qcom,fg-temp-ir-for-current 需为成对列表\n");
++
++	batt->therm_ir = devm_kmalloc_array(dev, len, sizeof(*batt->therm_ir),
++					    GFP_KERNEL);
++	if (!batt->therm_ir)
++		return -ENOMEM;
++
++	ret = of_property_read_u32_array(dev->of_node,
++					 "qcom,fg-temp-ir-for-current",
++					 batt->therm_ir, len);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "读取 qcom,fg-temp-ir-for-current 失败\n");
++
++	batt->therm_ir_len = len;
++	return 0;
++}
++
+ static int pm8150b_battery_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -750,6 +1045,24 @@ static int pm8150b_battery_probe(struct platform_device *pdev)
+ 		return dev_err_probe(dev, PTR_ERR(batt->vbat_chan),
+ 				     "cannot get vbat channel\n");
+ 
++	batt->batt_therm_chan = devm_iio_channel_get(dev, "batt_therm");
++	if (IS_ERR(batt->batt_therm_chan))
++		return dev_err_probe(dev, PTR_ERR(batt->batt_therm_chan),
++				     "cannot get batt_therm channel\n");
++
++	ret = pm8150b_parse_therm_dt(batt);
++	if (ret)
++		return ret;
++
++	/*
++	 * 先把热敏系数与 RRADC 配置写进 FG，FG 自己算的温度才有对照值。
++	 * 上报给系统的温度采用 VADC，这一步失败时只影响那一路对照，不让电池
++	 * 设备缺席把框架带进「无电池」的处理分支。
++	 */
++	ret = pm8150b_program_therm(batt);
++	if (ret)
++		dev_err(dev, "写入 FG 热敏配置失败：%d\n", ret);
++
+ 	psy_cfg.drv_data = batt;
+ 	psy_cfg.fwnode = dev_fwnode(dev);
+ 

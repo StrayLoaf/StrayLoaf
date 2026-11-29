@@ -1,0 +1,24 @@
+// ERM 转子马达的 vibrator HAL（android.hardware.vibrator，AIDL V4）。
+//
+// 上游参考实现的 AIDL 外壳保留，低层换成 evdev 的 FF_RUMBLE：驱动 gpio-vibrator
+// 只做 gpio72 的通断，没有振幅与组合效果。配方在 soong 段声明产物落
+// bin/hw/android.hardware.vibrator-service.dby，随 vendor 段铺进 /vendor。
+//
+// 不写 default_applicable_licenses：上游的 hardware_interfaces_license 只对
+// hardware/interfaces 下的模块可见，从 device/ 引用会被 soong 的可见性检查挡下来。
+cc_binary {
+    name: "android.hardware.vibrator-service.dby",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "Vibrator.cpp",
+        "VibratorManager.cpp",
+        "main.cpp",
+    ],
+    shared_libs: [
+        "android.hardware.vibrator-V4-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+}

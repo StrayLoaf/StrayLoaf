@@ -1,0 +1,13 @@
+<!--
+    /vendor/overlay 的覆盖配置。
+
+    mutable="false" 的条目在开机时按此表启用；没有列出的包仍然会被扫描到，
+    但保持禁用。本机有两个覆盖包，二者目标包都是 android、覆盖的资源互不重叠，
+    因此 priority 相同即可：
+      StrayLoafAutoBrightness  自动亮度与长按电源键
+      StrayLoafDeviceConfig    通知灯开关与充电中的电池颜色
+-->
+<config>
+    <overlay package="org.strayloaf.dby.autobrightness" mutable="false" enabled="true" />
+    <overlay package="org.strayloaf.dby.deviceconfig" mutable="false" enabled="true" />
+</config>

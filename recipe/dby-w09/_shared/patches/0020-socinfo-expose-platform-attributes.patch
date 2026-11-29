@@ -1,0 +1,218 @@
+diff --git a/drivers/soc/qcom/socinfo.c b/drivers/soc/qcom/socinfo.c
+index 963772f45..6c4c91601 100644
+--- a/drivers/soc/qcom/socinfo.c
++++ b/drivers/soc/qcom/socinfo.c
+@@ -171,9 +171,96 @@ struct smem_image_version {
+ };
+ #endif /* CONFIG_DEBUG_FS */
+ 
++/*
++ * 平台类型与子类型的名称表，数值与下游 socinfo 驱动一致。传感器固件从
++ * /sys/devices/soc0 读这两个属性，再与 ODM 传感器配置里的 config.hw_platform
++ * 数组比对（数值是 QRD、MTP 一类的名字）。主线驱动只在 debugfs 里给出编号，
++ * 名称这一层要在这里补上。
++ */
++enum {
++	HW_PLATFORM_UNKNOWN = 0,
++	HW_PLATFORM_SURF = 1,
++	HW_PLATFORM_FFA = 2,
++	HW_PLATFORM_FLUID = 3,
++	HW_PLATFORM_SVLTE_FFA = 4,
++	HW_PLATFORM_SVLTE_SURF = 5,
++	HW_PLATFORM_MTP_MDM = 7,
++	HW_PLATFORM_MTP = 8,
++	HW_PLATFORM_LIQUID = 9,
++	HW_PLATFORM_DRAGON = 10,
++	HW_PLATFORM_QRD = 11,
++	HW_PLATFORM_HRD = 13,
++	HW_PLATFORM_DTV = 14,
++	HW_PLATFORM_RCM = 21,
++	HW_PLATFORM_STP = 23,
++	HW_PLATFORM_SBC = 24,
++	HW_PLATFORM_HDK = 31,
++	HW_PLATFORM_IDP = 34,
++	HW_PLATFORM_INVALID,
++};
++
++static const char *const socinfo_hw_platforms[] = {
++	[HW_PLATFORM_UNKNOWN] = "Unknown",
++	[HW_PLATFORM_SURF] = "Surf",
++	[HW_PLATFORM_FFA] = "FFA",
++	[HW_PLATFORM_FLUID] = "Fluid",
++	[HW_PLATFORM_SVLTE_FFA] = "SVLTE_FFA",
++	[HW_PLATFORM_SVLTE_SURF] = "SLVTE_SURF",
++	[HW_PLATFORM_MTP_MDM] = "MDM_MTP_NO_DISPLAY",
++	[HW_PLATFORM_MTP] = "MTP",
++	[HW_PLATFORM_LIQUID] = "Liquid",
++	[HW_PLATFORM_DRAGON] = "Dragon",
++	[HW_PLATFORM_QRD] = "QRD",
++	[HW_PLATFORM_HRD] = "HRD",
++	[HW_PLATFORM_DTV] = "DTV",
++	[HW_PLATFORM_RCM] = "RCM",
++	[HW_PLATFORM_STP] = "STP",
++	[HW_PLATFORM_SBC] = "SBC",
++	[HW_PLATFORM_HDK] = "HDK",
++	[HW_PLATFORM_IDP] = "IDP",
++};
++
++enum {
++	PLATFORM_SUBTYPE_QRD = 0x0,
++	PLATFORM_SUBTYPE_SKUAA = 0x1,
++	PLATFORM_SUBTYPE_SKUF = 0x2,
++	PLATFORM_SUBTYPE_SKUAB = 0x3,
++	PLATFORM_SUBTYPE_SKUG = 0x5,
++	PLATFORM_SUBTYPE_QRD_INVALID,
++};
++
++static const char *const socinfo_qrd_subtypes[] = {
++	[PLATFORM_SUBTYPE_QRD] = "QRD",
++	[PLATFORM_SUBTYPE_SKUAA] = "SKUAA",
++	[PLATFORM_SUBTYPE_SKUF] = "SKUF",
++	[PLATFORM_SUBTYPE_SKUAB] = "SKUAB",
++	[PLATFORM_SUBTYPE_SKUG] = "SKUG",
++	[PLATFORM_SUBTYPE_QRD_INVALID] = "INVALID",
++};
++
++enum {
++	PLATFORM_SUBTYPE_UNKNOWN = 0x0,
++	PLATFORM_SUBTYPE_CHARM = 0x1,
++	PLATFORM_SUBTYPE_STRANGE = 0x2,
++	PLATFORM_SUBTYPE_STRANGE_2A = 0x3,
++	PLATFORM_SUBTYPE_INVALID,
++};
++
++static const char *const socinfo_platform_subtypes[] = {
++	[PLATFORM_SUBTYPE_UNKNOWN] = "Unknown",
++	[PLATFORM_SUBTYPE_CHARM] = "charm",
++	[PLATFORM_SUBTYPE_STRANGE] = "strange",
++	[PLATFORM_SUBTYPE_STRANGE_2A] = "strange_2a",
++	[PLATFORM_SUBTYPE_INVALID] = "Invalid",
++};
++
+ struct qcom_socinfo {
+ 	struct soc_device *soc_dev;
+ 	struct soc_device_attribute attr;
++	/* 平台类型、子类型与平台版本，来自 SMEM 的 socinfo 条目 */
++	u32 hw_plat;
++	u32 hw_plat_subtype;
++	u32 plat_ver;
+ #ifdef CONFIG_DEBUG_FS
+ 	struct dentry *dbg_root;
+ 	struct socinfo_params info;
+@@ -783,6 +870,82 @@ static void socinfo_debugfs_init(struct qcom_socinfo *qcom_socinfo,
+ static void socinfo_debugfs_exit(struct qcom_socinfo *qcom_socinfo) {  }
+ #endif /* CONFIG_DEBUG_FS */
+ 
++/*
++ * 四个平台属性。下游的 /sys/devices/soc0 一直有这几份文件，传感器固件的
++ * sns_registry 与 Android 的 Build.SOC_* 都按名字读；主线只把它们放在
++ * debugfs 里，这里通过 soc_device_attribute 的 custom_attr_group 挂到
++ * soc0 设备下，注册与注销由 soc 核心一并处理。
++ */
++static ssize_t hw_platform_show(struct device *dev,
++				struct device_attribute *attr, char *buf)
++{
++	struct qcom_socinfo *qs = dev_get_drvdata(dev);
++	u32 hw_plat = qs->hw_plat;
++	const char *name = NULL;
++
++	if (hw_plat >= HW_PLATFORM_INVALID)
++		hw_plat = HW_PLATFORM_QRD;
++	if (hw_plat < ARRAY_SIZE(socinfo_hw_platforms))
++		name = socinfo_hw_platforms[hw_plat];
++
++	return sysfs_emit(buf, "%s\n", name ?: "Unknown");
++}
++
++static ssize_t platform_subtype_show(struct device *dev,
++				     struct device_attribute *attr,
++				     char *buf)
++{
++	struct qcom_socinfo *qs = dev_get_drvdata(dev);
++	u32 subtype = qs->hw_plat_subtype;
++	const char *name = NULL;
++
++	if (qs->hw_plat == HW_PLATFORM_QRD) {
++		if (subtype >= ARRAY_SIZE(socinfo_qrd_subtypes))
++			subtype = PLATFORM_SUBTYPE_QRD_INVALID;
++		name = socinfo_qrd_subtypes[subtype];
++	} else {
++		if (subtype >= ARRAY_SIZE(socinfo_platform_subtypes))
++			subtype = PLATFORM_SUBTYPE_INVALID;
++		name = socinfo_platform_subtypes[subtype];
++	}
++
++	return sysfs_emit(buf, "%s\n", name ?: "Unknown");
++}
++
++static ssize_t platform_subtype_id_show(struct device *dev,
++					struct device_attribute *attr,
++					char *buf)
++{
++	struct qcom_socinfo *qs = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", qs->hw_plat_subtype);
++}
++
++static ssize_t platform_version_show(struct device *dev,
++				     struct device_attribute *attr, char *buf)
++{
++	struct qcom_socinfo *qs = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%u\n", qs->plat_ver);
++}
++
++static DEVICE_ATTR_RO(hw_platform);
++static DEVICE_ATTR_RO(platform_subtype);
++static DEVICE_ATTR_RO(platform_subtype_id);
++static DEVICE_ATTR_RO(platform_version);
++
++static struct attribute *socinfo_platform_attrs[] = {
++	&dev_attr_hw_platform.attr,
++	&dev_attr_platform_subtype.attr,
++	&dev_attr_platform_subtype_id.attr,
++	&dev_attr_platform_version.attr,
++	NULL,
++};
++
++static const struct attribute_group socinfo_platform_group = {
++	.attrs = socinfo_platform_attrs,
++};
++
+ static int qcom_socinfo_probe(struct platform_device *pdev)
+ {
+ 	struct qcom_socinfo *qs;
+@@ -800,6 +963,14 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
+ 	if (!qs)
+ 		return -ENOMEM;
+ 
++	/* 属性只在这三项的版本里存在，按条目实际长度判断是否可读 */
++	if (item_size >= offsetofend(struct socinfo, hw_plat))
++		qs->hw_plat = le32_to_cpu(info->hw_plat);
++	if (item_size >= offsetofend(struct socinfo, plat_ver))
++		qs->plat_ver = le32_to_cpu(info->plat_ver);
++	if (item_size >= offsetofend(struct socinfo, hw_plat_subtype))
++		qs->hw_plat_subtype = le32_to_cpu(info->hw_plat_subtype);
++
+ 	qs->attr.family = "Snapdragon";
+ 	qs->attr.machine = socinfo_machine(&pdev->dev,
+ 					   le32_to_cpu(info->id));
+@@ -811,6 +982,8 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
+ 	if (!qs->attr.soc_id || !qs->attr.revision)
+ 		return -ENOMEM;
+ 
++	qs->attr.custom_attr_group = &socinfo_platform_group;
++
+ 	if (offsetofend(struct socinfo, serial_num) <= item_size) {
+ 		qs->attr.serial_number = devm_kasprintf(&pdev->dev, GFP_KERNEL,
+ 							"%u",
+@@ -823,6 +996,9 @@ static int qcom_socinfo_probe(struct platform_device *pdev)
+ 	if (IS_ERR(qs->soc_dev))
+ 		return PTR_ERR(qs->soc_dev);
+ 
++	/* 平台属性的 show 回调从 soc0 设备读私有点指针 */
++	dev_set_drvdata(soc_device_to_device(qs->soc_dev), qs);
++
+ 	socinfo_debugfs_init(qs, info, item_size);
+ 
+ 	/* Feed the soc specific unique data into entropy pool */

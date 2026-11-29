@@ -1,0 +1,17 @@
+<!-- audio HAL 的 VINTF 声明。
+     IModule/default 是音频主模块，IConfig/default 提供引擎配置与音量组。
+     版本 3 与 GSI 里 audioserver 链接的 android.hardware.audio.core-V3-ndk.so
+     对应；V4 的 createMmapBuffer 在那边不存在。effect HAL 不声明：本机没有
+     音效实现的来源，AudioFlinger 缺它只影响音效与空间音频。 -->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.audio.core</name>
+        <version>3</version>
+        <fqname>IModule/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.audio.core</name>
+        <version>3</version>
+        <fqname>IConfig/default</fqname>
+    </hal>
+</manifest>

@@ -1,0 +1,28 @@
+# 无线的两个 AIDL 服务。wifi HAL 的 rc 由 SDK 模拟器镜像自带（随清单进
+# /vendor/etc/init），wpa_supplicant 的 rc 不在镜像里：AOSP 侧那份由 soong 的
+# WIFI_HIDL_UNIFIED_SUPPLICANT_SERVICE_RC_ENTRY 开关控制，模拟器产品没有打开，
+# 因此这里按 external/wpa_supplicant_8/wpa_supplicant/aidl/vendor 的 rc 写一份。
+#
+# wpa_supplicant 是 oneshot 加 disabled：框架第一次等 ISupplicant/default 这个
+# AIDL 接口时由 init 的 interface_start 拉起。wifi HAL 在 class hal 里正常随
+# 启动起来，它在 start 时把 wlan0 置 up，并接管固件模式切换（ath11k 是模块，
+# 不需要切）。
+#
+# /data/vendor/wifi 由平台之外创建：GSI 的 init.rc 只建了 /data/misc/wifi。
+# 目录标签来自 vendor_file_contexts（wifi_data_file、wpa_data_file、wpa_socket）。
+
+on post-fs-data
+    mkdir /data/vendor/wifi 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa 0770 wifi wifi
+    mkdir /data/vendor/wifi/wpa/sockets 0770 wifi wifi
+
+service wpa_supplicant /vendor/bin/hw/wpa_supplicant \
+    -O/data/vendor/wifi/wpa/sockets -g@android:wpa_wlan0
+    interface aidl android.hardware.wifi.supplicant.ISupplicant/default
+    class main
+    socket wpa_wlan0 dgram 660 wifi wifi
+    user wifi
+    group wifi net_raw net_admin
+    capabilities NET_RAW NET_ADMIN
+    disabled
+    oneshot

@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- DBY-W09 的音频策略配置，HAL 与 AudioPolicyService 共用这一份。
+     版本 7.0 与 halVersion 3.0 一起表示 AIDL HAL（见 AOSP 的
+     hardware/interfaces/audio/aidl/default/config/audioPolicy/audio_policy_configuration.xsd）。
+
+     设备地址写 CARD_<卡>_DEV_<PCM>，由参考实现的 StreamPrimary 解析成要打开的
+     PCM（primary/StreamPrimary.cpp 的 getCardAndDeviceId）。本机只有卡 0：
+
+       PCM0  MultiMedia1        播放，后端 PRIMARY_TDM_RX_0 的四槽 TDM
+       PCM1  MultiMedia2        采集，后端 TX_CODEC_DMA_TX_3 的四路模拟麦
+
+     前端声道数按内核的约束：播放 2 声道 S32_LE，ADM 在 channel_mode 4 下上混到
+     四个 TDM 槽位；采集 4 声道 S16_LE（sm8250_be_hw_params_fixup 固定后端，见
+     patches/android17-6.18/0009-asoc-qcom-port-dby-w09-audio-chain.patch）。
+     扬声器四颗 TFA9874 的上电与槽位不在策略里，见 audio.rc 与 HAL 的 smartpa 模块。
+
+     两处容易踩的格式要求：
+     - profile 不能写 name 属性，AIDL 的 XSD 里没有它；带上会让 HAL 的 XML 解析
+       整体失败，模块表为空、IModule/default 不注册，而 main.cpp 不检查解析结果。
+     - 采集的声道掩码用 AUDIO_CHANNEL_INDEX_MASK_4。ALSA 后端的输入 layout 表
+       只有 MONO 与 STEREO（alsa/Utils.cpp 的 getSupportedChannelInLayoutMap），
+       写 AUDIO_CHANNEL_IN_QUAD 会得到声道数 0 并以 -19 打不开流；index 掩码
+       在 1..24 之间都能换算成声道数。 -->
+<audioPolicyConfiguration version="7.0" xmlns:xi="http://www.w3.org/2001/XInclude">
+    <globalConfiguration speaker_drc_enabled="true"/>
+
+    <modules>
+        <module name="primary" halVersion="3.0">
+            <attachedDevices>
+                <item>Speaker</item>
+                <item>Built-In Mic</item>
+            </attachedDevices>
+            <defaultOutputDevice>Speaker</defaultOutputDevice>
+            <mixPorts>
+                <mixPort name="primary output" role="source"
+                         flags="AUDIO_OUTPUT_FLAG_PRIMARY">
+                    <profile format="AUDIO_FORMAT_PCM_32_BIT"
+                             samplingRates="48000"
+                             channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+                </mixPort>
+                <mixPort name="primary input" role="sink">
+                    <profile format="AUDIO_FORMAT_PCM_16_BIT"
+                             samplingRates="48000"
+                             channelMasks="AUDIO_CHANNEL_INDEX_MASK_4"/>
+                </mixPort>
+            </mixPorts>
+            <devicePorts>
+                <devicePort tagName="Speaker" type="AUDIO_DEVICE_OUT_SPEAKER" role="sink"
+                            address="CARD_0_DEV_0">
+                    <profile format="AUDIO_FORMAT_PCM_32_BIT"
+                             samplingRates="48000"
+                             channelMasks="AUDIO_CHANNEL_OUT_STEREO"/>
+                </devicePort>
+                <devicePort tagName="Built-In Mic" type="AUDIO_DEVICE_IN_BUILTIN_MIC"
+                            role="source" address="CARD_0_DEV_1">
+                    <profile format="AUDIO_FORMAT_PCM_16_BIT"
+                             samplingRates="48000"
+                             channelMasks="AUDIO_CHANNEL_INDEX_MASK_4"/>
+                </devicePort>
+            </devicePorts>
+            <routes>
+                <route type="mix" sink="Speaker" sources="primary output"/>
+                <route type="mix" sink="primary input" sources="Built-In Mic"/>
+            </routes>
+        </module>
+    </modules>
+
+    <!-- 音量曲线。只写平板实际会用的组合，缺的由 AudioPolicyManager 的默认表兜住。 -->
+    <volumes>
+        <volume stream="AUDIO_STREAM_VOICE_CALL" deviceCategory="DEVICE_CATEGORY_SPEAKER">
+            <point>0,-2400</point>
+            <point>33,-1600</point>
+            <point>66,-800</point>
+            <point>100,0</point>
+        </volume>
+        <volume stream="AUDIO_STREAM_SYSTEM" deviceCategory="DEVICE_CATEGORY_SPEAKER">
+            <point>1,-2400</point>
+            <point>33,-1800</point>
+            <point>66,-1200</point>
+            <point>100,-600</point>
+        </volume>
+        <volume stream="AUDIO_STREAM_RING" deviceCategory="DEVICE_CATEGORY_SPEAKER">
+            <point>1,-2400</point>
+            <point>33,-1800</point>
+            <point>66,-1200</point>
+            <point>100,-600</point>
+        </volume>
+        <volume stream="AUDIO_STREAM_MUSIC" deviceCategory="DEVICE_CATEGORY_SPEAKER">
+            <point>1,-5800</point>
+            <point>20,-4000</point>
+            <point>60,-1700</point>
+            <point>100,0</point>
+        </volume>
+        <volume stream="AUDIO_STREAM_ALARM" deviceCategory="DEVICE_CATEGORY_SPEAKER">
+            <point>1,-3700</point>
+            <point>33,-2900</point>
+            <point>66,-2000</point>
+            <point>100,-900</point>
+        </volume>
+        <volume stream="AUDIO_STREAM_NOTIFICATION" deviceCategory="DEVICE_CATEGORY_SPEAKER">
+            <point>1,-2400</point>
+            <point>33,-1800</point>
+            <point>66,-1200</point>
+            <point>100,-600</point>
+        </volume>
+        <volume stream="AUDIO_STREAM_BLUETOOTH_SCO" deviceCategory="DEVICE_CATEGORY_HEADSET">
+            <point>1,-3200</point>
+            <point>33,-2400</point>
+            <point>66,-1600</point>
+            <point>100,-800</point>
+        </volume>
+    </volumes>
+</audioPolicyConfiguration>

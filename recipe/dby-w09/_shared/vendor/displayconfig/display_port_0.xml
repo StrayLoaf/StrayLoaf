@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    NT36523 面板的 nits 与 framework 亮度的对应表，DisplayDeviceConfig 在
+    /vendor/etc/displayconfig 下按物理显示 id 找它。
+
+    文件名里的 port 0 来自 DisplayDeviceInfo 的 address（面板没有 EDID，物理
+    id 只剩端口号），DisplayDeviceConfig.loadConfigFromDirectory() 依次试
+    display_id_<物理 id>.xml、display_<去掉 stable 位>.xml、display_port_<端口>.xml。
+    product 与 vendor 两个目录都找不到时才退回 framework-res 的 config.xml，
+    而那份的 nits 数组是空的，自动亮度会算出 -1 并落到亮度下限。
+
+    HyperOS 的自动亮度在 nits 空间里算：环境光经 GSI 自带的曲线得到目标 nits，
+    再用这张表换成背光。表里只写 screenBrightnessMap 一项就够，缺的项由
+    framework-res 回落，本机现有的自动亮度曲线、斜坡速度与阈值都照旧。
+
+    曲线的来历：rt8555 驱动把背光等级 0..1023 当 CIE 1931 明度 L*，
+    按 L* = 116 * Y^(1/3) - 16（L* 不超过 8 时用 L* = 903.3 * Y）求相对亮度 Y，
+    再线性映射到芯片原始级别 7..982；LED 背光的发光亮度与驱动电流成正比，
+    所以面板亮度 = 1 + 499 * Y，最低 1 nit、最高 500 nits（面板规格）。
+    framework 亮度与背光等级成正比，于是下面每个点的 value 就是 L*/100，
+    nits 用同一条曲线。低段采样得密，因为 1 到 10 nit 这一段占了大半的明度。
+
+    首点的 value 为 0.000366，比 framework 的亮度下限 0.000366256 略小：
+    constrainNitsAndBacklightArrays() 要求原始表的下限不超过亮度下限，
+    越界会抛 IllegalStateException 让 system_server 起不来。
+-->
+<displayConfiguration>
+    <screenBrightnessMap>
+        <point>
+            <value>0.000366</value>
+            <nits>1.0</nits>
+        </point>
+        <point>
+            <value>0.02</value>
+            <nits>2.1048</nits>
+        </point>
+        <point>
+            <value>0.05</value>
+            <nits>3.7621</nits>
+        </point>
+        <point>
+            <value>0.1</value>
+            <nits>6.6188</nits>
+        </point>
+        <point>
+            <value>0.15</value>
+            <nits>10.5238</nits>
+        </point>
+        <point>
+            <value>0.2</value>
+            <nits>15.9154</nits>
+        </point>
+        <point>
+            <value>0.3</value>
+            <nits>32.1172</nits>
+        </point>
+        <point>
+            <value>0.4</value>
+            <nits>57.1424</nits>
+        </point>
+        <point>
+            <value>0.5</value>
+            <nits>92.9091</nits>
+        </point>
+        <point>
+            <value>0.6</value>
+            <nits>141.3354</nits>
+        </point>
+        <point>
+            <value>0.7</value>
+            <nits>204.3396</nits>
+        </point>
+        <point>
+            <value>0.8</value>
+            <nits>283.8396</nits>
+        </point>
+        <point>
+            <value>0.9</value>
+            <nits>381.7537</nits>
+        </point>
+        <point>
+            <value>1.0</value>
+            <nits>500.0</nits>
+        </point>
+    </screenBrightnessMap>
+</displayConfiguration>

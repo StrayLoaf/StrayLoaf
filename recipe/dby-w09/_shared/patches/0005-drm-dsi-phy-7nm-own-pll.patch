@@ -1,0 +1,299 @@
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index c5e1d2016..68db8eb49 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -8,6 +8,7 @@
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
+ #include <linux/iopoll.h>
++#include <linux/of.h>
+ 
+ #include "dsi_phy.h"
+ #include "dsi.xml.h"
+@@ -99,6 +100,9 @@ struct dsi_pll_7nm {
+ 
+ 	struct pll_7nm_cached_state cached_state;
+ 
++	/* 从 PHY 的本地 PLL 是否已由本驱动使能，用于配平关闭路径 */
++	bool own_pll_enabled;
++
+ 	struct dsi_pll_7nm *slave;
+ };
+ 
+@@ -112,6 +116,7 @@ static struct dsi_pll_7nm *pll_7nm_list[DSI_MAX];
+ 
+ static void dsi_pll_enable_pll_bias(struct dsi_pll_7nm *pll);
+ static void dsi_pll_disable_pll_bias(struct dsi_pll_7nm *pll);
++static int dsi_phy_hw_v4_0_is_pll_on(struct msm_dsi_phy *phy);
+ 
+ static void dsi_pll_setup_config(struct dsi_pll_config *config)
+ {
+@@ -412,8 +417,14 @@ static void dsi_pll_disable_pll_bias(struct dsi_pll_7nm *pll)
+ 		return;
+ 	} /* else: == 0 */
+ 
++	/*
++	 * 数字顶层与 PLL 一同掉电。dispcc 的像素时钟带 CLK_OPS_PARENT_ENABLE，
++	 * 时钟框架会在 PHY 上电前就启动 PLL，这里必须同时打开数字顶层，
++	 * 否则 PLL 无法锁定并留下不平衡的使能计数。
++	 */
+ 	data = readl(pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+-	data &= ~DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
++	data &= ~(DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B |
++		  DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB);
+ 	writel(0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
+ 	writel(data, pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+ 	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
+@@ -430,7 +441,8 @@ static void dsi_pll_enable_pll_bias(struct dsi_pll_7nm *pll)
+ 	WARN_ON(pll->pll_enable_cnt == INT_MAX);
+ 
+ 	data = readl(pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+-	data |= DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
++	data |= DSI_7nm_PHY_CMN_CTRL_0_DIGTOP_PWRDN_B |
++		DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB;
+ 	writel(data, pll->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+ 
+ 	writel(0xc0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
+@@ -493,6 +505,15 @@ static int dsi_pll_7nm_vco_prepare(struct clk_hw *hw)
+ 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
+ 	int rc;
+ 
++	/*
++	 * PLL 的运行状态以硬件为准：PHY 使能与 msm_dsi_host_reset_phy()
++	 * 都会清 PLL_CNTRL 把 PLL 停掉，这条路径不经过 prepare/unprepare，
++	 * 只看 pll_on 会跳过这里真正该做的启动。
++	 */
++	if (pll_7nm->phy->pll_on &&
++	    dsi_phy_hw_v4_0_is_pll_on(pll_7nm->phy))
++		return 0;
++
+ 	dsi_pll_enable_pll_bias(pll_7nm);
+ 	if (pll_7nm->slave)
+ 		dsi_pll_enable_pll_bias(pll_7nm->slave);
+@@ -546,6 +567,11 @@ static void dsi_pll_7nm_vco_unprepare(struct clk_hw *hw)
+ {
+ 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(hw);
+ 
++	/* 与 vco_prepare 的幂等保护配对，两边都判定 PLL 停下才跳过 */
++	if (!pll_7nm->phy->pll_on &&
++	    !dsi_phy_hw_v4_0_is_pll_on(pll_7nm->phy))
++		return;
++
+ 	/*
+ 	 * To avoid any stray glitches while abruptly powering down the PLL
+ 	 * make sure to gate the clock using the clock enable bit before
+@@ -595,6 +621,10 @@ static unsigned long dsi_pll_7nm_vco_recalc_rate(struct clk_hw *hw,
+ 	pll_freq += div_u64(tmp64, multiplier);
+ 
+ 	vco_rate = pll_freq;
++	/*
++	 * 回写 vco_current_rate 是 restore_state 的唯一来源：PHY 使能会给 PLL
++	 * 寄存器做复位，restore_state 用这个值重新编程分频。别去掉这一行。
++	 */
+ 	pll_7nm->vco_current_rate = vco_rate;
+ 
+ 	DBG("DSI PLL%d returning vco rate = %lu, dec = %x, frac = %x",
+@@ -680,14 +710,118 @@ static int dsi_7nm_pll_restore_state(struct msm_dsi_phy *phy)
+ 		return ret;
+ 	}
+ 
++	/*
++	 * PHY 使能会复位 PLL 寄存器并把 PLL 停掉。ACK 6.18 的时钟核心在重新
++	 * 挂接孤儿时钟时会把源时钟 hold 住（clk_core_hold_state），此后切换像素
++	 * 时钟时不再下发 prepare，PLL 就停在复位后的状态，dispcc 的像素 RCG
++	 * 拿不到源时钟、更新位永远不落。这里按硬件实际状态补一次启动与锁定。
++	 */
++	ret = dsi_pll_7nm_vco_prepare(phy->vco_hw);
++	if (ret) {
++		DRM_DEV_ERROR(&pll_7nm->phy->pdev->dev,
++			"restore vco start failed. ret=%d\n", ret);
++		return ret;
++	}
++
+ 	DBG("DSI PLL%d", pll_7nm->phy->id);
+ 
+ 	return 0;
+ }
+ 
++/*
++ * 部分双 DSI 面板要求每条链路使用本 PHY 的 PLL（厂商配置为自身 PLL）。
++ * 这类平台没有可用的 PHY0 到 PHY1 外部字节时钟通路，从 PHY 必须保持
++ * 内部 PLL 源，主 PLL 也不再接管从 PHY 的全局时钟。
++ */
++static bool dsi_7nm_phy_owns_pll(struct msm_dsi_phy *phy)
++{
++	return of_property_read_bool(phy->pdev->dev.of_node,
++				     "qcom,dsi-phy-own-pll");
++}
++
++/*
++ * 从 PHY 使用自身 PLL 时，位时钟由本 PHY 的 PLL 产生，主 PHY 不再向它
++ * 输出时钟。PLL 的速率按链路字节时钟反推（CPHY 每字节 7 个符号），
++ * 直接通过时钟框架启动，保证分频比与 DSI 控制器的字节时钟一致。
++ */
++static int dsi_7nm_phy_enable_own_pll(struct msm_dsi_phy *phy,
++				      struct msm_dsi_phy_clk_request *clk_req)
++{
++	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(phy->vco_hw);
++	struct clk *byte_clk = phy->provided_clocks->hws[DSI_BYTE_PLL_CLK]->clk;
++	unsigned long byte_rate;
++	int ret;
++
++	byte_rate = clk_req->bitclk_rate / (phy->cphy_mode ? 7 : 8);
++
++	ret = clk_set_rate(byte_clk, byte_rate);
++	if (ret) {
++		DRM_DEV_ERROR(&phy->pdev->dev,
++			      "failed to set slave byte clock rate %lu: %d\n",
++			      byte_rate, ret);
++		return ret;
++	}
++
++	ret = clk_prepare_enable(byte_clk);
++	if (ret) {
++		DRM_DEV_ERROR(&phy->pdev->dev,
++			      "failed to enable slave PLL: %d\n", ret);
++		return ret;
++	}
++
++	pll_7nm->own_pll_enabled = true;
++
++	/* 每次上电只出一行，便于对照两路链路的时钟是否同源同频 */
++	DRM_DEV_INFO(&phy->pdev->dev,
++		     "own PLL: byte %lu Hz, vco %llu Hz\n", byte_rate,
++		     (unsigned long long)pll_7nm->vco_current_rate);
++
++	return 0;
++}
++
++static void dsi_7nm_phy_disable_own_pll(struct msm_dsi_phy *phy)
++{
++	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(phy->vco_hw);
++
++	/* 使能阶段失败时不会留下需要关闭的引用 */
++	if (!pll_7nm->own_pll_enabled)
++		return;
++
++	clk_disable_unprepare(phy->provided_clocks->hws[DSI_BYTE_PLL_CLK]->clk);
++	pll_7nm->own_pll_enabled = false;
++}
++
++/*
++ * 从 PHY 的分频与 mux 没有人回写：msm_dsi_phy_enable() 只对非 SLAVE 调用
++ * restore_pll_state，而 dsi_7nm_phy_enable() 的上下电序列把 CMN_CLK_CFG0
++ * 复位成 0xf1（像素分频 15）、把 DSICLK_SEL 清 0。原厂在拉起 PLL 之前把缓存的
++ * 这两笔写给主从两路，这里在从 PHY 上电末尾照做。同一序列还会清掉主 PLL
++ * 替从 PHY 打开的全局时钟与 retime FIFO，一并补回，否则从链路不出像素。
++ */
++static void dsi_7nm_phy_enable_slave_clk(struct msm_dsi_phy *phy)
++{
++	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(phy->vco_hw);
++	struct pll_7nm_cached_state *cached = &pll_7nm->cached_state;
++
++	dsi_pll_cmn_clk_cfg0_write(pll_7nm,
++		DSI_7nm_PHY_CMN_CLK_CFG0_DIV_CTRL_3_0(cached->bit_clk_div) |
++		DSI_7nm_PHY_CMN_CLK_CFG0_DIV_CTRL_7_4(cached->pix_clk_div));
++
++	/* 原厂注释要求 DSICLK_SEL 在 PLL 启动前总是写定，C-PHY 为 3 */
++	dsi_pll_cmn_clk_cfg1_update(pll_7nm,
++		DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL__MASK,
++		DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL(3));
++
++	dsi_pll_enable_global_clk(pll_7nm);
++
++	/* retime FIFO 在上电开头被写 0，主 PLL 那次补写也已被清掉 */
++	writel(0x1, phy->base + REG_DSI_7nm_PHY_CMN_RBUF_CTRL);
++}
++
+ static int dsi_7nm_set_usecase(struct msm_dsi_phy *phy)
+ {
+ 	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(phy->vco_hw);
++	struct dsi_pll_7nm *other = pll_7nm_list[(pll_7nm->phy->id + 1) % DSI_MAX];
+ 	void __iomem *base = phy->base;
+ 	u32 data = 0x0;	/* internal PLL */
+ 
+@@ -697,13 +831,16 @@ static int dsi_7nm_set_usecase(struct msm_dsi_phy *phy)
+ 	case MSM_DSI_PHY_STANDALONE:
+ 		break;
+ 	case MSM_DSI_PHY_MASTER:
+-		pll_7nm->slave = pll_7nm_list[(pll_7nm->phy->id + 1) % DSI_MAX];
++		/* 从 PHY 使用自身 PLL 时，两条链路互不牽连 */
++		pll_7nm->slave = (other && dsi_7nm_phy_owns_pll(other->phy)) ?
++				 NULL : other;
+ 		/* v7.0: Enable ATB_EN0 and alternate clock output to external phy */
+ 		if (phy->cfg->quirks & DSI_PHY_7NM_QUIRK_V7_0)
+ 			writel(0x07, base + REG_DSI_7nm_PHY_CMN_CTRL_5);
+ 		break;
+ 	case MSM_DSI_PHY_SLAVE:
+-		data = 0x1; /* external PLL */
++		if (!dsi_7nm_phy_owns_pll(phy))
++			data = 0x1; /* external PLL */
+ 		break;
+ 	default:
+ 		return -EINVAL;
+@@ -1092,6 +1229,12 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
+ 	/* Assert PLL core reset */
+ 	writel(0x00, base + REG_DSI_7nm_PHY_CMN_PLL_CNTRL);
+ 
++	/*
++	 * 复位同时把 PLL 停掉。影子标志跟着硬件走，restore_state 才会重新
++	 * 启动 PLL 并等锁，像素时钟也才拿得到源时钟。
++	 */
++	phy->pll_on = false;
++
+ 	/* turn off resync FIFO */
+ 	writel(0x00, base + REG_DSI_7nm_PHY_CMN_RBUF_CTRL);
+ 
+@@ -1178,6 +1321,21 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
+ 	/* DSI lane settings */
+ 	dsi_phy_hw_v4_0_lane_settings(phy);
+ 
++	/* 从 PHY 自己产生位时钟时，在寄存器配置完成后启动本地 PLL */
++	if (phy->usecase == MSM_DSI_PHY_SLAVE && dsi_7nm_phy_owns_pll(phy)) {
++		ret = dsi_7nm_phy_enable_own_pll(phy, clk_req);
++		if (ret)
++			return ret;
++	} else if (phy->usecase == MSM_DSI_PHY_SLAVE) {
++		/*
++		 * 用外部位时钟时，分频、mux、全局时钟与 retime FIFO 都要在上电
++		 * 序列之后补齐。自身 PLL 那一支的分频由时钟框架在 set_rate 时
++		 * 写进 CMN_CLK_CFG0，vco_prepare 打开全局时钟与 FIFO，这里再用
++		 * 缓存值覆写会把刚编程的分频冲掉。
++		 */
++		dsi_7nm_phy_enable_slave_clk(phy);
++	}
++
+ 	DBG("DSI%d PHY enabled", phy->id);
+ 
+ 	return 0;
+@@ -1200,11 +1358,16 @@ static bool dsi_7nm_set_continuous_clock(struct msm_dsi_phy *phy, bool enable)
+ 
+ static void dsi_7nm_phy_disable(struct msm_dsi_phy *phy)
+ {
++	struct dsi_pll_7nm *pll_7nm = to_pll_7nm(phy->vco_hw);
+ 	void __iomem *base = phy->base;
+ 	u32 data;
+ 
+ 	DBG("");
+ 
++	/* 从 PHY 的本地 PLL 先停掉，再关闭 PHY 本体 */
++	if (phy->usecase == MSM_DSI_PHY_SLAVE && dsi_7nm_phy_owns_pll(phy))
++		dsi_7nm_phy_disable_own_pll(phy);
++
+ 	if (dsi_phy_hw_v4_0_is_pll_on(phy))
+ 		pr_warn("Turning OFF PHY while PLL is on\n");
+ 
+@@ -1230,6 +1393,13 @@ static void dsi_7nm_phy_disable(struct msm_dsi_phy *phy)
+ 	/* Turn off all PHY blocks */
+ 	writel(0x00, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+ 
++	/*
++	 * PLL 已随 PHY 一起掉电，把软件状态复位。下一次使能时 restore_state
++	 * 要靠 pll_on 判断是否需要真正启动 PLL，计数也要从 0 重新开始。
++	 */
++	pll_7nm->phy->pll_on = false;
++	pll_7nm->pll_enable_cnt = 0;
++
+ 	/* make sure phy is turned off */
+ 	wmb();
+ 

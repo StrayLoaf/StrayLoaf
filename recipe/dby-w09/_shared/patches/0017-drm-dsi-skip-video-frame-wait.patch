@@ -1,0 +1,25 @@
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index 1c0841a1c..bd9579767 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -1205,6 +1205,20 @@ static void dsi_wait4video_eng_busy(struct msm_dsi_host *msm_host)
+ {
+ 	u32 data;
+ 
++	/*
++	 * 6G v1.2 起 dsi_cmd_dma_add() 给 TRIG_CTRL 写 BLOCK_DMA_WITHIN_FRAME，
++	 * 命令 DMA 由硬件落在帧内空闲处；原厂 dsi_ctrl_wait_for_video_done()
++	 * 对控制器版本不低于 2.2 的链路也直接返回，不再由软件等帧边界。
++	 *
++	 * 主线这里继续等，每条命令要占一个帧周期再加 2 至 4 毫秒；视频引擎
++	 * 刚使能时第一次还会等满 70 毫秒超时。面板初始化的 179 条命令在双路
++	 * 上各发一次，累计十秒以上，hwc 的 setPowerMode 一直不返回，
++	 * SurfaceFlinger 因此停在首次初始化。
++	 */
++	if (msm_host->cfg_hnd->major == MSM_DSI_VER_MAJOR_6G &&
++	    msm_host->cfg_hnd->minor >= MSM_DSI_6G_VER_MINOR_V2_2_1)
++		return;
++
+ 	if (!(msm_host->mode_flags & MIPI_DSI_MODE_VIDEO))
+ 		return;
+ 

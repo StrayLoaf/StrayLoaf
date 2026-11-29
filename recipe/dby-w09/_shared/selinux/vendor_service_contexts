@@ -1,0 +1,15 @@
+# 服务名到 SELinux 类型的映射。libselinux 在启动时按固定路径读文本形式的 contexts
+# 文件（/system/etc/selinux/plat_service_contexts、/vendor/etc/selinux/vendor_service_contexts
+# 等），init 的 secilc 调用不会把它们编译进二进制策略。
+#
+# mapper.minigbm 是 gralloc4 mapper 的 stable-c 实现，以 passthrough 形式加载：libui 先向
+# allocator 拼后缀（minigbm），再用 AServiceManager_openDeclaredPassthroughHal 查
+# 「mapper/minigbm」这个声明。缺这一条时该名字落到 default_android_service，
+# surfaceflinger 的 find 被拒（2026-11-23 20:2x 那轮的 avc：denied { find }
+# tcontext=u:object_r:default_android_service:s0），随后 GraphicBufferMapper 报
+# gralloc-mapper is missing。平台策略已按 hal_graphics_mapper_service 给
+# hal_graphics_allocator_client（含 surfaceflinger 与 system_server）find 许可。
+mapper/minigbm u:object_r:hal_graphics_mapper_service:s0
+# [OEM:OneUI] display quality 桩。类型在 vendor_sepolicy.cil 里声明，system_server
+# 用 find 许可去拿这个服务名。
+vendor.samsung.hardware.displayquality.ISehDisplayQuality/default u:object_r:hal_samsung_displayquality_service:s0

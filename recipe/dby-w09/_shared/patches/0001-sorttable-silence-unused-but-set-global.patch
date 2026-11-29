@@ -1,0 +1,14 @@
+diff --git a/scripts/sorttable.c b/scripts/sorttable.c
+index deed676bf..23b780673 100644
+--- a/scripts/sorttable.c
++++ b/scripts/sorttable.c
+@@ -449,7 +449,8 @@ static inline void *get_index(void *start, int entsize, int index)
+ }
+ 
+ static int extable_ent_size;
+-static int long_size;
++/* ORC 段落未启用时 long_size 只被赋值，clang 22 起按 -Wunused-but-set-global 报错 */
++static int long_size __attribute__((unused));
+ 
+ #define ERRSTR_MAXSZ	256
+ 

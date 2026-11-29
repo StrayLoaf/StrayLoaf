@@ -1,0 +1,241 @@
+# 从 Android 36 模拟器镜像的 vendor 分区解出的参考 HAL，铺进 vendor 镜像的
+# /vendor。当前有这几组：软件 KeyMint（keystore2 与 vold 的密钥通道）、health
+# （system_server 的 BatteryService 依赖 IHealth/default）、audio（没有它时
+# AudioFlinger 在 onFirstRef() 解引用空指针）、power（system_server 的
+# HintManagerService 要用 IPower/default 与 stats）、无线、传感器与蓝牙。
+#
+# 三列：镜像内路径、SELinux 标签、导入来源。第三列可省，默认从 vendor 分区的
+# 同名路径读；写 `power-apex` 表示从 /apex 下的 power APEX 的 payload 内解出；
+# `sensors-root`、`bluetooth-root` 等写的是配方 ``vendor.roots`` 里的名字，指向
+# 本项目自编的 HAL 产物目录，模拟器的 vendor 分区里没有这些文件。
+#
+# 权限与属主不由清单决定：e2fsdroid 按 libcutils 的 fs_config 表重写，与 AOSP
+# 自己出的镜像一致。
+#
+# 服务二进制用各自的 exec 类型；与图形栈共用、会在应用进程里被 dlopen 的库（libbase、
+# libc++、libcutils、libutils、libhardware、libhidlbase 与 common 的 AIDL 库）标
+# same_process_hal_file，与平台 vendor_file_contexts 一致，其余库与配置用
+# vendor_file / vendor_configs_file。缘由见 graphics-hal.list 的标签说明。
+#
+# 库按服务二进制的 NEEDED 闭包。libc、libm、libdl、liblog、libbinder_ndk、
+# libvndksupport、libdl_android 由系统侧的 LLNDK 提供，不在此列出；libapexsupport
+# 不在 LLNDK 里，由 vendor-system.list 从 GSI 的 system 镜像读。
+# 软件 KeyMint
+bin/hw/android.hardware.security.keymint-service	hal_keymint_default_exec
+etc/init/android.hardware.security.keymint-service.rc	vendor_configs_file
+lib64/android.hardware.security.keymint-V4-ndk.so	vendor_file
+lib64/android.hardware.security.rkp-V3-ndk.so	vendor_file
+lib64/android.hardware.security.secureclock-V1-ndk.so	vendor_file
+lib64/android.hardware.security.sharedsecret-V1-ndk.so	vendor_file
+lib64/lib_android_keymaster_keymint_utils.so	vendor_file
+lib64/libbase.so	same_process_hal_file
+lib64/libc++.so	same_process_hal_file
+lib64/libcppbor.so	vendor_file
+lib64/libcppcose_rkp.so	vendor_file
+lib64/libcrypto.so	vendor_file
+lib64/libcutils.so	same_process_hal_file
+lib64/libhardware.so	same_process_hal_file
+lib64/libhidlbase.so	same_process_hal_file
+lib64/libkeymaster_messages.so	vendor_file
+lib64/libkeymaster_portable.so	vendor_file
+lib64/libkeymint.so	vendor_file
+lib64/libpuresoftkeymasterdevice.so	vendor_file
+lib64/libsoft_attestation_cert.so	vendor_file
+lib64/libutils.so	same_process_hal_file
+# health：BatteryService 通过 HealthServiceWrapperHidl 用 IHealth/default，缺 AIDL V4
+# 实例时 system_server 在 onStart 抛 NoSuchElementException，每轮启动都自杀。
+# storage 是同一组参考实现的另一支，vold 用它读存储健康信息。
+#
+# [OEM:OneUI] OneUI 的 system 还要求 IHealth 带一个 ISehHealth binder 扩展，缺它时
+# BatteryService 直接 NPE（栈见 health-seh 的源码文件头）。因此这里的可执行文件
+# 换成自编的覆盖版（``health-root`` 根），rc 与 VINTF 片段仍是模拟器那一份；它依赖
+# 的 AIDL 共享库在下面一行。覆盖版对不认扩展的 system 无害（AOSP 的 BatteryService
+# 不调 getExtension），所以不按 GSI 档案开关。
+bin/hw/android.hardware.health-service.example	hal_health_default_exec
+bin/hw/android.hardware.health.storage-service.default	hal_health_storage_default_exec
+etc/init/android.hardware.health-service.example.rc	vendor_configs_file
+etc/init/health-storage-default.rc	vendor_configs_file
+etc/vintf/manifest/android.hardware.health-service.example.xml	vendor_configs_file
+etc/vintf/manifest/health-storage-default.xml	vendor_configs_file
+lib64/android.hardware.health-V4-ndk.so	vendor_file
+lib64/android.hardware.health.storage-V1-ndk.so	vendor_file
+lib64/libpng.so	vendor_file
+# libpng 与 turnip 的 NEEDED 里都有 libz.so。sphal 命名空间不带系统那份，应用进程又从
+# vendor_file 读不到，所以这份得给 same_process_hal_file：平台策略对 appdomain（读许可）
+# 与 base_typeattr_232（全部非 coredomain 的 vendor 域，即 health 与 hwc3 这些 HAL）
+# 都授了 file r_file_perms。标成 vendor_file 时的现场是：
+#   vndksupport: Could not load vulkan.freedreno.so from sphal namespace:
+#   dlopen failed: library "libz.so" not found
+# 每个 app 的 RenderThread 跟着 abort 成 EGL_NOT_INITIALIZED。
+lib64/libz.so	same_process_hal_file
+# [OEM:OneUI] display quality 桩，由 ``displayquality-root`` 根提供。OneUI 的
+# system_server 在 systemReady() 里不带超时地等这个服务，缺席时每 68 秒被 Watchdog
+# 杀一次，见 displayquality-se 源码的文件头。
+bin/hw/android.hardware.displayquality.seh-service	hal_samsung_displayquality_default_exec	displayquality-root
+# audio：模拟器 vendor 分区里的 HIDL 参考实现。本机没有 audio HAL 时，
+# AudioFlinger::onFirstRef() 对 DevicesFactoryHalInterface::create() 返回的
+# 空指针解引用，audioserver 每 5 秒 SIGSEGV，system_server 的 AudioService 跟着
+# 卡在等 audioserver。goldfish 的 7.1 实现带一个可注册的 IDevicesFactory，主设备
+# 在打开流之前不碰 /dev/snd，因此足以让 AudioFlinger 起来；真正的 ADSP 拓扑与
+# 校准固件就位后，用设备侧 audio HAL 替换这一组。
+#
+# 服务二进制用 HIDL 7.1 与 effect 7.0 的组合：FactoryHal.cpp 的 createPreferredImpl()
+# 要求 core 与 effect 两族的 HAL 类型和主版本一致，缺任意一族都会返回 nullptr。
+bin/hw/android.hardware.audio.service	hal_audio_default_exec
+etc/init/android.hardware.audio.service.rc	vendor_configs_file
+etc/vintf/manifest/android.hardware.audio@7.1-impl.ranchu.xml	vendor_configs_file
+lib64/hw/android.hardware.audio@7.1-impl.ranchu.so	vendor_file
+lib64/hw/android.hardware.audio.legacy@7.1-impl.ranchu.so	vendor_file
+lib64/hw/android.hardware.audio.effect@7.0-impl.so	vendor_file
+lib64/hw/audio.r_submix.default.so	vendor_file
+lib64/hw/audio.bluetooth.default.so	vendor_file
+lib64/android.hardware.audio.common-V4-ndk.so	vendor_file
+lib64/android.hardware.audio.common-util.so	vendor_file
+lib64/android.hardware.audio.common@5.0.so	vendor_file
+lib64/android.hardware.audio.common@7.0-enums.so	vendor_file
+lib64/android.hardware.audio.common@7.0-util.so	vendor_file
+lib64/android.hardware.audio.common@7.0.so	vendor_file
+lib64/android.hardware.audio.common@7.1-enums.so	vendor_file
+lib64/android.hardware.audio.common@7.1-util.so	vendor_file
+lib64/android.hardware.audio.effect@7.0-util.so	vendor_file
+lib64/android.hardware.audio.effect@7.0.so	vendor_file
+lib64/android.hardware.audio@7.0-util.so	vendor_file
+lib64/android.hardware.audio@7.0.so	vendor_file
+lib64/android.hardware.audio@7.1-util.so	vendor_file
+lib64/android.hardware.audio@7.1.so	vendor_file
+lib64/android.hardware.bluetooth.audio-V5-ndk.so	vendor_file
+lib64/android.hardware.bluetooth.audio@2.0.so	vendor_file
+lib64/android.hardware.bluetooth.audio@2.1.so	vendor_file
+lib64/android.hardware.common-V2-ndk.so	same_process_hal_file
+lib64/android.hardware.common.fmq-V1-ndk.so	same_process_hal_file
+lib64/android.hidl.memory.token@1.0.so	vendor_file
+lib64/android.hidl.memory@1.0.so	vendor_file
+lib64/android.hidl.safe_union@1.0.so	vendor_file
+lib64/android.media.audio.common.types-V4-ndk.so	vendor_file
+lib64/libaconfig_storage_read_api_cc.so	vendor_file
+lib64/libaudioutils.so	vendor_file
+lib64/libbluetooth_audio_session.so	vendor_file
+# libbluetooth_audio_session_aidl.so 不从这里读：模拟器 vendor 分区那份是旧版本，
+# 没有 IsSessionReady(bool)，AIDL 音频 HAL 链接时报 cannot locate symbol。改由
+# ``audio-root`` 根提供同一次构建的产物。
+lib64/libclang_rt.ubsan_standalone-aarch64-android.so	vendor_file
+lib64/libeffects.so	vendor_file
+lib64/libeffectsconfig.so	vendor_file
+lib64/libflatbuffers-cpp.so	vendor_file
+lib64/libfmq.so	vendor_file
+lib64/libhidlmemory.so	vendor_file
+lib64/libmedia_helper.so	vendor_file
+lib64/libmediautils_vendor.so	vendor_file
+lib64/libmemunreachable.so	vendor_file
+lib64/libnbaio_mono.so	vendor_file
+lib64/libprocessgroup.so	vendor_file
+lib64/libspeexresampler.so	vendor_file
+lib64/libtinyalsav2.so	vendor_file
+lib64/libtinyxml2.so	vendor_file
+lib64/libxml2.so	vendor_file
+lib64/server_configurable_flags.so	vendor_file
+# libbinder 与同一 vendor 分区的 libc++、HIDL 库配套。GSI 的 libbinder 依赖系统
+# libc++ 的 __hash_memory，模拟器 vendor 的 libc++ 没有这个符号，启动时会报
+# cannot locate symbol；因此 libbinder 从 vendor 分区读，只有 libapexsupport 从 system 读。
+lib64/libbinder.so	vendor_file
+# power：system_server 的 HintManagerService 构造时用 IPower/default 读
+# android.hardware.power.SupportInfo，缺实例时拿到空对象并抛 NPE，每轮自杀，
+# SurfaceFlinger 因此起不来；hwservicemanager 同时报 HIDL 的
+# android.hardware.power@1.0::IPower/default 缺失。模拟器只以 APEX 形式提供这份
+# 参考实现（vendor 分区的 /apex/com.android.hardware.power.apex），因此这几项标
+# 第三列从 APEX 的 payload 导入；rc 与 VINTF 片段由配方目录提供，它们指向
+# /vendor/bin/hw 而不是 /apex 内的路径。
+#
+# 只挑 power 自己的两个库：libbase、libc++、libcutils、libfmq、libutils 与
+# android.hardware.common(-V2/-fmq-V1)-ndk 在 vendor 分区已有同名同内容的一份，
+# 由上面的 KeyMint 与 audio 条目带入，不再重复。
+bin/hw/android.hardware.power-service.example	hal_power_default_exec	power-apex
+bin/hw/android.hardware.power.stats-service.example	hal_power_stats_default_exec	power-apex
+lib64/android.hardware.power-V6-ndk.so	vendor_file	power-apex
+lib64/android.hardware.power.stats-V2-ndk.so	vendor_file	power-apex
+# 无线：同一份模拟器 vendor 分区里的参考实现，两个服务加它们的库与配置。没有从
+# AOSP 树编这条路的两个理由：本机 21 GiB 内存下 soong 整树分析要重写 2.9 GB 的
+# ninja，而 AOSP 的 libwifi-hal 只带 fallback 表（init_wifi_vendor_hal_func_table
+# 返回 NOT_SUPPORTED），qcacld 的实现在 hardware/qcom/wlan 里要 qcacld 头文件，
+# 本机无线使用 mainline 的 ath11k，两边都对不上；模拟器这一组自带的正是
+# device/generic/goldfish/wifi/wifi_hal（Apache，nl80211 与 rtnetlink 实现），
+# 按 /sys/class/net 找 wlan0，不依赖 virtio 设备。
+#
+# 已知的两处限制：wifi HAL 声明的 AIDL 版本是 3、supplicant 是 4，比 android-16.0.0_r4
+# 各自的 4 与 5 老一代；HAL 的通道表与特性位是参考实现的静态值（2.4G 通道表、
+# 特性位 0，框架侧的真实能力由 supplicant 的 advanced capabilities 补齐）。这两处
+# 在本轮实机验证之后按需换成自编的一套。
+bin/hw/android.hardware.wifi-service	hal_wifi_default_exec
+bin/hw/wpa_supplicant	hal_wifi_supplicant_default_exec
+etc/init/android.hardware.wifi-service.rc	vendor_configs_file
+etc/vintf/manifest/android.hardware.wifi-service.xml	vendor_configs_file
+etc/vintf/manifest/android.hardware.wifi.supplicant.xml	vendor_configs_file
+etc/wifi/wpa_supplicant.conf	vendor_configs_file
+lib64/libwifi-hal.so	vendor_file
+lib64/libwifi-system-iface.so	vendor_file
+lib64/libnl.so	vendor_file
+lib64/libkeystore-engine-wifi-hidl.so	vendor_file
+lib64/android.hardware.wifi-V3-ndk.so	vendor_file
+lib64/android.hardware.wifi.common-V2-ndk.so	vendor_file
+lib64/android.hardware.wifi.supplicant-V4-ndk.so	vendor_file
+# wpa_supplicant 的 NEEDED 里另有 TLS 与 keystore2 两个库，KeyMint 那组只带了
+# libcrypto 与 keystore2 的接口，缺这两份时闭包核对会拦下来。
+lib64/libssl.so	vendor_file
+lib64/android.system.keystore2-V1-ndk.so	vendor_file
+# libkeystore-engine-wifi-hidl 的依赖链上有 keymint 的 V1 接口，模拟器镜像里有。
+lib64/android.hardware.security.keymint-V1-ndk.so	vendor_file
+# 传感器：SSC 客户端编进 HAL；hexagonrpcd 替 SDSP 固件读写配置与注册表。两者在
+# ``sensors-root`` 根下，清单按路径去那里导入。
+bin/hw/android.hardware.sensors-service.dby-w09	hal_sensors_default_exec	sensors-root
+bin/hexagonrpcd	hexagonrpcd_exec	sensors-root
+# audio：AIDL 参考实现的设备化复刻（android.hardware.audio.core IModule/default），
+# 由 ``audio-root`` 根提供。它替换上面那组 HIDL 7.1 的模拟器参考实现：后者打开流
+# 时不碰 /dev/snd，设备上没有声音。rc、VINTF 片段与 audio_policy_configuration.xml
+# 由配方目录提供，不进这份清单。
+bin/hw/android.hardware.audio.service.dby	hal_audio_default_exec	audio-root
+# 蓝牙音频的 provider 库：HAL 的蓝牙模块通过 libbluetooth_audio_session_aidl 调
+# createIBluetoothAudioProviderFactory，这个符号在它里面。vendor 分区只带
+# libbluetooth_audio_session_aidl.so，因此同一步编出来放进产物根的 lib64。
+lib64/android.hardware.bluetooth.audio-impl.so	vendor_file	audio-root
+# 蓝牙音频的会话库：见上面 HIDL 段里那条说明，用自己的构建结果代替模拟器旧副本。
+lib64/libbluetooth_audio_session_aidl.so	vendor_file	audio-root
+# 音效 HAL：core 与 effect 是成对的，Framework 的 createPreferredImpl() 要求两族
+# 类型与主版本一致，缺任一族都返回空指针、audioserver 崩溃在 onFirstRef()。
+bin/hw/android.hardware.audio.effect.service.dby	hal_audio_default_exec	audio-root
+# 下列 8 个库由 ``audio-root`` 根的依赖闭包核对补齐：它们要么是 AIDL 接口库
+# （android.hardware.*-ndk），要么是 media 侧的依赖，GSI 的 /system/lib64 虽然
+# 有这些组件，但 vendor 命名空间只开放 LLNDK 那一批，实机上它们本来就该在
+# vendor 分区。
+lib64/android.hardware.audio.core-V3-ndk.so	vendor_file	audio-root
+lib64/android.hardware.audio.core.sounddose-V3-ndk.so	vendor_file	audio-root
+lib64/android.hardware.audio.effect-V3-ndk.so	vendor_file	audio-root
+lib64/android.media.audio.eraser.types-V1-ndk.so	vendor_file	audio-root
+lib64/libalsautilsv2.so	vendor_file	audio-root
+lib64/libaudio_aidl_conversion_common_ndk.so	vendor_file	audio-root
+lib64/libaudioaidlcommon.so	vendor_file	audio-root
+lib64/libstagefright_foundation.so	vendor_file	audio-root
+# 蓝牙：GSI 不带 IBluetoothHci/default 的实现，内核的 hci0 已由 hci_qca 拉起。
+# AOSP 的 AIDL 参考实现经 mgmt netlink 找控制器、再绑 HCI user channel，由
+# ``bluetooth-root`` 根提供。rc 与 VINTF 片段也在这棵根下，目录结构与装到
+# /vendor 时一致。
+bin/hw/android.hardware.bluetooth-service.default	hal_bluetooth_default_exec	bluetooth-root
+etc/init/bluetooth-service-default.rc	vendor_configs_file	bluetooth-root
+etc/vintf/manifest/bluetooth-service-default.xml	vendor_configs_file	bluetooth-root
+lib64/android.hardware.bluetooth-V1-ndk.so	vendor_file	bluetooth-root
+# 设备侧的框架配置覆盖包。GSI 的 framework-res 关掉了自动亮度、亮度映射也是空的，
+# 长按电源键又定成了助手（没有助手应用）。两项都由 /vendor/overlay 下的 RRO 覆盖，
+# 产物在 ``display-overlay`` 根下，标签与 enable 表也随它一起下发。
+# 目录需单独列出：e2fsdroid 按完整路径匹配，目录落到 vendor_file 时
+# system_server 连目录都读不了，PackageManager 会当它不存在。
+overlay/	vendor_overlay_file	display-overlay
+overlay/config/	vendor_overlay_file	display-overlay
+overlay/StrayLoafAutoBrightness.apk	vendor_overlay_file	display-overlay
+overlay/config/config.xml	vendor_overlay_file	display-overlay
+overlay/StrayLoafDeviceConfig.apk	vendor_overlay_file	device-overlay
+# 指示灯与震动 HAL：都在本项目自写的两个根下（``lights-root``、``vibrator-root``）。
+# lights 从 /sys/class/leds 找 multicolor:status，vibrator 从 /dev/input 找
+# gpio-vibrator；rc 与 VINTF 片段由配方目录提供。
+bin/hw/android.hardware.lights-service.dby	hal_light_default_exec	lights-root
+lib64/android.hardware.light-V2-ndk.so	vendor_file	lights-root
+bin/hw/android.hardware.vibrator-service.dby	hal_vibrator_default_exec	vibrator-root
+lib64/android.hardware.vibrator-V4-ndk.so	vendor_file	vibrator-root

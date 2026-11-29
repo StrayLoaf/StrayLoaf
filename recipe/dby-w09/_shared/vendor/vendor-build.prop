@@ -1,0 +1,142 @@
+# 镜像根 /vendor/build.prop 的内容，由 vendor 段铺入。
+#
+# 软件 KeyMint 的 AndroidKeyMintDevice 构造函数依次读三个版本属性：
+#   ro.build.version.release          来自 /system/build.prop
+#   ro.build.version.security_patch   来自 /system/build.prop
+#   ro.vendor.build.security_patch    只来自 /vendor/build.prop
+# 调用都是 keymaster::wait_and_get_property()，内部是
+# android::base::WaitForPropertyCreation()，默认超时为 std::chrono::milliseconds::max()，
+# 即等到属性出现为止，没有上限。GSI 没有 vendor 分区，缺这一行时 KeyMint 停在第三个
+# 属性上，连注册服务前的那行日志都走不到，keystore2 六次重试后 SIGABRT。
+#
+# 数值与 /system/build.prop 的 ro.build.version.security_patch 一致：软件 KeyMint 的
+# boot patchlevel 直接读 OS patchlevel，vendor patchlevel 用同一日期便于对照 attestation。
+# 真正的 vendor 分区就位后，这个文件由 vendor 镜像自带的一份接替。
+ro.vendor.build.security_patch=2026-01-05
+
+# 图形栈的驱动选择。libEGL 按 ro.hardware.egl 找 /vendor/lib64/egl/libEGL_<后缀>.so，
+# GSI 自带 ANGLE 的 EGL/GLES 入口（/system/lib64/libEGL_angle.so 一类），而 ANGLE 在
+# Android 上只有 Vulkan 后端，得到 Vulkan 实现后 GLES 才落到 GPU 上。Vulkan 加载器按
+# ro.hardware.vulkan 找 /vendor/lib64/hw/vulkan.<后缀>.so，这里指向 Mesa 的 turnip
+# （external/mesa3d，由 graphics-hal 的 turnip 导入产物提供），它经 msm 的 DRM 接口驱动 a650。
+# 同一目录下的 vulkan.pastel.so 是 SwiftShader 的 CPU 实现，把这一行改回 pastel
+# 即可在 GPU 驱动出问题时回退。
+# 这两个属性落在 vendor 命名空间。property_contexts 对 ro.hardware. 前缀给的是
+# vendor_default_prop，而 ro.hardware.egl / vulkan / gralloc 另有 exact 规则指向
+# exported_default_prop，所以所有域都能读，Vulkan 加载器与 gralloc mapper 不受策略影响。
+ro.hardware.egl=angle
+ro.hardware.vulkan=freedreno
+
+# gralloc0 模块。mesa 的 u_gralloc 依次试 cros → mapper4/5 → libdrm → qcom → fallback，
+# turnip 导入 BufferQueue 的 buffer 时靠它拿 drm_fourcc、modifier 与 plane 布局；全落空
+# 到 fallback 时 u_gralloc_get_buffer_basic_info() 直接失败，libvulkan 的 swapchain 报
+#
+#   E vulkan: failed to do deferred gralloc buffer bind
+#   Internal Vulkan error (-1000001004): ... no longer compatible with the swapchain
+#   F HWUI: Failed to set damage region on surface ..., error=EGL_BAD_ACCESS
+#
+# 每个应用进程的 RenderThread 都 abort。minigbm 的 gralloc0 模块自报 "CrOS Gralloc"，
+# 正好是 mesa cros 后端认的名字，所以只靠这一个属性指过去。
+ro.hardware.gralloc=minigbm
+
+# DRM 节点。simpledrm 先占 card0 接管 U-Boot 留下的 framebuffer，msm 绑定后 claim
+# aperture 把它摘掉，设备号不回收，msm 的节点停在 /dev/dri/card1。
+# drm_hwcomposer 的 ResourceManager::Init() 读 Properties::GetDevicePath()：值以 % 结尾
+# 时按序号从 card0 起逐个 stat，第一个 stat 失败就 break；card0 已经消失，循环第一圈
+# 即退出，drms_ 为空，UpdateFrontendDisplays() 找不到管线，日志停在
+# "No pipelines available. Creating null-display for headless mode"，SurfaceFlinger 拿
+# 不到真实显示。写成单一路径时不扫描，Init() 直接打开它。
+# 读许可：property_contexts 里 "vendor." 前缀归 vendor_default_prop，平台策略没给
+# composer 域读许可，见 vendor_sepolicy.cil。
+vendor.hwc.drm.device=/dev/dri/card1
+
+# 需要缩放的图层交给 client 合成。DPU 把宽度超过一个 layer mixer 的图层按平行
+# multirect 拆到两个 LM 上，而 multirect 不支持缩放：原厂 4.19 的
+# sde_plane_validate_multirect_v2() 用 "scaling is not supported in multirect mode"
+# 拒掉，6.18 的 dpu_plane_try_multirect_parallel() 要求拆出的两半 src 与 dst 等宽。
+# 本机锁屏壁纸是 1227 x 1963 的裁剪区放大到 1600 x 2560（Wallpaper BBQ wrapper，
+# 缩放 1.3039），拆半后 src 613 / dst 614，atomic check 返回 -E2BIG，
+# drm_hwcomposer 的 ValidateDisplay 于是整屏回退到 client，每帧都由 SwiftShader
+# 合成（dumpsys 的 Total missed frame count 1281，其中 GPU 1051）。开这个开关后
+# Backend::IsClientLayer() 把需要缩放的图层单独判给 client，其余图层仍走平面。
+vendor.hwc.drm.scale_with_gpu=1
+
+# 面板安装方向。面板原生是 1600 x 2560 的竖屏，以 90 度装在横屏机身上，设备树 panel
+# 节点写 rotation = <90>，DRM 连接器的 panel orientation 因而是 Right Side Up，
+# drm_hwcomposer 的 getDisplayPhysicalOrientation() 按 HWC3 报成 ROT_90。
+#
+# AOSP 的 SurfaceFlinger 会去问这一项；OneUI 16 的 SurfaceFlinger 没有采用 HWC 的
+# 上报值，落到这里的回退属性，缺省是 ORIENTATION_0。判据：运行时置上本属性并
+# `setprop ctl.restart surfaceflinger` 之后，DisplayDeviceInfo 的 installOrientation
+# 从 ROTATION_0 变成 ROTATION_90、`wm size` 从 1600x2560 变成 2560x1600；若 SF 走的是
+# HWC 分支，回退属性根本不会被执行，这步也就不会有变化。
+#
+# 缺这一行的后果：框架把自然方向当竖屏，横放机身时自动旋转给出 user=ROTATION_0
+# （`rotationForOrientation(... last=ROTATION_90); user=ROTATION_0`，随后
+# `Orientation changed from ROTATION_90 to ROTATION_0`），画面相对机身多转 90 度；
+# 触摸驱动按 rotation = <90> 上报的逻辑横屏坐标，与竖屏的逻辑显示对不上。
+#
+# 写权限：平台策略的 system_vendor_config_prop(surfaceflinger_prop) 已给 vendor_init
+# 置位许可，private/domain.te 的 get_prop(domain, surfaceflinger_prop) 覆盖读许可，
+# 不需要另补规则。
+ro.surface_flinger.primary_display_orientation=ORIENTATION_90
+
+# Dalvik/ART 的堆尺寸。GSI 的 /system/build.prop 里没有 dalvik.vm.heap* 这六项，
+# 缺省时 ART 按 16 MiB 的 growth limit 起运行时，system_server 在引导后约 28 秒就抛
+# OutOfMemoryError（"target footprint 16777216, growth limit 16777216"）自杀，zygote
+# 跟着重启，形成「每轮引导都在 sys.boot_completed 之前倒下」的循环。模拟器镜像把这六项
+# 放在 vendor 分区的 build.prop 上，数值与 build/make/core/sysprop.mk 的 arm64 默认一致，
+# 这里照抄。平台策略已允许 vendor_init 设置 dalvik_config_prop，不需要额外补规则。
+dalvik.vm.heapstartsize=8m
+dalvik.vm.heapgrowthlimit=192m
+dalvik.vm.heapsize=512m
+dalvik.vm.heaptargetutilization=0.75
+dalvik.vm.heapminfree=512k
+dalvik.vm.heapmaxfree=8m
+
+# 匿名共享内存。Android 16 的 libcutils 优先用 memfd，但 has_memfd_support() 先要求
+# 这个属性为 true，否则回落到 /dev/ashmem。ACK 6.18 的 ASHMEM 是 Rust 重写版
+# （Kconfig 里 depends on SHMEM && RUST），本机没装 bindgen，CONFIG_RUST 被关掉，
+# /dev/ashmem 就不存在，回落那次 open() 得到 ENOENT。system_server 在
+# SystemServer.run() 的 ApplicationSharedMemory.create() 处因此抛 RuntimeException
+# （Failed to create ashmem: No such file or directory），FATAL EXCEPTION 自杀，
+# zygote 跟着退出重启，sys.boot_completed 永远不就位。
+sys.use_memfd=true
+
+# 平板上的三大金刚键由 launcher3 的 Taskbar 承载。SystemUI 用它自己的
+# SYSUI_STATE_NAVIGATION_BAR_DISABLED 一位决定留不留 Taskbar（LauncherProxyService
+# 里读 !canCreateNavBarOrTaskBar()），而那一项来自 WindowManagerService 的
+# hasNavigationBar()，数值是 framework-res 的 config_showNavigationBar。GSI 的
+# framework-res 里这一项为 false（cmd overlay lookup android
+# android:bool/config_showNavigationBar 得 false），于是 Taskbar 建起来约 1.6 秒后
+# 被 SystemUI 拆掉，按键只在每次 launcher 启动的空隙里闪一下。
+# DisplayPolicy 留了模拟器用的覆盖入口（"Allow a system property to override this.
+# Used by the emulator."），DisplayLayout 与 PhoneWindowManager 读的是同一项；
+# 写 0 表示显示。qemu.hw.mainkeys 在 property_contexts 里归 qemu_hw_prop，
+# 平台策略已允许 vendor_init 设置、system_server 读取。
+qemu.hw.mainkeys=0
+
+# 关闭 RenderEngine 的着色器预热。SurfaceFlinger::init 把 priming 投到
+# RenderEngineThreaded 上（service.sf.prime_shader_cache 默认 true），而那条线程是单线的：
+# 预热期间任何 getRenderEngine() 调用都排队。SystemUI 启动时恰好要调
+# SurfaceComposerAIDL::getGpuContextPriority，它经 RenderEngineThreaded::getContextPriority
+# 排队等同一个 future，于是被恰在预热里。
+# 2026-02-05 17:2x 实测：整份预热编译 97 个 shader 用 39.3 秒（SwiftShader 的 JIT 每个
+# shader 约 0.3 至 0.4 秒），SystemUI 卡在同一处 30 秒以上，AMS 报
+# 「Process com.android.systemui failed to complete startup」并弹 ANR 对话框。
+# 只关 image_layers 仍有 89 个 shader、29.2 秒，所以按 SurfaceFlinger.cpp 里那十一项
+# 全部关掉，最终只剩收尾那一次同步绘制：0 个 shader、7 毫秒。
+# service.sf.prime_shader_cache 在 property_contexts 里没有条目（落到 default_prop），
+# vendor_init 拿不到写许可，所以走 debug. 开头的子项（debug_prop）。
+# GPU 驱动就位、shader 编译回到 GPU 之后可以整段删掉。
+debug.sf.prime_shader_cache.hole_punch=0
+debug.sf.prime_shader_cache.solid_layers=0
+debug.sf.prime_shader_cache.solid_dimmed_layers=0
+debug.sf.prime_shader_cache.image_layers=0
+debug.sf.prime_shader_cache.image_dimmed_layers=0
+debug.sf.prime_shader_cache.clipped_layers=0
+debug.sf.prime_shader_cache.shadow_layers=0
+debug.sf.prime_shader_cache.pip_image_layers=0
+debug.sf.prime_shader_cache.transparent_image_dimmed_layers=0
+debug.sf.prime_shader_cache.clipped_dimmed_image_layers=0
+debug.sf.prime_shader_cache.edge_extension_shader=0

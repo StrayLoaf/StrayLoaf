@@ -1,0 +1,19 @@
+diff --git a/drivers/clk/qcom/clk-branch.c b/drivers/clk/qcom/clk-branch.c
+index 0f10090d4..00d35a32a 100644
+--- a/drivers/clk/qcom/clk-branch.c
++++ b/drivers/clk/qcom/clk-branch.c
+@@ -84,7 +84,13 @@ static int clk_branch_wait(const struct clk_branch *br, bool enabling,
+ 				return 0;
+ 			udelay(1);
+ 		}
+-		WARN(1, "%s status stuck at 'o%s'", name,
++		/*
++		 * halt 位读不到期望状态时，时钟名与目标状态已经写清原因，调用栈
++		 * 对定位没有帮助，却要在串口与面板控制台上各输出几十行。hold
++		 * boot state 阶段碰到投票类时钟时这里会命中多次，WARN 的堆栈
++		 * 输出把启动拖慢数秒，因此只留一行限速告警。
++		 */
++		pr_warn_ratelimited("%s status stuck at 'o%s'\n", name,
+ 				enabling ? "ff" : "n");
+ 		return -EBUSY;
+ 	}

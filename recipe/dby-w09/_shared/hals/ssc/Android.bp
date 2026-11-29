@@ -1,0 +1,61 @@
+// DBY-W09 的 SSC 客户端与 sensors HAL。
+//
+// 配方把本目录同步进 AOSP 树的暂存目录（device/strayloaf/dby-w09/hals/ssc），
+// 由 soong 编译。protobuf-c 的生成结果也一并放进暂存目录的 proto/，生成步骤在
+// 本目录的 Makefile 里，由配方的 prepare 调 make proto。
+
+cc_library_static {
+    name: "libsscclient",
+    vendor: true,
+    srcs: [
+        "src/ssc.c",
+        "src/ssc_qmi.c",
+        "src/ssc_qrtr.c",
+        "third_party/protobuf-c/protobuf-c.c",
+        "proto/ssc-common.pb-c.c",
+        "proto/ssc-sensor-suid.pb-c.c",
+        "proto/ssc-sensor-accelerometer.pb-c.c",
+        "proto/ssc-sensor-gyroscope.pb-c.c",
+        "proto/ssc-sensor-light.pb-c.c",
+        "proto/ssc-sensor-magnetometer.pb-c.c",
+    ],
+    local_include_dirs: [
+        "src",
+        "proto",
+        "third_party",
+        "third_party/protobuf-c",
+    ],
+    export_include_dirs: ["src"],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+    ],
+}
+
+cc_binary {
+    name: "android.hardware.sensors-service.dby-w09",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "hal/Sensors.cpp",
+        "hal/main.cpp",
+    ],
+    static_libs: [
+        "libsscclient",
+        "libfmq",
+        "android.hardware.common-V2-ndk",
+        "android.hardware.common.fmq-V1-ndk",
+        "android.hardware.sensors-V3-ndk",
+    ],
+    shared_libs: [
+        "libbase",
+        "libbinder_ndk",
+        "libcutils",
+        "liblog",
+        "libutils",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+    ],
+}

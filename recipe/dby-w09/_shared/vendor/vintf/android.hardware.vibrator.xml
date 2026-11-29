@@ -1,0 +1,19 @@
+<!--
+    震动 HAL 的 VINTF 声明。IVibrator 与 IVibratorManager 的 AIDL 版本都是 4，
+    两个实例名 default，与平台 service_contexts 里的
+    android.hardware.vibrator.IVibrator/default 与 IVibratorManager/default 对应。
+    框架在 IVibratorManager 缺席时拿不到控制器，IVibrator 也就不被使用，
+    两份一起登记。
+-->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.vibrator</name>
+        <version>4</version>
+        <fqname>IVibrator/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.vibrator</name>
+        <version>4</version>
+        <fqname>IVibratorManager/default</fqname>
+    </hal>
+</manifest>

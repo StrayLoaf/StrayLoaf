@@ -1,0 +1,102 @@
+diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+index e777b7cb9..00213d931 100644
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -28,6 +28,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/reset-controller.h>
+ #include <linux/sizes.h>
++#include <linux/string.h>
+ #include <linux/types.h>
+ 
+ #include "qcom_scm.h"
+@@ -2017,6 +2018,71 @@ static const struct of_device_id qcom_scm_qseecom_allowlist[] __maybe_unused = {
+ 	{ .compatible = "qcom,x1p42100-crd" },
+ 	{ }
+ };
++
++/*
++ * TA 名字探测。
++ *
++ * keymaster TA 的名字在各平台之间不一致，是否已由 bootloader 装入 TZ 也不确定。
++ * 这里在启动时把候选名字逐个交给 APP_LOOKUP，命中与否都打一条日志，一次启动
++ * 就能确定名字与装载情况，省掉按名字改代码重新构建的往返。
++ *
++ * 名字表可由命令行覆盖：qcom_scm.probe_apps=keymaster,km4
++ */
++static const char *const qcom_scm_qseecom_probe_apps[] = {
++	"keymaster",
++	"keymaster64",
++	"km",
++	"km4",
++	"qcom.tz.keymaster",
++	NULL,
++};
++
++static char *qseecom_probe_apps;
++module_param_named(probe_apps, qseecom_probe_apps, charp, 0444);
++MODULE_PARM_DESC(qseecom_probe_apps,
++		 "逗号分隔的 QSEE app 名字，覆盖内置候选表");
++
++static void qcom_scm_qseecom_probe_one(const struct qcom_scm *scm,
++				       const char *app_name)
++{
++	u32 app_id;
++	int ret;
++
++	ret = qcom_scm_qseecom_app_get_id(app_name, &app_id);
++	if (ret == -ENOENT)
++		dev_info(scm->dev, "qseecom: probe %s: not loaded\n", app_name);
++	else if (ret)
++		dev_info(scm->dev, "qseecom: probe %s: failed with %d\n",
++			 app_name, ret);
++	else
++		dev_info(scm->dev, "qseecom: probe %s: app id 0x%x\n",
++			 app_name, app_id);
++}
++
++static void qcom_scm_qseecom_probe(const struct qcom_scm *scm)
++{
++	const char *const *app;
++	char *list, *cursor, *app_name;
++
++	if (!qseecom_probe_apps) {
++		for (app = qcom_scm_qseecom_probe_apps; *app; app++)
++			qcom_scm_qseecom_probe_one(scm, *app);
++
++		return;
++	}
++
++	/* 命令行给出的表用逗号分隔，就地切开后逐个查询 */
++	list = kstrdup(qseecom_probe_apps, GFP_KERNEL);
++	if (!list)
++		return;
++
++	cursor = list;
++	while ((app_name = strsep(&cursor, ",")))
++		if (*app_name)
++			qcom_scm_qseecom_probe_one(scm, app_name);
++
++	kfree(list);
++}
+ 
+ static bool qcom_scm_qseecom_machine_is_allowed(void)
+ {
+@@ -2059,11 +2125,16 @@ static int qcom_scm_qseecom_init(struct qcom_scm *scm)
+ 	 * neither blocking nor reentrant.
+ 	 */
+ 	ret = qcom_scm_qseecom_get_version(&version);
+-	if (ret)
++	if (ret) {
++		/* 未打印这条时无法区分“TZ 没有 QSEECOM”与“调用出错” */
++		dev_info(scm->dev, "qseecom: version query failed with %d\n", ret);
+ 		return 0;
++	}
+ 
+ 	dev_info(scm->dev, "qseecom: found qseecom with version 0x%x\n", version);
+ 
++	qcom_scm_qseecom_probe(scm);
++
+ 	if (!qcom_scm_qseecom_machine_is_allowed()) {
+ 		dev_info(scm->dev, "qseecom: untested machine, skipping\n");
+ 		return 0;

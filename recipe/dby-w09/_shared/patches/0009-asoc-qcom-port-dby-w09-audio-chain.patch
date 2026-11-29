@@ -1,0 +1,2743 @@
+diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
+index a956c407c..56a959206 100644
+--- a/drivers/soc/qcom/apr.c
++++ b/drivers/soc/qcom/apr.c
+@@ -14,6 +14,10 @@
+ #include <linux/soc/qcom/pdr.h>
+ #include <linux/rpmsg.h>
+ #include <linux/of.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/vmalloc.h>
++#include <linux/ktime.h>
+ 
+ enum {
+ 	PR_TYPE_APR = 0,
+@@ -44,6 +48,236 @@ struct apr_rx_buf {
+ 	uint8_t buf[] __counted_by(len);
+ };
+ 
++/*
++ * APR 报文记录器，仅供音频链路诊断使用。
++ *
++ * 在传输层记录完整的 APR 报文，覆盖 AFE、ADM、ASM、CORE 等全部服务。
++ * 用户态从 /proc/apr_trace 读取文本转储，向 /proc/apr_trace_ctl 写入
++ * 1、0、c 分别表示启用、停用与清空。记录过程不分配内存，可以在原子
++ * 上下文调用。两个内核树的记录格式保持一致，便于逐条比对。
++ */
++#define APR_TRACE_ENTRIES	4096
++#define APR_TRACE_PAYLOAD_MAX	512
++#define APR_TRACE_DIR_TX	0
++#define APR_TRACE_DIR_RX	1
++
++struct apr_trace_entry {
++	u64 seq;
++	u64 ts_ns;
++	u16 src_port;
++	u16 dest_port;
++	u16 len;
++	u8 dir;
++	u8 src_domain;
++	u8 src_svc;
++	u8 dest_domain;
++	u8 dest_svc;
++	u8 msg_type;
++	u8 truncated;
++	u32 opcode;
++	u32 token;
++	u8 payload[APR_TRACE_PAYLOAD_MAX];
++};
++
++static struct apr_trace_entry *apr_trace_ring;
++static u32 apr_trace_head;
++static u32 apr_trace_count;
++static u64 apr_trace_seq;
++static bool apr_trace_enabled;
++static DEFINE_SPINLOCK(apr_trace_lock);
++static struct proc_dir_entry *apr_trace_pde;
++static struct proc_dir_entry *apr_trace_ctl_pde;
++
++static void apr_trace_record(u8 dir, const struct apr_hdr *hdr,
++			     const void *pkt)
++{
++	struct apr_trace_entry *e;
++	const u8 *payload;
++	unsigned long flags;
++	u16 hdr_size;
++	u16 len;
++	u16 copy;
++
++	if (!READ_ONCE(apr_trace_enabled) || !apr_trace_ring)
++		return;
++
++	/*
++	 * 可选头部由 hdr_field 的 bit4..7 给出，单位是 32 位字。
++	 * 收到异常数值时退回固定头部长度，避免越界读取载荷。
++	 */
++	hdr_size = ((hdr->hdr_field & 0x00F0) >> 4) * 4;
++	if (hdr_size < sizeof(*hdr) || hdr_size > hdr->pkt_size)
++		hdr_size = sizeof(*hdr);
++	len = hdr->pkt_size > hdr_size ? hdr->pkt_size - hdr_size : 0;
++	payload = (const u8 *)pkt + hdr_size;
++	copy = min_t(u16, len, APR_TRACE_PAYLOAD_MAX);
++
++	spin_lock_irqsave(&apr_trace_lock, flags);
++	e = &apr_trace_ring[apr_trace_head];
++	memset(e, 0, sizeof(*e));
++	e->seq = ++apr_trace_seq;
++	e->ts_ns = ktime_get_ns();
++	e->dir = dir;
++	e->src_domain = hdr->src_domain;
++	e->src_svc = hdr->src_svc;
++	e->dest_domain = hdr->dest_domain;
++	e->dest_svc = hdr->dest_svc;
++	e->msg_type = (hdr->hdr_field >> 8) & 0x3;
++	e->src_port = hdr->src_port;
++	e->dest_port = hdr->dest_port;
++	e->opcode = hdr->opcode;
++	e->token = hdr->token;
++	e->len = len;
++	e->truncated = len > copy;
++	if (copy)
++		memcpy(e->payload, payload, copy);
++	apr_trace_head = (apr_trace_head + 1) % APR_TRACE_ENTRIES;
++	if (apr_trace_count < APR_TRACE_ENTRIES)
++		apr_trace_count++;
++	spin_unlock_irqrestore(&apr_trace_lock, flags);
++}
++
++static int apr_trace_show(struct seq_file *m, void *v)
++{
++	struct apr_trace_entry *snap;
++	unsigned long flags;
++	u32 count, start, i, j, total;
++
++	spin_lock_irqsave(&apr_trace_lock, flags);
++	count = apr_trace_count;
++	spin_unlock_irqrestore(&apr_trace_lock, flags);
++
++	if (!count)
++		return 0;
++
++	total = count * sizeof(*snap);
++	snap = vmalloc(total);
++	if (!snap)
++		return -ENOMEM;
++
++	/* 读完快照立即释放锁，打印过程允许睡眠 */
++	spin_lock_irqsave(&apr_trace_lock, flags);
++	count = min(count, apr_trace_count);
++	start = (apr_trace_head + APR_TRACE_ENTRIES - count) % APR_TRACE_ENTRIES;
++	for (i = 0; i < count; i++)
++		snap[i] = apr_trace_ring[(start + i) % APR_TRACE_ENTRIES];
++	spin_unlock_irqrestore(&apr_trace_lock, flags);
++
++	seq_printf(m, "APRTRACE count=%u\n", count);
++	for (i = 0; i < count; i++) {
++		struct apr_trace_entry *e = &snap[i];
++		u32 printed = min_t(u32, e->len, APR_TRACE_PAYLOAD_MAX);
++
++		seq_printf(m,
++			   "E %llu %llu %u %u %u %u %u %u %u %u 0x%x 0x%x %u %u\n",
++			   e->seq, e->ts_ns, e->dir, e->src_domain, e->src_svc,
++			   e->dest_domain, e->dest_svc, e->msg_type,
++			   e->src_port, e->dest_port, e->opcode, e->token,
++			   e->len, e->truncated);
++		for (j = 0; j < printed; j += 16) {
++			u32 k;
++			u32 chunk = min_t(u32, 16, printed - j);
++
++			seq_printf(m, "D %llu ", e->seq);
++			for (k = 0; k < chunk; k++)
++				seq_printf(m, "%02x", e->payload[j + k]);
++			seq_putc(m, '\n');
++		}
++	}
++	vfree(snap);
++
++	return 0;
++}
++
++static int apr_trace_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, apr_trace_show, NULL);
++}
++
++static const struct proc_ops apr_trace_pops = {
++	.proc_open = apr_trace_open,
++	.proc_read = seq_read,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++static ssize_t apr_trace_ctl_write(struct file *file, const char __user *ubuf,
++				   size_t cnt, loff_t *ppos)
++{
++	unsigned long flags;
++	char cmd;
++
++	if (!cnt)
++		return -EINVAL;
++	if (get_user(cmd, ubuf))
++		return -EFAULT;
++
++	switch (cmd) {
++	case '1':
++		WRITE_ONCE(apr_trace_enabled, true);
++		break;
++	case '0':
++		WRITE_ONCE(apr_trace_enabled, false);
++		break;
++	case 'c':
++		spin_lock_irqsave(&apr_trace_lock, flags);
++		apr_trace_head = 0;
++		apr_trace_count = 0;
++		apr_trace_seq = 0;
++		spin_unlock_irqrestore(&apr_trace_lock, flags);
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return cnt;
++}
++
++static const struct proc_ops apr_trace_ctl_pops = {
++	.proc_write = apr_trace_ctl_write,
++};
++
++static int apr_trace_init(void)
++{
++	/* APR 与 GPR 通道会各执行一次 probe，只有首次需要建表 */
++	if (apr_trace_ring)
++		return 0;
++
++	apr_trace_ring = vzalloc((size_t)APR_TRACE_ENTRIES *
++				 sizeof(*apr_trace_ring));
++	if (!apr_trace_ring)
++		return -ENOMEM;
++
++	apr_trace_pde = proc_create("apr_trace", 0444, NULL, &apr_trace_pops);
++	apr_trace_ctl_pde = proc_create("apr_trace_ctl", 0200, NULL,
++					&apr_trace_ctl_pops);
++	if (!apr_trace_pde || !apr_trace_ctl_pde) {
++		if (apr_trace_pde)
++			proc_remove(apr_trace_pde);
++		if (apr_trace_ctl_pde)
++			proc_remove(apr_trace_ctl_pde);
++		apr_trace_pde = NULL;
++		apr_trace_ctl_pde = NULL;
++		vfree(apr_trace_ring);
++		apr_trace_ring = NULL;
++		return -ENOMEM;
++	}
++
++	return 0;
++}
++
++static void apr_trace_exit(void)
++{
++	if (apr_trace_pde)
++		proc_remove(apr_trace_pde);
++	if (apr_trace_ctl_pde)
++		proc_remove(apr_trace_ctl_pde);
++	apr_trace_pde = NULL;
++	apr_trace_ctl_pde = NULL;
++	vfree(apr_trace_ring);
++	apr_trace_ring = NULL;
++}
++
+ /**
+  * apr_send_pkt() - Send a apr message from apr device
+  *
+@@ -67,6 +301,8 @@ int apr_send_pkt(struct apr_device *adev, struct apr_pkt *pkt)
+ 	hdr->dest_domain = adev->domain_id;
+ 	hdr->dest_svc = adev->svc.id;
+ 
++	apr_trace_record(APR_TRACE_DIR_TX, hdr, pkt);
++
+ 	ret = rpmsg_trysend(apr->ch, pkt, hdr->pkt_size);
+ 	spin_unlock_irqrestore(&adev->svc.lock, flags);
+ 
+@@ -229,6 +465,8 @@ static int apr_do_rx_callback(struct packet_router *apr, struct apr_rx_buf *abuf
+ 		return -EINVAL;
+ 	}
+ 
++	apr_trace_record(APR_TRACE_DIR_RX, hdr, buf);
++
+ 	svc_id = hdr->dest_svc;
+ 	spin_lock_irqsave(&apr->svcs_lock, flags);
+ 	svc = idr_find(&apr->svcs_idr, svc_id);
+@@ -642,6 +880,9 @@ static int apr_probe(struct rpmsg_device *rpdev)
+ 
+ 	of_register_apr_devices(dev, NULL);
+ 
++	if (apr_trace_init())
++		dev_err(dev, "APR: failed to create trace interface\n");
++
+ 	return 0;
+ 
+ handle_release:
+@@ -722,6 +963,7 @@ static int __init apr_init(void)
+ 
+ static void __exit apr_exit(void)
+ {
++	apr_trace_exit();
+ 	bus_unregister(&aprbus);
+ 	unregister_rpmsg_driver(&packet_router_driver);
+ }
+diff --git a/sound/soc/qcom/qdsp6/q6adm.c b/sound/soc/qcom/qdsp6/q6adm.c
+index 75a029a69..0852dbf9f 100644
+--- a/sound/soc/qcom/qdsp6/q6adm.c
++++ b/sound/soc/qcom/qdsp6/q6adm.c
+@@ -3,14 +3,18 @@
+ // Copyright (c) 2018, Linaro Limited
+ 
+ #include <linux/device.h>
++#include <linux/dma-mapping.h>
++#include <linux/firmware.h>
+ #include <linux/jiffies.h>
+ #include <linux/kernel.h>
+ #include <linux/kref.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/of_device.h>
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/sched.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/apr.h>
+ #include <linux/wait.h>
+@@ -23,8 +27,21 @@
+ 
+ #define ADM_CMD_DEVICE_OPEN_V5		0x00010326
+ #define ADM_CMDRSP_DEVICE_OPEN_V5	0x00010329
++#define ADM_CMD_DEVICE_OPEN_V8		0x0001036A
++#define ADM_CMDRSP_DEVICE_OPEN_V8	0x0001036B
+ #define ADM_CMD_DEVICE_CLOSE_V5		0x00010327
+ #define ADM_CMD_MATRIX_MAP_ROUTINGS_V5	0x00010325
++#define ADM_CMD_SHARED_MEM_MAP_REGIONS		0x00010322
++#define ADM_CMDRSP_SHARED_MEM_MAP_REGIONS	0x00010323
++#define ADM_CMD_SET_PP_PARAMS_V6	0x0001035D
++#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL	0x3
++
++/*
++ * 设备数据块由用户空间部署，路径相对 /lib/firmware。PP 数据块来自
++ * 原厂播放时的带外载荷。
++ */
++#define Q6ADM_FW_AUDPROC	"qcom/sm8250/dby-w09/audio/adm_audproc_acdb210_48k.bin"
++#define Q6ADM_FW_AUDVOL		"qcom/sm8250/dby-w09/audio/adm_audvol_acdb210_48k.bin"
+ 
+ #define TIMEOUT_MS 1000
+ #define RESET_COPP_ID 99
+@@ -53,6 +70,20 @@ struct q6copp {
+ 	struct q6adm *adm;
+ };
+ 
++/*
++ * ADM 的带外数据块按共享内存访问，缓冲区需要保持映射与有效，直到
++ * 驱动卸载。
++ */
++struct q6adm_shared_mem {
++	void *vaddr;
++	dma_addr_t paddr;
++	size_t payload_size;
++	size_t map_size;
++	u32 map_handle;
++	u32 msw;
++	bool mapped;
++};
++
+ struct q6adm {
+ 	struct apr_device *apr;
+ 	struct device *dev;
+@@ -63,6 +94,11 @@ struct q6adm {
+ 	struct aprv2_ibasic_rsp_result_t result;
+ 	struct mutex lock;
+ 	wait_queue_head_t matrix_map_wait;
++	struct q6adm_shared_mem audproc_mem;
++	struct q6adm_shared_mem audvol_mem;
++	wait_queue_head_t topo_wait;
++	struct aprv2_ibasic_rsp_result_t topo_result;
++	u32 mmap_handle;
+ };
+ 
+ struct q6adm_cmd_device_open_v5 {
+@@ -77,11 +113,52 @@ struct q6adm_cmd_device_open_v5 {
+ 	u8 dev_channel_mapping[8];
+ } __packed;
+ 
++/*
++ * V8 把端点参数挪到报文尾部的可变长载荷里，并新增第三个端点与压缩数据类型。
++ * 这颗 DSP 的 ADM 服务支持 V8，原厂驱动也走同一条路径。
++ */
++struct q6adm_cmd_device_open_v8 {
++	u16 flags;
++	u16 mode_of_operation;
++	u32 topology_id;
++	u16 endpoint_id_1;
++	u16 endpoint_id_2;
++	u16 endpoint_id_3;
++	u16 compressed_data_type;
++} __packed;
++
++struct q6adm_device_endpoint_payload {
++	u16 dev_num_channel;
++	u16 bit_width;
++	u32 sample_rate;
++	u8 dev_channel_mapping[32];
++} __packed;
++
+ struct q6adm_cmd_matrix_map_routings_v5 {
+ 	u32 matrix_id;
+ 	u32 num_sessions;
+ } __packed;
+ 
++/* 共享内存映射与带外 PP 参数命令 */
++struct q6adm_cmd_shared_mem_map_regions {
++	u16 mem_pool_id;
++	u16 num_regions;
++	u32 property_flag;
++} __packed;
++
++struct q6adm_shared_map_region_payload {
++	u32 shm_addr_lsw;
++	u32 shm_addr_msw;
++	u32 mem_size_bytes;
++} __packed;
++
++struct q6adm_cmd_set_pp_params {
++	u32 payload_addr_lsw;
++	u32 payload_addr_msw;
++	u32 mem_map_handle;
++	u32 payload_size;
++} __packed;
++
+ struct q6adm_session_map_node_v5 {
+ 	u16 session_id;
+ 	u16 num_copps;
+@@ -218,6 +295,7 @@ static int q6adm_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 		}
+ 		switch (result->opcode) {
+ 		case ADM_CMD_DEVICE_OPEN_V5:
++		case ADM_CMD_DEVICE_OPEN_V8:
+ 		case ADM_CMD_DEVICE_CLOSE_V5:
+ 			list_for_each_entry(copp, &adm->copps_list, node) {
+ 				if ((port_idx == copp->afe_port) && (copp_idx == copp->copp_idx)) {
+@@ -231,6 +309,20 @@ static int q6adm_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 			adm->result = *result;
+ 			wake_up(&adm->matrix_map_wait);
+ 			break;
++		case ADM_CMD_SET_PP_PARAMS_V6:
++			list_for_each_entry(copp, &adm->copps_list, node) {
++				if ((port_idx == copp->afe_port) &&
++				    (copp_idx == copp->copp_idx)) {
++					copp->result = *result;
++					wake_up(&copp->wait);
++					break;
++				}
++			}
++			break;
++		case ADM_CMD_SHARED_MEM_MAP_REGIONS:
++			adm->topo_result = *result;
++			wake_up(&adm->topo_wait);
++			break;
+ 
+ 		default:
+ 			dev_err(&adev->dev, "Unknown Cmd: 0x%x\n",
+@@ -239,7 +331,8 @@ static int q6adm_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 		}
+ 		return 0;
+ 	}
+-	case ADM_CMDRSP_DEVICE_OPEN_V5: {
++	case ADM_CMDRSP_DEVICE_OPEN_V5:
++	case ADM_CMDRSP_DEVICE_OPEN_V8: {
+ 		struct adm_cmd_rsp_device_open_v5 {
+ 			u32 status;
+ 			u16 copp_id;
+@@ -264,6 +357,15 @@ static int q6adm_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 		kref_put(&copp->refcount, q6adm_free_copp);
+ 	}
+ 	break;
++	case ADM_CMDRSP_SHARED_MEM_MAP_REGIONS:
++		/* 映射成功的应答只带句柄，失败走通用错误应答路径 */
++		if (data->payload_size < sizeof(u32))
++			return -EINVAL;
++		adm->mmap_handle = *(u32 *)data->payload;
++		adm->topo_result.opcode = hdr->opcode;
++		adm->topo_result.status = 0;
++		wake_up(&adm->topo_wait);
++		break;
+ 	default:
+ 		dev_err(&adev->dev, "Unknown cmd:0x%x\n",
+ 		       hdr->opcode);
+@@ -327,13 +429,15 @@ static int q6adm_device_open(struct q6adm *adm, struct q6copp *copp,
+ 			     int port_id, int path, int topology,
+ 			     int channel_mode, int bit_width, int rate)
+ {
+-	struct q6adm_cmd_device_open_v5 *open;
++	struct q6adm_cmd_device_open_v8 *open;
++	struct q6adm_device_endpoint_payload ep = { 0 };
+ 	int afe_port = q6afe_get_port_id(port_id);
+ 	struct apr_pkt *pkt;
+ 	void *p;
+-	int ret, pkt_size;
++	int ret;
++	size_t ep_size = 8 + roundup(channel_mode, 4);
++	size_t pkt_size = APR_HDR_SIZE + sizeof(*open) + ep_size;
+ 
+-	pkt_size = APR_HDR_SIZE + sizeof(*open);
+ 	p = kzalloc(pkt_size, GFP_KERNEL);
+ 	if (!p)
+ 		return -ENOMEM;
+@@ -347,22 +451,35 @@ static int q6adm_device_open(struct q6adm *adm, struct q6copp *copp,
+ 	pkt->hdr.src_port = afe_port;
+ 	pkt->hdr.dest_port = afe_port;
+ 	pkt->hdr.token = port_id << 16 | copp->copp_idx;
+-	pkt->hdr.opcode = ADM_CMD_DEVICE_OPEN_V5;
++	pkt->hdr.opcode = ADM_CMD_DEVICE_OPEN_V8;
+ 	open->flags = ADM_LEGACY_DEVICE_SESSION;
+ 	open->mode_of_operation = path;
+-	open->endpoint_id_1 = afe_port;
+ 	open->topology_id = topology;
+-	open->dev_num_channel = channel_mode & 0x00FF;
+-	open->bit_width = bit_width;
+-	open->sample_rate = rate;
+-
+-	ret = q6dsp_map_channels(&open->dev_channel_mapping[0],
+-				 channel_mode);
++	open->endpoint_id_1 = afe_port;
++	/*
++	 * 第二、第三端点写无效值。原厂的 V5 与 V8 两条打开路径都写 0xFFFF，
++	 * 主线的结构体清零后为 0，DSP 可能把 0 当作真实端点。
++	 */
++	open->endpoint_id_2 = 0xFFFF;
++	open->endpoint_id_3 = 0xFFFF;
++	open->compressed_data_type = 0;
++
++	ep.dev_num_channel = channel_mode & 0x00FF;
++	ep.bit_width = bit_width;
++	ep.sample_rate = rate;
++
++	ret = q6dsp_map_channels(&ep.dev_channel_mapping[0], channel_mode);
+ 	if (ret)
+ 		goto err;
+ 
++	memcpy(p + APR_HDR_SIZE + sizeof(*open), &ep, ep_size);
++
++	dev_dbg(adm->dev,
++		"adm open port=0x%x path=%d topo=0x%x ch_mode=%d bw=%d rate=%d\n",
++		afe_port, path, topology, channel_mode, bit_width, rate);
++
+ 	ret = q6adm_apr_send_copp_pkt(adm, copp, pkt,
+-				      ADM_CMDRSP_DEVICE_OPEN_V5);
++				      ADM_CMDRSP_DEVICE_OPEN_V8);
+ 
+ err:
+ 	kfree(pkt);
+@@ -562,6 +679,200 @@ int q6adm_matrix_map(struct device *dev, int path,
+ }
+ EXPORT_SYMBOL_GPL(q6adm_matrix_map);
+ 
++/*
++ * 把固件块复制进连续的 DMA 缓冲，并通过 ADM 服务的共享内存映射命令
++ * 得到 DSP 侧句柄。缓冲区在驱动生命周期内保持有效。
++ */
++static int q6adm_shared_mem_map(struct q6adm *adm,
++				struct q6adm_shared_mem *mem, const char *name)
++{
++	struct q6adm_cmd_shared_mem_map_regions *cmd;
++	struct q6adm_shared_map_region_payload *region;
++	const struct firmware *fw;
++	struct apr_pkt *pkt;
++	int ret, pkt_size;
++
++	if (mem->mapped)
++		return 0;
++
++	/* 与 DSP 之间的共享内存地址高 32 位带 SMMU SID 编码 */
++	ret = q6core_smmu_sid(adm->dev, &mem->msw);
++	if (ret) {
++		dev_err(adm->dev, "%s SMMU SID unavailable %d\n", name, ret);
++		return ret;
++	}
++
++	ret = request_firmware(&fw, name, adm->dev);
++	if (ret) {
++		dev_err(adm->dev, "firmware %s unavailable %d\n", name, ret);
++		return ret;
++	}
++
++	mem->payload_size = fw->size;
++	mem->map_size = ALIGN(fw->size, SZ_4K);
++	/*
++	 * DSP 经 ADSP 的 SMMU 流访问这块内存，地址必须由 DMA API 分配。
++	 * of_dma_configure() 已按设备树配置好流，paddr 是 DSP 可翻译的
++	 * IOVA。
++	 */
++	mem->vaddr = dma_alloc_coherent(adm->dev, mem->map_size, &mem->paddr,
++					GFP_KERNEL);
++	if (!mem->vaddr) {
++		dev_err(adm->dev, "alloc %s failed, size %zu\n",
++			name, mem->map_size);
++		release_firmware(fw);
++		return -ENOMEM;
++	}
++	memcpy(mem->vaddr, fw->data, fw->size);
++	release_firmware(fw);
++
++	pkt_size = APR_HDR_SIZE + sizeof(*cmd) + sizeof(*region);
++	pkt = kzalloc(pkt_size, GFP_KERNEL);
++	if (!pkt) {
++		dma_free_coherent(adm->dev, mem->map_size, mem->vaddr,
++				  mem->paddr);
++		mem->vaddr = NULL;
++		return -ENOMEM;
++	}
++	cmd = (void *)pkt + APR_HDR_SIZE;
++	region = (void *)pkt + APR_HDR_SIZE + sizeof(*cmd);
++
++	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					   APR_HDR_LEN(APR_HDR_SIZE),
++					   APR_PKT_VER);
++	pkt->hdr.pkt_size = pkt_size;
++	pkt->hdr.token = 0;
++	pkt->hdr.opcode = ADM_CMD_SHARED_MEM_MAP_REGIONS;
++
++	cmd->mem_pool_id = ADSP_MEMORY_MAP_SHMEM8_4K_POOL;
++	cmd->num_regions = 1;
++	cmd->property_flag = 0;
++
++	region->shm_addr_lsw = lower_32_bits(mem->paddr);
++	region->shm_addr_msw = mem->msw;
++	region->mem_size_bytes = mem->map_size;
++
++	mutex_lock(&adm->lock);
++	adm->topo_result.opcode = 0;
++	adm->topo_result.status = 0;
++	adm->mmap_handle = 0;
++
++	ret = apr_send_pkt(adm->apr, pkt);
++	kfree(pkt);
++	if (ret < 0) {
++		dev_err(adm->dev, "map %s send failed %d\n", name, ret);
++		mutex_unlock(&adm->lock);
++		goto free_buf;
++	}
++
++	ret = wait_event_timeout(adm->topo_wait,
++			(adm->topo_result.opcode ==
++			 ADM_CMDRSP_SHARED_MEM_MAP_REGIONS) ||
++			(adm->topo_result.opcode ==
++			 ADM_CMD_SHARED_MEM_MAP_REGIONS),
++			msecs_to_jiffies(TIMEOUT_MS));
++	if (!ret) {
++		dev_err(adm->dev, "map %s timed out\n", name);
++		ret = -ETIMEDOUT;
++		mutex_unlock(&adm->lock);
++		goto free_buf;
++	}
++
++	if (adm->topo_result.opcode != ADM_CMDRSP_SHARED_MEM_MAP_REGIONS) {
++		dev_err(adm->dev, "map %s rejected, status %d\n",
++			name, adm->topo_result.status);
++		ret = -EINVAL;
++		mutex_unlock(&adm->lock);
++		goto free_buf;
++	}
++
++	mem->map_handle = adm->mmap_handle;
++	mem->mapped = true;
++	mutex_unlock(&adm->lock);
++
++	dev_info(adm->dev, "mapped %s size=%zu handle=0x%x\n",
++		 name, mem->payload_size, mem->map_handle);
++	return 0;
++
++free_buf:
++	dma_free_coherent(adm->dev, mem->map_size, mem->vaddr, mem->paddr);
++	mem->vaddr = NULL;
++	return ret;
++}
++
++static int q6adm_send_pp_block(struct q6adm *adm, struct q6copp *copp,
++			       struct q6adm_shared_mem *mem, const char *name)
++{
++	struct q6adm_cmd_set_pp_params *pp;
++	struct apr_pkt *pkt;
++	int ret, pkt_size = APR_HDR_SIZE + sizeof(*pp);
++
++	pkt = kzalloc(pkt_size, GFP_KERNEL);
++	if (!pkt)
++		return -ENOMEM;
++	pp = (void *)pkt + APR_HDR_SIZE;
++
++	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					   APR_HDR_LEN(APR_HDR_SIZE),
++					   APR_PKT_VER);
++	pkt->hdr.pkt_size = pkt_size;
++	pkt->hdr.src_port = q6afe_get_port_id(copp->afe_port);
++	pkt->hdr.dest_port = copp->id;
++	pkt->hdr.token = copp->afe_port << 16 | copp->copp_idx;
++	pkt->hdr.opcode = ADM_CMD_SET_PP_PARAMS_V6;
++
++	pp->payload_addr_lsw = lower_32_bits(mem->paddr);
++	pp->payload_addr_msw = mem->msw;
++	pp->mem_map_handle = mem->map_handle;
++	pp->payload_size = mem->payload_size;
++
++	/*
++	 * q6adm_apr_send_copp_pkt() 成功时返回剩余 jiffies，只有负值才是
++	 * 失败；这里统一换算成 0。
++	 */
++	ret = q6adm_apr_send_copp_pkt(adm, copp, pkt, 0);
++	kfree(pkt);
++	if (ret < 0) {
++		dev_err(adm->dev, "ADM %s block failed %d\n", name, ret);
++		return ret;
++	}
++
++	dev_info(adm->dev, "ADM %s %zu bytes ok\n", name, mem->payload_size);
++
++	return 0;
++}
++
++/**
++ * q6adm_send_pp_cals() - 给扬声器通路的 COPP 下发 PP 数据块
++ * @dev: ADM 子设备
++ * @copp: 已经打开的 COPP
++ *
++ * 原厂在该 COPP 打开并完成矩阵映射后发送 AUDPROC 与 AUDVOL 两块，
++ * 用于确定 MFC 输出格式与声道混音权重。
++ */
++int q6adm_send_pp_cals(struct device *dev, struct q6copp *copp)
++{
++	struct q6adm *adm = dev_get_drvdata(dev->parent);
++	int ret;
++
++	if (!adm || !copp)
++		return -EINVAL;
++
++	ret = q6adm_shared_mem_map(adm, &adm->audproc_mem, Q6ADM_FW_AUDPROC);
++	if (ret)
++		return ret;
++	ret = q6adm_shared_mem_map(adm, &adm->audvol_mem, Q6ADM_FW_AUDVOL);
++	if (ret)
++		return ret;
++
++	ret = q6adm_send_pp_block(adm, copp, &adm->audproc_mem, "AUDPROC");
++	if (ret)
++		return ret;
++
++	return q6adm_send_pp_block(adm, copp, &adm->audvol_mem, "AUDVOL");
++}
++EXPORT_SYMBOL_GPL(q6adm_send_pp_cals);
++
+ /**
+  * q6adm_close() - Close adm copp
+  *
+@@ -582,6 +893,22 @@ static int q6adm_probe(struct apr_device *adev)
+ {
+ 	struct device *dev = &adev->dev;
+ 	struct q6adm *adm;
++	int ret;
++
++	/*
++	 * q6adm 与 q6afe 一样挂在 APR 总线上，注册时不经过
++	 * of_dma_configure。共享内存映射需要 DMA 掩码与 IOMMU 流，
++	 * 这里按设备树的 iommus 属性补上配置。掩码必须先行设置，
++	 * of_dma_configure() 会把它与上限做与运算，初始值 0 会让
++	 * 分配始终被拒绝。
++	 */
++	ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	ret = of_dma_configure(dev, dev->of_node, true);
++	if (ret)
++		return ret;
+ 
+ 	adm = devm_kzalloc(dev, sizeof(*adm), GFP_KERNEL);
+ 	if (!adm)
+@@ -593,6 +920,7 @@ static int q6adm_probe(struct apr_device *adev)
+ 	q6core_get_svc_api_info(adev->svc_id, &adm->ainfo);
+ 	mutex_init(&adm->lock);
+ 	init_waitqueue_head(&adm->matrix_map_wait);
++	init_waitqueue_head(&adm->topo_wait);
+ 
+ 	INIT_LIST_HEAD(&adm->copps_list);
+ 	spin_lock_init(&adm->copps_list_lock);
+diff --git a/sound/soc/qcom/qdsp6/q6adm.h b/sound/soc/qcom/qdsp6/q6adm.h
+index 4f56999b7..2d26e5258 100644
+--- a/sound/soc/qcom/qdsp6/q6adm.h
++++ b/sound/soc/qcom/qdsp6/q6adm.h
+@@ -23,5 +23,6 @@ int q6adm_close(struct device *dev, struct q6copp *copp);
+ int q6adm_get_copp_id(struct q6copp *copp);
+ int q6adm_matrix_map(struct device *dev, int path,
+ 		     struct route_payload payload_map, int perf_mode);
++int q6adm_send_pp_cals(struct device *dev, struct q6copp *copp);
+ 
+ #endif /* __Q6_ADM_V2_H__ */
+diff --git a/sound/soc/qcom/qdsp6/q6afe-dai.c b/sound/soc/qcom/qdsp6/q6afe-dai.c
+index 0f47aadaa..b3f076ab3 100644
+--- a/sound/soc/qcom/qdsp6/q6afe-dai.c
++++ b/sound/soc/qcom/qdsp6/q6afe-dai.c
+@@ -272,12 +272,26 @@ static int q6tdm_hw_params(struct snd_pcm_substream *substream,
+ 	struct q6afe_dai_data *dai_data = dev_get_drvdata(dai->dev);
+ 	struct q6afe_tdm_cfg *tdm = &dai_data->port_config[dai->id].tdm;
+ 
++	/*
++	 * TDM 端口的样本宽度为 ALSA 格式宽度。S32_LE 时下游驱动与原厂
++	 * HAL 都按 32 bit 配置；若填 24，DSP 会按 4 × 24 bit 的范围
++	 * 校验 slot mapping 的 offset，第 4 通道的 offset 12 落在边界外
++	 * 被丢弃。
++	 */
+ 	tdm->bit_width = params_width(params);
+ 	tdm->sample_rate = params_rate(params);
+-	tdm->num_channels = params_channels(params);
++	/*
++	 * 扬声器 TDM 端口保持 4 声道：ALSA 侧只提供 2 声道，ADM 上混后
++	 * 由 q6tdm_set_channel_map() 按四槽输出，这里不用覆盖该值。
++	 */
++	if (tdm->num_channels != 4)
++		tdm->num_channels = params_channels(params);
+ 	tdm->data_align_type = dai_data->priv[dai->id].data_align;
+ 	tdm->sync_src = dai_data->priv[dai->id].sync_src;
+ 	tdm->sync_mode = dai_data->priv[dai->id].sync_mode;
++	tdm->data_out_enable = dai_data->priv[dai->id].data_out_enable;
++	tdm->invert_sync = dai_data->priv[dai->id].invert_sync;
++	tdm->data_delay = dai_data->priv[dai->id].data_delay;
+ 
+ 	return 0;
+ }
+diff --git a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+index 7b59d514b..b683a6776 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -9,12 +9,16 @@
+ #include <linux/wait.h>
+ #include <linux/jiffies.h>
+ #include <linux/sched.h>
++#include <linux/sizes.h>
+ #include <linux/module.h>
+ #include <linux/kref.h>
+ #include <linux/of.h>
++#include <linux/of_device.h>
+ #include <linux/of_platform.h>
+ #include <linux/spinlock.h>
+ #include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/firmware.h>
+ #include <linux/soc/qcom/apr.h>
+ #include <sound/soc.h>
+ #include <sound/soc-dai.h>
+@@ -28,11 +32,35 @@
+ #define AFE_PORT_CMD_DEVICE_START	0x000100E5
+ #define AFE_PORT_CMD_DEVICE_STOP	0x000100E6
+ #define AFE_PORT_CMD_SET_PARAM_V2	0x000100EF
++#define AFE_PORT_CMD_SET_PARAM_V3	0x000100FA
++#define AFE_SERVICE_CMD_SHARED_MEM_MAP_REGIONS	0x000100EA
++#define AFE_SERVICE_CMDRSP_SHARED_MEM_MAP_REGIONS 0x000100EB
++#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL	0x3
+ #define AFE_SVC_CMD_SET_PARAM		0x000100f3
+ #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
+ #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
+ #define AFE_MODULE_AUDIO_DEV_INTERFACE	0x0001020C
+ #define AFE_MODULE_TDM			0x0001028A
++#define AFE_PARAM_ID_SET_TOPOLOGY	0x0001025A
++#define AFE_API_VERSION_TOPOLOGY_V1	0x1
++#define AFE_MODULE_ID_TFADSP_RX		0x1000B911
++#define AFE_PARAM_ID_TFADSP_RX_CFG	0x1000B921
++#define AFE_TOPOLOGY_ID_TFADSP_RX	0x1000B910
++
++/* 功放反馈通路：PRI TDM TX 0 采集四颗 TFA9874 的电压与电流槽位 */
++#define AFE_MODULE_FEEDBACK		0x00010257
++#define AFE_PARAM_ID_FEEDBACK_PATH_CFG	0x0001022C
++#define AFE_TOPOLOGY_ID_TFADSP_TX	0x1000B909
++#define AFE_TDM_FEEDBACK_HW_DELAY_US	578
++#define AFE_TDM_RX_HW_DELAY_US		474
++
++/*
++ * 设备数据块由用户空间部署，不编入源码。路径相对
++ * /lib/firmware，块内容从本机 ACDB 原始区段得到。
++ */
++#define Q6AFE_FW_COMMON_RX	"qcom/sm8250/dby-w09/audio/afe_common_rx_acdb210_48k.bin"
++/* 反馈端口的 AFE_COMMON_TX 校准块，acdb 102、8 kHz、path 1，共 20 字节 */
++#define Q6AFE_FW_COMMON_TX	"qcom/sm8250/dby-w09/audio/afe_common_tx_acdb102_8k.bin"
+ 
+ #define AFE_PARAM_ID_CDC_SLIMBUS_SLAVE_CFG 0x00010235
+ #define AFE_PARAM_ID_USB_AUDIO_DEV_PARAMS    0x000102A5
+@@ -45,6 +73,8 @@
+ #define AFE_PARAM_ID_I2S_CONFIG	0x0001020D
+ #define AFE_PARAM_ID_TDM_CONFIG	0x0001029D
+ #define AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG	0x00010297
++#define AFE_PARAM_ID_DEVICE_HW_DELAY	0x00010243
++#define AFE_API_VERSION_DEVICE_HW_DELAY	0x1
+ #define AFE_PARAM_ID_CODEC_DMA_CONFIG	0x000102B8
+ #define AFE_PARAM_ID_USB_AUDIO_CONFIG    0x000102A4
+ #define AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST	0x000100f4
+@@ -371,6 +401,20 @@
+ #define AFE_CMD_RESP_NONE	1
+ #define AFE_CLK_TOKEN		1024
+ 
++/*
++ * 固件块在 DSP 中按共享内存访问。缓冲区必须保持映射与有效，直到
++ * 驱动卸载；DSP 在参数生效期间可能继续引用。
++ */
++struct q6afe_shared_mem {
++	void *vaddr;
++	dma_addr_t paddr;
++	size_t payload_size;
++	size_t map_size;
++	u32 map_handle;
++	u32 msw;
++	bool mapped;
++};
++
+ struct q6afe {
+ 	struct apr_device *apr;
+ 	struct device *dev;
+@@ -380,6 +424,9 @@ struct q6afe {
+ 	wait_queue_head_t wait;
+ 	struct list_head port_list;
+ 	spinlock_t port_list_lock;
++	struct q6afe_shared_mem common_rx_mem;
++	struct q6afe_shared_mem common_tx_mem;
++	u32 mmap_handle;
+ };
+ 
+ struct afe_port_cmd_device_start {
+@@ -415,6 +462,42 @@ struct afe_port_cmd_set_param_v2 {
+ 	u32 mem_map_handle;
+ } __packed;
+ 
++/*
++ * 带实例标识的参数头。下游驱动在 ADSP 支持实例标识时一律使用该版本，
++ * 原厂音频 HAL 也走这条路径。与原版相比多了 instance_id 字段，并且
++ * param_size 扩宽到 32 位。
++ */
++struct afe_port_param_data_v3 {
++	u32 module_id;
++	u16 instance_id;
++	u16 reserved;
++	u32 param_id;
++	u32 param_size;
++} __packed;
++
++struct afe_port_cmd_set_param_v3 {
++	u16 port_id;
++	u16 reserved;
++	u32 payload_address_lsw;
++	u32 payload_address_msw;
++	u32 mem_map_handle;
++	u32 payload_size;
++} __packed;
++
++/* AFE 服务的共享内存映射命令与拓扑表注册命令 */
++struct afe_svc_cmd_shared_mem_map_regions {
++	u16 mem_pool_id;
++	u16 num_regions;
++	u32 property_flag;
++} __packed;
++
++struct afe_shared_map_region_payload {
++	u32 shm_addr_lsw;
++	u32 shm_addr_msw;
++	u32 mem_size_bytes;
++} __packed;
++
++
+ struct afe_param_id_hdmi_multi_chan_audio_cfg {
+ 	u32 hdmi_cfg_minor_version;
+ 	u16 datatype;
+@@ -622,18 +705,46 @@ struct afe_clk_set {
+ 	uint32_t enable;
+ };
+ 
+-struct afe_param_id_slot_mapping_cfg {
++/*
++ * 设备硬件延迟。原厂 HAL 在 TDM 端口启动前把该参数下发到 DSP，数值
++ * 来自原厂 APR 报文：扬声器 RX 通路 474 us，反馈 TX 通路 578 us。
++ * 主线此前没有发送，启动序列与原厂不一致。
++ */
++struct afe_param_id_device_hw_delay_cfg {
++	u32	device_hw_delay_minor_version;
++	u32	delay_in_us;
++} __packed;
++
++/*
++ * AFE_SLOT_MAPPING_CONFIG 的 v2 布局。下游驱动在 AFE 服务版本不低于
++ * V3 时使用该版本，offset 数组扩展到 32 项。v1 在四通道 TDM 上只
++ * 生效前三个槽位，扬声器通路的第 4 槽没有数据。
++ */
++#define AFE_API_VERSION_SLOT_MAPPING_CONFIG_V2 0x2
++#define AFE_PORT_MAX_AUDIO_CHAN_CNT_V2 0x20
++
++struct afe_param_id_slot_mapping_cfg_v2 {
+ 	u32	minor_version;
+ 	u16	num_channels;
+ 	u16	bitwidth;
+ 	u32	data_align_type;
+-	u16	ch_mapping[AFE_PORT_MAX_AUDIO_CHAN_CNT];
++	u16	ch_mapping[AFE_PORT_MAX_AUDIO_CHAN_CNT_V2];
++} __packed;
++
++/*
++ * 端口拓扑编号。原厂扬声器通路的 TDM RX 端口在启动前下发该参数，
++ * 让 AFE 加载带 TFA DSP 模块的拓扑。主线的默认拓扑能输出前三个
++ * 槽位，第四槽没有数据，监听 slot3 的 TFA9874 因此报 TDMERR。
++ */
++struct afe_param_id_set_topology_cfg {
++	u32	minor_version;
++	u32	topology_id;
+ } __packed;
+ 
+ struct q6afe_port {
+ 	wait_queue_head_t wait;
+ 	union afe_port_config port_cfg;
+-	struct afe_param_id_slot_mapping_cfg *scfg;
++	struct afe_param_id_slot_mapping_cfg_v2 *scfg;
+ 	struct aprv2_ibasic_rsp_result_t result;
+ 	int token;
+ 	int id;
+@@ -979,9 +1090,11 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 		}
+ 		switch (res->opcode) {
+ 		case AFE_PORT_CMD_SET_PARAM_V2:
++		case AFE_PORT_CMD_SET_PARAM_V3:
+ 		case AFE_PORT_CMD_DEVICE_STOP:
+ 		case AFE_PORT_CMD_DEVICE_START:
+ 		case AFE_SVC_CMD_SET_PARAM:
++		case AFE_SERVICE_CMD_SHARED_MEM_MAP_REGIONS:
+ 			port = q6afe_find_port(afe, hdr->token);
+ 			if (port) {
+ 				port->result = *res;
+@@ -998,6 +1111,18 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 		}
+ 	}
+ 		break;
++	case AFE_SERVICE_CMDRSP_SHARED_MEM_MAP_REGIONS:
++		/*
++		 * 映射成功的应答只带一个句柄，失败时走通用错误应答路径。
++		 * 这里把句柄交给等待方，并按命令号唤醒。
++		 */
++		if (data->payload_size < sizeof(u32))
++			return -EINVAL;
++		afe->mmap_handle = *(u32 *)data->payload;
++		afe->result.opcode = AFE_SERVICE_CMD_SHARED_MEM_MAP_REGIONS;
++		afe->result.status = 0;
++		wake_up(&afe->wait);
++		break;
+ 	case AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
+ 		afe->result.opcode = hdr->opcode;
+ 		afe->result.status = res->status;
+@@ -1123,11 +1248,16 @@ static int q6afe_port_set_param(struct q6afe_port *port, void *data,
+ 			       psize, port->token);
+ }
+ 
+-static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
++/*
++ * 原厂与下游驱动都用带实例标识的 V3 参数头下发端口参数，本机 ADSP
++ * 的 AFE 服务支持该版本。V3 的 payload_size 为 32 位，位置也从报头
++ * 后半段移到末尾。
++ */
++static int q6afe_port_set_param_v3(struct q6afe_port *port, void *data,
+ 				   int param_id, int module_id, int psize)
+ {
+-	struct afe_port_cmd_set_param_v2 *param;
+-	struct afe_port_param_data_v2 *pdata;
++	struct afe_port_cmd_set_param_v3 *param;
++	struct afe_port_param_data_v3 *pdata;
+ 	struct q6afe *afe = port->afe;
+ 	struct apr_pkt *pkt;
+ 	u16 port_id = port->id;
+@@ -1152,18 +1282,25 @@ static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
+ 	pkt->hdr.src_port = 0;
+ 	pkt->hdr.dest_port = 0;
+ 	pkt->hdr.token = port->token;
+-	pkt->hdr.opcode = AFE_PORT_CMD_SET_PARAM_V2;
++	pkt->hdr.opcode = AFE_PORT_CMD_SET_PARAM_V3;
+ 
+ 	param->port_id = port_id;
+-	param->payload_size = sizeof(*pdata) + psize;
++	param->reserved = 0;
+ 	param->payload_address_lsw = 0x00;
+ 	param->payload_address_msw = 0x00;
+ 	param->mem_map_handle = 0x00;
++	param->payload_size = sizeof(*pdata) + psize;
+ 	pdata->module_id = module_id;
++	pdata->instance_id = 0;
++	pdata->reserved = 0;
+ 	pdata->param_id = param_id;
+ 	pdata->param_size = psize;
+ 
+-	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_SET_PARAM_V2);
++	dev_dbg(afe->dev,
++		"setparam port=0x%x module=0x%x param=0x%x size=%d\n",
++		port_id, module_id, param_id, psize);
++
++	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_SET_PARAM_V3);
+ 	if (ret)
+ 		dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
+ 		       port_id, ret);
+@@ -1172,10 +1309,172 @@ static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
+ 	return ret;
+ }
+ 
++/*
++ * 把固件块复制进连续的 DMA 缓冲，再通过 AFE 服务的共享内存映射
++ * 命令得到 DSP 侧句柄。调用方随后在命令里给出物理地址与句柄，
++ * DSP 按该地址读取块内容。缓冲区在驱动生命周期内保持有效。
++ */
++static int q6afe_shared_mem_map(struct q6afe *afe,
++				struct q6afe_shared_mem *mem, const char *name)
++{
++	struct afe_svc_cmd_shared_mem_map_regions *cmd;
++	struct afe_shared_map_region_payload *region;
++	const struct firmware *fw;
++	struct apr_pkt *pkt;
++	int ret, pkt_size;
++
++	if (mem->mapped)
++		return 0;
++
++	/* 与 DSP 之间的共享内存地址高 32 位带 SMMU SID 编码 */
++	ret = q6core_smmu_sid(afe->dev, &mem->msw);
++	if (ret) {
++		dev_err(afe->dev, "%s SMMU SID unavailable %d\n", name, ret);
++		return ret;
++	}
++
++	ret = request_firmware(&fw, name, afe->dev);
++	if (ret) {
++		dev_err(afe->dev, "firmware %s unavailable %d\n", name, ret);
++		return ret;
++	}
++
++	mem->payload_size = fw->size;
++	mem->map_size = ALIGN(fw->size, SZ_4K);
++	/*
++	 * DSP 经 ADSP 的 SMMU 流访问这块内存，地址必须由 DMA API 分配，
++	 * IOMMU 才会为它建立映射。probe 中的 of_dma_configure() 已按设备
++	 * 树的 iommus 配置好流，这里拿到的 paddr 是 DSP 可翻译的 IOVA。
++	 */
++	mem->vaddr = dma_alloc_coherent(afe->dev, mem->map_size, &mem->paddr,
++					GFP_KERNEL);
++	if (!mem->vaddr) {
++		dev_err(afe->dev, "alloc %s failed, size %zu\n",
++			name, mem->map_size);
++		release_firmware(fw);
++		return -ENOMEM;
++	}
++	memcpy(mem->vaddr, fw->data, fw->size);
++	release_firmware(fw);
++
++	pkt_size = APR_HDR_SIZE + sizeof(*cmd) + sizeof(*region);
++	pkt = kzalloc(pkt_size, GFP_KERNEL);
++	if (!pkt) {
++		dma_free_coherent(afe->dev, mem->map_size, mem->vaddr,
++				  mem->paddr);
++		mem->vaddr = NULL;
++		return -ENOMEM;
++	}
++	cmd = (void *)pkt + APR_HDR_SIZE;
++	region = (void *)pkt + APR_HDR_SIZE + sizeof(*cmd);
++
++	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					   APR_HDR_LEN(APR_HDR_SIZE),
++					   APR_PKT_VER);
++	pkt->hdr.pkt_size = pkt_size;
++	pkt->hdr.token = AFE_CLK_TOKEN;
++	pkt->hdr.opcode = AFE_SERVICE_CMD_SHARED_MEM_MAP_REGIONS;
++
++	cmd->mem_pool_id = ADSP_MEMORY_MAP_SHMEM8_4K_POOL;
++	cmd->num_regions = 1;
++	cmd->property_flag = 0;
++
++	region->shm_addr_lsw = lower_32_bits(mem->paddr);
++	region->shm_addr_msw = mem->msw;
++	region->mem_size_bytes = mem->map_size;
++
++	afe->mmap_handle = 0;
++	ret = afe_apr_send_pkt(afe, pkt, NULL,
++			       AFE_SERVICE_CMD_SHARED_MEM_MAP_REGIONS);
++	kfree(pkt);
++	if (ret) {
++		dev_err(afe->dev, "map %s failed %d\n", name, ret);
++		dma_free_coherent(afe->dev, mem->map_size, mem->vaddr,
++				  mem->paddr);
++		mem->vaddr = NULL;
++		return ret;
++	}
++
++	mem->map_handle = afe->mmap_handle;
++	mem->mapped = true;
++	dev_info(afe->dev, "mapped %s size=%zu handle=0x%x\n",
++		 name, mem->payload_size, mem->map_handle);
++	return 0;
++}
++
++/*
++ * 把共享内存块作为带外 SET_PARAM_V3 下发。DSP 按报文里的地址直接
++ * 读取块内容，报文只给出长度，不追加参数头。
++ */
++static int q6afe_send_shm_block(struct q6afe_port *port,
++				struct q6afe_shared_mem *mem, const char *fw,
++				const char *name)
++{
++	struct q6afe *afe = port->afe;
++	struct afe_port_cmd_set_param_v3 *param;
++	struct apr_pkt *pkt;
++	int ret, pkt_size;
++
++	ret = q6afe_shared_mem_map(afe, mem, fw);
++	if (ret)
++		return ret;
++
++	pkt_size = APR_HDR_SIZE + sizeof(*param);
++	pkt = kzalloc(pkt_size, GFP_KERNEL);
++	if (!pkt)
++		return -ENOMEM;
++	param = (void *)pkt + APR_HDR_SIZE;
++
++	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					   APR_HDR_LEN(APR_HDR_SIZE),
++					   APR_PKT_VER);
++	pkt->hdr.pkt_size = pkt_size;
++	pkt->hdr.token = port->token;
++	pkt->hdr.opcode = AFE_PORT_CMD_SET_PARAM_V3;
++
++	param->port_id = port->id;
++	param->reserved = 0;
++	param->payload_address_lsw = lower_32_bits(mem->paddr);
++	param->payload_address_msw = mem->msw;
++	param->mem_map_handle = mem->map_handle;
++	param->payload_size = mem->payload_size;
++
++	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_SET_PARAM_V3);
++	kfree(pkt);
++	if (ret)
++		dev_err(afe->dev, "port 0x%x %s block failed %d\n",
++			port->id, name, ret);
++	else
++		dev_info(afe->dev, "port 0x%x %s %zu bytes ok\n",
++			 port->id, name, mem->payload_size);
++
++	return ret;
++}
++
++/*
++ * AFE_COMMON_RX 校准块（acdb 210、48 kHz）。块内已按实例标识参数头
++ * 逐条排列，带外发送时只给出块长度，不再追加参数头。
++ */
++static int q6afe_send_common_rx_cal(struct q6afe_port *port)
++{
++	return q6afe_send_shm_block(port, &port->afe->common_rx_mem,
++				    Q6AFE_FW_COMMON_RX, "AFE_COMMON_RX");
++}
++
++/*
++ * AFE_COMMON_TX 校准块（acdb 102、8 kHz、path 1）。原厂在 TX 端口
++ * 打开时下发，内容为 0x1000b912 与 0x1000b920 两个拓扑编号。
++ */
++static int q6afe_send_common_tx_cal(struct q6afe_port *port)
++{
++	return q6afe_send_shm_block(port, &port->afe->common_tx_mem,
++				    Q6AFE_FW_COMMON_TX, "AFE_COMMON_TX");
++}
++
+ static int q6afe_port_set_lpass_clock(struct q6afe_port *port,
+ 				 struct afe_clk_cfg *cfg)
+ {
+-	return q6afe_port_set_param_v2(port, cfg,
++	return q6afe_port_set_param_v3(port, cfg,
+ 				       AFE_PARAM_ID_LPAIF_CLK_CONFIG,
+ 				       AFE_MODULE_AUDIO_DEV_INTERFACE,
+ 				       sizeof(*cfg));
+@@ -1191,7 +1490,7 @@ static int q6afe_set_lpass_clock_v2(struct q6afe_port *port,
+ static int q6afe_set_digital_codec_core_clock(struct q6afe_port *port,
+ 					      struct afe_digital_clk_cfg *cfg)
+ {
+-	return q6afe_port_set_param_v2(port, cfg,
++	return q6afe_port_set_param_v3(port, cfg,
+ 				       AFE_PARAM_ID_INT_DIGITAL_CDC_CLK_CONFIG,
+ 				       AFE_MODULE_AUDIO_DEV_INTERFACE,
+ 				       sizeof(*cfg));
+@@ -1357,6 +1656,7 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port,
+ 			     struct q6afe_tdm_cfg *cfg)
+ {
+ 	union afe_port_config *pcfg = &port->port_cfg;
++	int i;
+ 
+ 	pcfg->tdm_cfg.tdm_cfg_minor_version = AFE_API_VERSION_TDM_CONFIG;
+ 	pcfg->tdm_cfg.num_channels = cfg->num_channels;
+@@ -1366,6 +1666,9 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port,
+ 	pcfg->tdm_cfg.sync_mode = cfg->sync_mode;
+ 	pcfg->tdm_cfg.sync_src = cfg->sync_src;
+ 	pcfg->tdm_cfg.nslots_per_frame = cfg->nslots_per_frame;
++	pcfg->tdm_cfg.ctrl_data_out_enable = cfg->data_out_enable;
++	pcfg->tdm_cfg.ctrl_invert_sync_pulse = cfg->invert_sync;
++	pcfg->tdm_cfg.ctrl_sync_data_delay = cfg->data_delay;
+ 
+ 	pcfg->tdm_cfg.slot_width = cfg->slot_width;
+ 	pcfg->tdm_cfg.slot_mask = cfg->slot_mask;
+@@ -1373,12 +1676,25 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port,
+ 	if (!port->scfg)
+ 		return;
+ 
+-	port->scfg->minor_version = AFE_API_VERSION_SLOT_MAPPING_CONFIG;
++	/*
++	 * 这颗 DSP 的 AFE 服务支持 slot mapping v2，原厂驱动在四通道 TDM
++	 * 上使用的就是 v2。v1 的偏移表只覆盖前三个槽位，第四槽没有数据，
++	 * 对应四颗功放中监听 slot3 的那一颗报 TDMERR。
++	 */
++	port->scfg->minor_version = AFE_API_VERSION_SLOT_MAPPING_CONFIG_V2;
+ 	port->scfg->num_channels = cfg->num_channels;
+-	port->scfg->bitwidth = cfg->bit_width;
++	/*
++	 * slot mapping 的 bitwidth 字段描述的是每个槽位的宽度，不是样本位宽，
++	 * 为 16/24/32 之一。DSP 用它校验 offset 数组的边界：填样本位宽 24 时，
++	 * 四槽帧只有 12 字节，offset 12 的第 4 通道落在边界外被丢弃，slot3
++	 * 因此没有数据。这里填槽宽 32，与原厂 S32_LE 通路的数值一致。
++	 */
++	port->scfg->bitwidth = cfg->slot_width;
+ 	port->scfg->data_align_type = cfg->data_align_type;
+-	memcpy(port->scfg->ch_mapping, cfg->ch_mapping,
+-			sizeof(u16) * AFE_PORT_MAX_AUDIO_CHAN_CNT);
++	for (i = 0; i < AFE_PORT_MAX_AUDIO_CHAN_CNT_V2; i++)
++		port->scfg->ch_mapping[i] =
++			(i < AFE_PORT_MAX_AUDIO_CHAN_CNT) ?
++			cfg->ch_mapping[i] : Q6AFE_CMAP_INVALID;
+ }
+ EXPORT_SYMBOL_GPL(q6afe_tdm_port_prepare);
+ 
+@@ -1404,7 +1720,7 @@ int afe_port_send_usb_dev_param(struct q6afe_port *port, int cardidx, int pcmidx
+ 
+ 	usb_dev.cfg_minor_version = AFE_API_MINOR_VERSION_USB_AUDIO_CONFIG;
+ 	usb_dev.dev_token = (cardidx << 16) | (pcmidx << 8);
+-	ret = q6afe_port_set_param_v2(port, &usb_dev,
++	ret = q6afe_port_set_param_v3(port, &usb_dev,
+ 				      AFE_PARAM_ID_USB_AUDIO_DEV_PARAMS,
+ 				      AFE_MODULE_AUDIO_DEV_INTERFACE,
+ 				      sizeof(usb_dev));
+@@ -1433,7 +1749,7 @@ static int afe_port_send_usb_params(struct q6afe_port *port, struct q6afe_usb_cf
+ 
+ 	lpcm_fmt.cfg_minor_version = AFE_API_MINOR_VERSION_USB_AUDIO_CONFIG;
+ 	lpcm_fmt.endian = pcfg->usb_cfg.endian;
+-	ret = q6afe_port_set_param_v2(port, &lpcm_fmt,
++	ret = q6afe_port_set_param_v3(port, &lpcm_fmt,
+ 				      AFE_PARAM_ID_USB_AUDIO_DEV_LPCM_FMT,
+ 				      AFE_MODULE_AUDIO_DEV_INTERFACE, sizeof(lpcm_fmt));
+ 	if (ret) {
+@@ -1444,7 +1760,7 @@ static int afe_port_send_usb_params(struct q6afe_port *port, struct q6afe_usb_cf
+ 
+ 	svc_int.cfg_minor_version = AFE_API_MINOR_VERSION_USB_AUDIO_CONFIG;
+ 	svc_int.svc_interval = pcfg->usb_cfg.service_interval;
+-	ret = q6afe_port_set_param_v2(port, &svc_int,
++	ret = q6afe_port_set_param_v3(port, &svc_int,
+ 				      AFE_PARAM_ID_USB_AUDIO_SVC_INTERVAL,
+ 				      AFE_MODULE_AUDIO_DEV_INTERFACE, sizeof(svc_int));
+ 	if (ret)
+@@ -1661,6 +1977,113 @@ void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
+ 		dma_cfg->active_channels_mask = (1 << cfg->num_channels) - 1;
+ }
+ EXPORT_SYMBOL_GPL(q6afe_cdc_dma_port_prepare);
++
++/*
++ * 两组 TFA DSP 配置，内容来自原厂真实播放的 APR 记录。原厂在端口
++ * 启动前发送一遍，端口启动后再补发一遍。
++ */
++static void q6afe_send_tfa_cfg(struct q6afe_port *port, const char *phase)
++{
++	static const u8 tfa_cfg[][9] = {
++		{ 0x00, 0x81, 0x05, 0x06, 0xf6, 0x35, 0x07, 0x35, 0xe7 },
++		{ 0x10, 0x81, 0x05, 0x06, 0xed, 0x69, 0x07, 0x38, 0xfe },
++	};
++	struct q6afe *afe = port->afe;
++	int ret, i;
++
++	for (i = 0; i < ARRAY_SIZE(tfa_cfg); i++) {
++		ret = q6afe_port_set_param_v3(port, (void *)tfa_cfg[i],
++					      AFE_PARAM_ID_TFADSP_RX_CFG,
++					      AFE_MODULE_ID_TFADSP_RX,
++					      sizeof(tfa_cfg[i]));
++		if (ret)
++			dev_err(afe->dev,
++				"AFE TFA cfg %d for port 0x%x failed %d\n",
++				i, port->id, ret);
++	}
++	dev_info(afe->dev, "port 0x%x TFA cfg (%s) done\n",
++		 port->id, phase);
++}
++
++/*
++ * 原厂扬声器通路的启动顺序：TFA DSP 配置、端口拓扑、AFE_COMMON_RX
++ * 校准块。端口拓扑与校准块都需要 AFE 侧先注册设备自定义拓扑表。
++ */
++static void q6afe_tdm_rx_tfa_start(struct q6afe_port *port)
++{
++	struct afe_param_id_set_topology_cfg topo = {
++		.minor_version = AFE_API_VERSION_TOPOLOGY_V1,
++		.topology_id = AFE_TOPOLOGY_ID_TFADSP_RX,
++	};
++	struct q6afe *afe = port->afe;
++	int ret;
++
++	q6afe_send_tfa_cfg(port, "pre-start");
++
++	ret = q6afe_port_set_param_v3(port, &topo, AFE_PARAM_ID_SET_TOPOLOGY,
++				      AFE_MODULE_AUDIO_DEV_INTERFACE,
++				      sizeof(topo));
++	if (ret)
++		dev_info(afe->dev, "port 0x%x topology 0x%x unavailable %d\n",
++			 port->id, topo.topology_id, ret);
++	else
++		dev_info(afe->dev, "port 0x%x topology 0x%x ok\n",
++			 port->id, topo.topology_id);
++
++	ret = q6afe_send_common_rx_cal(port);
++	if (ret)
++		dev_err(afe->dev,
++			"port 0x%x AFE_COMMON_RX failed %d\n",
++			port->id, ret);
++}
++
++/**
++ * q6afe_tdm_tx_vi_prepare() - 配置 PRI TDM TX 0 的 VI 反馈通路
++ * @port: 由采集流打开的 TX 端口实例
++ *
++ * 四颗 TFA9874 把电流检测样本放进 TDM 的发送槽位，LPASS 侧由
++ * PRI TDM TX 0（0x9001）采集（XML 只打开 `TDMCSE`，`TDMVSE` 为 0，
++ * 因此电压检测样本不发送）。原厂在端口打开时依次下发反馈通路配置
++ * （指向扬声器端口 0x9000）、端口拓扑 0x1000B909 与 AFE_COMMON_TX
++ * 校准块，之后才走通用的硬件延迟、TDM 配置、slot mapping 与启动。
++ *
++ * 这里的失败不判定为端口不可用：采集数据经 ADM 矩阵映射送到 ASM，
++ * 与反馈模块是否配置成功无关，因此逐条记录 DSP 应答后继续。
++ */
++static void q6afe_tdm_tx_vi_prepare(struct q6afe_port *port)
++{
++	struct afe_param_id_set_topology_cfg topo = {
++		.minor_version = AFE_API_VERSION_TOPOLOGY_V1,
++		.topology_id = AFE_TOPOLOGY_ID_TFADSP_TX,
++	};
++	/* 原厂报文 32 字节：minor 1、目标端口、4 通道与通道号 1 至 4 */
++	u32 fb_cfg[8] = { 1, AFE_PORT_ID_PRIMARY_TDM_RX, 4, 1, 2, 3, 4, 0 };
++	struct q6afe *afe = port->afe;
++	int ret;
++
++	ret = q6afe_port_set_param_v3(port, fb_cfg,
++				      AFE_PARAM_ID_FEEDBACK_PATH_CFG,
++				      AFE_MODULE_FEEDBACK, sizeof(fb_cfg));
++	if (ret)
++		dev_err(afe->dev, "port 0x%x feedback path cfg failed %d\n",
++			port->id, ret);
++	else
++		dev_info(afe->dev, "port 0x%x feedback path cfg ok\n",
++			 port->id);
++
++	ret = q6afe_port_set_param_v3(port, &topo, AFE_PARAM_ID_SET_TOPOLOGY,
++				      AFE_MODULE_AUDIO_DEV_INTERFACE,
++				      sizeof(topo));
++	if (ret)
++		dev_err(afe->dev, "port 0x%x topology 0x%x failed %d\n",
++			port->id, topo.topology_id, ret);
++	else
++		dev_info(afe->dev, "port 0x%x topology 0x%x ok\n",
++			 port->id, topo.topology_id);
++
++	q6afe_send_common_tx_cal(port);
++}
++
+ /**
+  * q6afe_port_start() - Start a afe port
+  *
+@@ -1678,7 +2101,48 @@ int q6afe_port_start(struct q6afe_port *port)
+ 	int pkt_size;
+ 	void *p;
+ 
+-	ret  = q6afe_port_set_param_v2(port, &port->port_cfg, param_id,
++	/*
++	 * 原厂扬声器通路的 TDM RX 端口先下发 TFA DSP 配置与端口拓扑，
++	 * 再下发硬件延迟、TDM 配置与 slot mapping。拓扑缺失时 DSP 用
++	 * 默认通路，第四个 TDM 槽位没有数据。
++	 */
++	if (port->id == AFE_PORT_ID_PRIMARY_TDM_RX)
++		q6afe_tdm_rx_tfa_start(port);
++
++	/* 反馈端口在通用配置之前下发反馈通路、拓扑与校准块 */
++	if (port->id == AFE_PORT_ID_PRIMARY_TDM_TX)
++		q6afe_tdm_tx_vi_prepare(port);
++
++	/*
++	 * 原厂的 TDM 启动序列先下发设备硬件延迟，再配置 TDM 与 slot
++	 * mapping。延迟值来自原厂播放报文，扬声器 RX 通路为 474 us，
++	 * TDM TX 反馈通路为 578 us。scfg 仅在 TDM 端口上分配，用它
++	 * 判断当前端口类型。
++	 */
++	if (port->scfg) {
++		struct afe_param_id_device_hw_delay_cfg hw_delay = {
++			.device_hw_delay_minor_version =
++				AFE_API_VERSION_DEVICE_HW_DELAY,
++			.delay_in_us =
++				(port->id == AFE_PORT_ID_PRIMARY_TDM_RX) ?
++				AFE_TDM_RX_HW_DELAY_US :
++				AFE_TDM_FEEDBACK_HW_DELAY_US,
++		};
++
++		ret = q6afe_port_set_param_v3(port, &hw_delay,
++					      AFE_PARAM_ID_DEVICE_HW_DELAY,
++					      AFE_MODULE_AUDIO_DEV_INTERFACE,
++					      sizeof(hw_delay));
++		if (ret) {
++			dev_err(afe->dev, "AFE hw delay for port 0x%x failed %d\n",
++				port_id, ret);
++			return ret;
++		}
++		dev_info(afe->dev, "port 0x%x hw delay %uus ok\n",
++			 port_id, hw_delay.delay_in_us);
++	}
++
++	ret  = q6afe_port_set_param_v3(port, &port->port_cfg, param_id,
+ 				       AFE_MODULE_AUDIO_DEV_INTERFACE,
+ 				       sizeof(port->port_cfg));
+ 	if (ret) {
+@@ -1688,9 +2152,10 @@ int q6afe_port_start(struct q6afe_port *port)
+ 	}
+ 
+ 	if (port->scfg) {
+-		ret  = q6afe_port_set_param_v2(port, port->scfg,
++		ret  = q6afe_port_set_param_v3(port, port->scfg,
+ 					AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG,
+-					AFE_MODULE_TDM, sizeof(*port->scfg));
++					AFE_MODULE_TDM,
++					sizeof(struct afe_param_id_slot_mapping_cfg_v2));
+ 		if (ret) {
+ 			dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
+ 			port_id, ret);
+@@ -1718,12 +2183,21 @@ int q6afe_port_start(struct q6afe_port *port)
+ 	start->port_id = port_id;
+ 
+ 	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_DEVICE_START);
+-	if (ret)
++	kfree(pkt);
++	if (ret) {
+ 		dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
+ 			port_id, ret);
++		return ret;
++	}
+ 
+-	kfree(pkt);
+-	return ret;
++	/*
++	 * 原厂在端口启动完成后补发一遍 TFA DSP 配置，使 TFA 模块在
++	 * 时钟已经运行的情况下重新接收参数。
++	 */
++	if (port->id == AFE_PORT_ID_PRIMARY_TDM_RX)
++		q6afe_send_tfa_cfg(port, "post-start");
++
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(q6afe_port_start);
+ 
+@@ -1921,6 +2395,26 @@ static int q6afe_probe(struct apr_device *adev)
+ {
+ 	struct q6afe *afe;
+ 	struct device *dev = &adev->dev;
++	int ret;
++
++	/*
++	 * q6afe 挂在 APR 自定义总线上，注册时不经过 of_dma_configure，
++	 * 因此没有 DMA 掩码，也没有按设备树建立 IOMMU 流。共享内存映射
++	 * 命令把地址交给 DSP，地址必须位于 SID 0x1801 的映射范围内；
++	 * 这里补上 DMA 配置，让 dma_alloc_coherent() 返回 DSP 能翻译的
++	 * 地址。设备树中的 iommus 属性提供流 ID。
++	 *
++	 * of_dma_configure() 会用 coherent_dma_mask 与上限做与运算，
++	 * APR 设备的该字段初始为 0，必须先把掩码设成 32 位，否则分配
++	 * 得到的掩码仍是 0，dma_alloc_coherent() 会拒绝请求。
++	 */
++	ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	ret = of_dma_configure(dev, dev->of_node, true);
++	if (ret)
++		return ret;
+ 
+ 	afe = devm_kzalloc(dev, sizeof(*afe), GFP_KERNEL);
+ 	if (!afe)
+diff --git a/sound/soc/qcom/qdsp6/q6afe.h b/sound/soc/qcom/qdsp6/q6afe.h
+index a29abe4ce..3360b38b4 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.h
++++ b/sound/soc/qcom/qdsp6/q6afe.h
+@@ -191,6 +191,9 @@ struct q6afe_tdm_cfg {
+ 	u16	nslots_per_frame;
+ 	u16	slot_width;
+ 	u16	slot_mask;
++	u16	data_out_enable;
++	u16	invert_sync;
++	u16	data_delay;
+ 	u32	data_align_type;
+ 	u16	ch_mapping[AFE_MAX_CHAN_COUNT];
+ };
+diff --git a/sound/soc/qcom/qdsp6/q6asm-dai.c b/sound/soc/qcom/qdsp6/q6asm-dai.c
+index 0eae8c6e4..b4ef002c8 100644
+--- a/sound/soc/qcom/qdsp6/q6asm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6asm-dai.c
+@@ -89,7 +89,9 @@ static const struct snd_pcm_hardware q6asm_dai_hardware_capture = {
+ 				SNDRV_PCM_INFO_INTERLEAVED |
+ 				SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME),
+ 	.formats =              (SNDRV_PCM_FMTBIT_S16_LE |
+-				SNDRV_PCM_FMTBIT_S24_LE),
++				SNDRV_PCM_FMTBIT_S24_LE |
++				SNDRV_PCM_FMTBIT_S24_3LE |
++				SNDRV_PCM_FMTBIT_S32_LE),
+ 	.rates =                SNDRV_PCM_RATE_8000_48000,
+ 	.rate_min =             8000,
+ 	.rate_max =             48000,
+@@ -111,7 +113,9 @@ static const struct snd_pcm_hardware q6asm_dai_hardware_playback = {
+ 				SNDRV_PCM_INFO_INTERLEAVED |
+ 				SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME),
+ 	.formats =              (SNDRV_PCM_FMTBIT_S16_LE |
+-				SNDRV_PCM_FMTBIT_S24_LE),
++				SNDRV_PCM_FMTBIT_S24_LE |
++				SNDRV_PCM_FMTBIT_S24_3LE |
++				SNDRV_PCM_FMTBIT_S32_LE),
+ 	.rates =                SNDRV_PCM_RATE_8000_192000,
+ 	.rate_min =             8000,
+ 	.rate_max =             192000,
+@@ -137,7 +141,9 @@ static const struct snd_pcm_hardware q6asm_dai_hardware_playback = {
+ 				  SNDRV_PCM_RATE_176400 |		\
+ 				  SNDRV_PCM_RATE_192000),		\
+ 			.formats = (SNDRV_PCM_FMTBIT_S16_LE |		\
+-					SNDRV_PCM_FMTBIT_S24_LE),	\
++					SNDRV_PCM_FMTBIT_S24_LE |	\
++					SNDRV_PCM_FMTBIT_S24_3LE |	\
++					SNDRV_PCM_FMTBIT_S32_LE),	\
+ 			.channels_min = 1,				\
+ 			.channels_max = 8,				\
+ 			.rate_min =     8000,				\
+@@ -149,7 +155,9 @@ static const struct snd_pcm_hardware q6asm_dai_hardware_playback = {
+ 				  SNDRV_PCM_RATE_12000 |		\
+ 				  SNDRV_PCM_RATE_24000),		\
+ 			.formats = (SNDRV_PCM_FMTBIT_S16_LE |		\
+-				    SNDRV_PCM_FMTBIT_S24_LE),		\
++				    SNDRV_PCM_FMTBIT_S24_LE |	\
++				    SNDRV_PCM_FMTBIT_S24_3LE |	\
++				    SNDRV_PCM_FMTBIT_S32_LE),	\
+ 			.channels_min = 1,				\
+ 			.channels_max = 4,				\
+ 			.rate_min =     8000,				\
+@@ -281,7 +289,8 @@ static int q6asm_dai_prepare(struct snd_soc_component *component,
+ 		ret = q6asm_media_format_block_multi_ch_pcm(
+ 				prtd->audio_client, prtd->stream_id,
+ 				runtime->rate, runtime->channels, NULL,
+-				prtd->bits_per_sample);
++				prtd->bits_per_sample,
++				snd_pcm_format_physical_width(runtime->format));
+ 	} else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+ 		ret = q6asm_enc_cfg_blk_pcm_format_support(prtd->audio_client,
+ 							   prtd->stream_id,
+@@ -484,6 +493,21 @@ static int q6asm_dai_hw_params(struct snd_soc_component *component,
+ 	case SNDRV_PCM_FORMAT_S24_LE:
+ 		prtd->bits_per_sample = 24;
+ 		break;
++	/*
++	 * 原厂 HAL 的前端是 3 字节打包的 24 bit（S24_3LE），ASM 的媒体
++	 * 格式因此按 24 bit 样本、24 bit 字长下发，ADM 的 bit_width 也
++	 * 为 24。这里把该格式加入播放通路，便于按原厂数值对照。
++	 */
++	case SNDRV_PCM_FORMAT_S24_3LE:
++		prtd->bits_per_sample = 24;
++		break;
++	case SNDRV_PCM_FORMAT_S32_LE:
++		/*
++		 * 原厂对 S32_LE 前端按 32 bit 样本、32 bit 字长通知 DSP，
++		 * 这里对齐该数值。
++		 */
++		prtd->bits_per_sample = 32;
++		break;
+ 	}
+ 
+ 	return 0;
+diff --git a/sound/soc/qcom/qdsp6/q6asm.c b/sound/soc/qcom/qdsp6/q6asm.c
+index 67e9ca188..052e32aed 100644
+--- a/sound/soc/qcom/qdsp6/q6asm.c
++++ b/sound/soc/qcom/qdsp6/q6asm.c
+@@ -28,6 +28,11 @@
+ #define ASM_DATA_CMD_EOS			0x00010BDB
+ #define ASM_DATA_EVENT_RENDERED_EOS		0x00010C1C
+ #define ASM_NULL_POPP_TOPOLOGY			0x00010C68
++/*
++ * 原厂驱动在 LEGACY_PCM_MODE 下把 ACDB 的 ASM 拓扑写入打开命令，
++ * 校准数据不可用时用该缺省值；主线此前固定发送 NONE。
++ */
++#define ASM_DEFAULT_POPP_TOPOLOGY		0x00010BE4
+ #define ASM_STREAM_CMD_FLUSH_READBUFS		0x00010C09
+ #define ASM_STREAM_CMD_SET_ENCDEC_PARAM		0x00010C10
+ #define ASM_STREAM_POSTPROC_TOPO_ID_NONE	0x00010C68
+@@ -39,6 +44,7 @@
+ #define ASM_PARAM_ID_ENCDEC_ENC_CFG_BLK_V2	0x00010DA3
+ #define ASM_SESSION_CMD_RUN_V2			0x00010DAA
+ #define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2	0x00010DA5
++#define ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V5	0x00013222
+ #define ASM_MEDIA_FMT_MP3			0x00010BE9
+ #define ASM_MEDIA_FMT_FLAC			0x00010C16
+ #define ASM_MEDIA_FMT_WMA_V9			0x00010DA8
+@@ -98,6 +104,25 @@ struct asm_multi_channel_pcm_fmt_blk_v2 {
+ 	u8 channel_mapping[PCM_MAX_NUM_CHANNEL];
+ } __packed;
+ 
++/*
++ * 扩展布局：在 V2 的 reserved 位置给出字长，并追加字节序、模式与
++ * 32 项通道映射。原厂驱动对 32 bit 样本走该布局，V2 布局会被 DSP
++ * 以 EINVAL 拒绝。
++ */
++#define PCM_MAX_NUM_CHANNEL_V8	32
++
++struct asm_multi_channel_pcm_fmt_blk_v5 {
++	struct asm_data_cmd_media_fmt_update_v2 fmt_blk;
++	u16 num_channels;
++	u16 bits_per_sample;
++	u32 sample_rate;
++	u16 is_signed;
++	u16 sample_word_size;
++	u16 endianness;
++	u16 mode;
++	u8 channel_mapping[PCM_MAX_NUM_CHANNEL_V8];
++} __packed;
++
+ struct asm_flac_fmt_blk_v2 {
+ 	struct asm_data_cmd_media_fmt_update_v2 fmt_blk;
+ 	u16 is_stream_info_present;
+@@ -952,14 +977,14 @@ int q6asm_open_write(struct audio_client *ac, uint32_t stream_id,
+ 	/* source endpoint : matrix */
+ 	open->sink_endpointype = ASM_END_POINT_DEVICE_MATRIX;
+ 	open->bits_per_sample = bits_per_sample;
+-	open->postprocopo_id = ASM_NULL_POPP_TOPOLOGY;
++	open->postprocopo_id = ASM_DEFAULT_POPP_TOPOLOGY;
+ 
+ 	switch (format) {
+ 	case SND_AUDIOCODEC_MP3:
+ 		open->dec_fmt_id = ASM_MEDIA_FMT_MP3;
+ 		break;
+ 	case FORMAT_LINEAR_PCM:
+-		open->dec_fmt_id = ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V2;
++		open->dec_fmt_id = ASM_MEDIA_FMT_MULTI_CHANNEL_PCM_V5;
+ 		break;
+ 	case SND_AUDIOCODEC_FLAC:
+ 		open->dec_fmt_id = ASM_MEDIA_FMT_FLAC;
+@@ -1093,11 +1118,11 @@ int q6asm_media_format_block_multi_ch_pcm(struct audio_client *ac,
+ 					  uint32_t stream_id,
+ 					  uint32_t rate, uint32_t channels,
+ 					  u8 channel_map[PCM_MAX_NUM_CHANNEL],
+-					  uint16_t bits_per_sample)
++					  uint16_t bits_per_sample,
++					  uint16_t sample_word_size)
+ {
+-	struct asm_multi_channel_pcm_fmt_blk_v2 *fmt;
++	struct asm_multi_channel_pcm_fmt_blk_v5 *fmt;
+ 	struct apr_pkt *pkt;
+-	u8 *channel_mapping;
+ 	void *p;
+ 	int rc, pkt_size;
+ 
+@@ -1117,13 +1142,14 @@ int q6asm_media_format_block_multi_ch_pcm(struct audio_client *ac,
+ 	fmt->bits_per_sample = bits_per_sample;
+ 	fmt->sample_rate = rate;
+ 	fmt->is_signed = 1;
+-
+-	channel_mapping = fmt->channel_mapping;
++	fmt->sample_word_size = sample_word_size;
++	fmt->endianness = 0;
++	fmt->mode = 0;
+ 
+ 	if (channel_map) {
+-		memcpy(channel_mapping, channel_map, PCM_MAX_NUM_CHANNEL);
++		memcpy(fmt->channel_mapping, channel_map, PCM_MAX_NUM_CHANNEL);
+ 	} else {
+-		if (q6dsp_map_channels(channel_mapping, channels)) {
++		if (q6dsp_map_channels(fmt->channel_mapping, channels)) {
+ 			dev_err(ac->dev, " map channels failed %d\n", channels);
+ 			rc = -EINVAL;
+ 			goto err;
+diff --git a/sound/soc/qcom/qdsp6/q6asm.h b/sound/soc/qcom/qdsp6/q6asm.h
+index 519e1b3a3..2cceb34a1 100644
+--- a/sound/soc/qcom/qdsp6/q6asm.h
++++ b/sound/soc/qcom/qdsp6/q6asm.h
+@@ -114,7 +114,8 @@ int q6asm_media_format_block_multi_ch_pcm(struct audio_client *ac,
+ 					  uint32_t stream_id,
+ 					  uint32_t rate, uint32_t channels,
+ 					  u8 channel_map[PCM_MAX_NUM_CHANNEL],
+-					  uint16_t bits_per_sample);
++					  uint16_t bits_per_sample,
++					  uint16_t sample_word_size);
+ int q6asm_stream_media_format_block_flac(struct audio_client *ac,
+ 					 uint32_t stream_id,
+ 					 struct q6asm_flac_cfg *cfg);
+diff --git a/sound/soc/qcom/qdsp6/q6core.c b/sound/soc/qcom/qdsp6/q6core.c
+index 49cfb32cd..7205ff00e 100644
+--- a/sound/soc/qcom/qdsp6/q6core.c
++++ b/sound/soc/qcom/qdsp6/q6core.c
+@@ -8,20 +8,94 @@
+ #include <linux/module.h>
+ #include <linux/sched.h>
+ #include <linux/of.h>
++#include <linux/of_device.h>
+ #include <linux/of_platform.h>
+ #include <linux/jiffies.h>
++#include <linux/sizes.h>
++#include <linux/dma-mapping.h>
++#include <linux/firmware.h>
+ #include <linux/soc/qcom/apr.h>
+ #include "q6core.h"
+ #include "q6dsp-errno.h"
+ 
+ #define ADSP_STATE_READY_TIMEOUT_MS    3000
+ #define Q6_READY_TIMEOUT_MS 100
++/* 拓扑模块加载涉及 DSP 侧的模块实例化，允许比服务查询更长的等待 */
++#define Q6_TOPO_LOAD_TIMEOUT_MS 1000
+ #define AVCS_CMD_ADSP_EVENT_GET_STATE		0x0001290C
+ #define AVCS_CMDRSP_ADSP_EVENT_GET_STATE	0x0001290D
+ #define AVCS_GET_VERSIONS       0x00012905
+ #define AVCS_GET_VERSIONS_RSP   0x00012906
+ #define AVCS_CMD_GET_FWK_VERSION	0x001292c
+ #define AVCS_CMDRSP_GET_FWK_VERSION	0x001292d
++#define AVCS_CMD_LOAD_TOPO_MODULES	0x0001296C
++
++/*
++ * 自定义拓扑表的注册命令。设备 ACDB 中的拓扑编号不在 DSP 的默认表里，
++ * 用户态 HAL 在打开音频通路前把整张表交给 CORE 注册；对应指令与载荷
++ * 格式来自原厂 techpack。
++ */
++#define AVCS_CMD_REGISTER_TOPOLOGIES		0x00012923
++#define AVCS_CMD_SHARED_MEM_MAP_REGIONS		0x00012924
++#define AVCS_CMDRSP_SHARED_MEM_MAP_REGIONS	0x00012925
++#define AVCS_CMD_SHARED_MEM_UNMAP_REGIONS	0x00012926
++#define AVCS_CMD_DEREGISTER_TOPOLOGIES		0x0001292a
++
++#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL		3
++#define AVCS_MODE_DEREGISTER_ALL_CUSTOM_TOPOLOGIES 2
++
++/*
++ * DSP 侧约定：共享内存地址的高 32 位携带 SMMU SID 的低 4 位。原厂
++ * msm_audio_ion 在返回地址时把 (sid << 32) 或上去，上行报文因此是
++ * lsw = IOVA、msw = SID 编码。本机 iommus 为 <&apps_smmu 0x1801 0x0>，
++ * 原厂 DT 用 qcom,smmu-sid-mask = <0xf> 拿到 1。主线使用 32 位 DMA
++ * 掩码，IOVA 不超过 4 GB，若沿用 upper_32_bits() 则 msw 恒为 0，DSP
++ * 会把这段 IOVA 当成物理地址使用。
++ */
++#define Q6CORE_SMMU_SID_MASK	0xF
++
++#define Q6CORE_FW_CUSTOM_TOPO \
++	"qcom/sm8250/dby-w09/audio/core_custom_topologies.bin"
++
++struct avcs_cmd_load_unload_topo_modules {
++	struct apr_hdr hdr;
++	u32 topology_id;
++} __packed;
++
++struct avcs_cmd_shared_mem_map_regions {
++	struct apr_hdr hdr;
++	u16 mem_pool_id;
++	u16 num_regions;
++	u32 property_flag;
++} __packed;
++
++struct avcs_shared_map_region_payload {
++	u32 shm_addr_lsw;
++	u32 shm_addr_msw;
++	u32 mem_size_bytes;
++} __packed;
++
++struct avcs_cmd_shared_mem_unmap_regions {
++	struct apr_hdr hdr;
++	u32 mem_map_handle;
++} __packed;
++
++struct avcs_cmd_register_topologies {
++	struct apr_hdr hdr;
++	u32 payload_addr_lsw;
++	u32 payload_addr_msw;
++	u32 mem_map_handle;
++	u32 payload_size;
++} __packed;
++
++struct avcs_cmd_deregister_topologies {
++	struct apr_hdr hdr;
++	u32 payload_addr_lsw;
++	u32 payload_addr_msw;
++	u32 mem_map_handle;
++	u32 payload_size;
++	u32 mode;
++} __packed;
+ 
+ struct avcs_svc_info {
+ 	uint32_t service_id;
+@@ -63,6 +137,16 @@ struct q6core {
+ 	bool get_state_supported;
+ 	bool get_version_supported;
+ 	bool is_version_requested;
++	/* 拓扑模块加载的应答状态，供 q6core_load_topo_modules() 等待 */
++	bool topo_load_done;
++	uint32_t topo_load_status;
++	/*
++	 * 自定义拓扑注册的应答状态。注册流程按注销、映射、注册、解映射
++	 * 四步推进，每步发送前清零，等待回调置位。
++	 */
++	bool topo_rsp_done;
++	uint32_t topo_rsp_status;
++	uint32_t topo_map_handle;
+ };
+ 
+ static struct q6core *g_core;
+@@ -93,6 +177,28 @@ static int q6core_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 				core->get_state_supported = false;
+ 			core->resp_received = true;
+ 			break;
++		case AVCS_CMD_LOAD_TOPO_MODULES:
++			/*
++			 * 该命令的应答只用来得到 DSP 状态码。DSP 返回 0 表示
++			 * 拓扑模块已在 DSP 侧注册，非零表示拓扑表缺失。
++			 */
++			core->topo_load_status = result->status;
++			core->topo_load_done = true;
++			wake_up(&core->wait);
++			break;
++		case AVCS_CMD_DEREGISTER_TOPOLOGIES:
++		case AVCS_CMD_SHARED_MEM_MAP_REGIONS:
++		case AVCS_CMD_SHARED_MEM_UNMAP_REGIONS:
++		case AVCS_CMD_REGISTER_TOPOLOGIES:
++			/*
++			 * 注册流程的四个步骤共用一组等待标记。映射成功时
++			 * DSP 返回 AVCS_CMDRSP_SHARED_MEM_MAP_REGIONS，映射
++			 * 失败则以基本应答报告状态；其余三步只有基本应答。
++			 */
++			core->topo_rsp_status = result->status;
++			core->topo_rsp_done = true;
++			wake_up(&core->wait);
++			break;
+ 		}
+ 		break;
+ 	}
+@@ -136,6 +242,20 @@ static int q6core_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+ 
+ 		core->resp_received = true;
+ 		break;
++	case AVCS_CMDRSP_SHARED_MEM_MAP_REGIONS:
++		/*
++		 * 映射成功的应答只携带 map handle，状态由 handle 是否为
++		 * 零体现；映射失败走基本应答，由上面的分支记录。
++		 */
++		if (data->payload_size < sizeof(uint32_t)) {
++			dev_err(&adev->dev, "map response too short: %d\n",
++				data->payload_size);
++			return -EINVAL;
++		}
++		core->topo_map_handle = *(uint32_t *)data->payload;
++		core->topo_rsp_done = true;
++		wake_up(&core->wait);
++		break;
+ 	default:
+ 		dev_err(&adev->dev, "Message id from adsp core svc: 0x%x\n",
+ 			hdr->opcode);
+@@ -293,6 +413,373 @@ int q6core_get_svc_api_info(int svc_id, struct q6core_svc_api_info *ainfo)
+ }
+ EXPORT_SYMBOL_GPL(q6core_get_svc_api_info);
+ 
++/*
++ * 原厂在打开扬声器通路的 ADM 拓扑前，先让 CORE 加载 0x11000003 对应的
++ * 拓扑模块。该编号来自 ACDB 的全局拓扑表，模块集合包含扬声器保护与
++ * 四声道处理，缺少时 ADM 只能使用默认拓扑。
++ */
++int q6core_load_topo_modules(u32 topology_id)
++{
++	struct avcs_cmd_load_unload_topo_modules cmd = { };
++	struct q6core *core = g_core;
++	int ret;
++
++	if (!core)
++		return -ENODEV;
++
++	cmd.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					  APR_HDR_LEN(APR_HDR_SIZE),
++					  APR_PKT_VER);
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = AVCS_CMD_LOAD_TOPO_MODULES;
++	cmd.topology_id = topology_id;
++
++	mutex_lock(&core->lock);
++	core->topo_load_done = false;
++	core->topo_load_status = 0;
++
++	ret = apr_send_pkt(core->adev, (struct apr_pkt *)&cmd);
++	if (ret < 0) {
++		mutex_unlock(&core->lock);
++		return ret;
++	}
++
++	ret = wait_event_timeout(core->wait, core->topo_load_done,
++				 msecs_to_jiffies(Q6_TOPO_LOAD_TIMEOUT_MS));
++	if (!ret) {
++		dev_err(&core->adev->dev, "load topology 0x%x timed out\n",
++			topology_id);
++		mutex_unlock(&core->lock);
++		return -ETIMEDOUT;
++	}
++
++	ret = core->topo_load_status;
++	mutex_unlock(&core->lock);
++
++	if (ret) {
++		dev_err(&core->adev->dev,
++			"load topology 0x%x rejected, status %d\n",
++			topology_id, ret);
++		return -EIO;
++	}
++
++	dev_info(&core->adev->dev, "load topology 0x%x accepted\n",
++		 topology_id);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6core_load_topo_modules);
++
++/*
++ * 校验拓扑表长度与条目是否吻合。格式为 u32 count，随后每条
++ * { u32 type; u32 topology_id; u32 version; u32 num_modules;
++ *   (u32 module_id, u32 attr) * num_modules }。
++ * 长度对不上说明固件不是该设备采集的那份，直接拒绝发送。
++ */
++static int q6core_check_custom_topo(const u8 *data, size_t size, u32 *count_out)
++{
++	size_t off = sizeof(u32);
++	u32 count, i;
++
++	if (size < sizeof(u32))
++		return -EINVAL;
++
++	memcpy(&count, data, sizeof(count));
++	if (!count || count > (size - off) / (4 * sizeof(u32)))
++		return -EINVAL;
++
++	for (i = 0; i < count; i++) {
++		u32 entry[4], num_modules;
++
++		if (size - off < sizeof(entry))
++			return -EINVAL;
++		memcpy(entry, data + off, sizeof(entry));
++		off += sizeof(entry);
++
++		num_modules = entry[3];
++		if (num_modules > (size - off) / (2 * sizeof(u32)))
++			return -EINVAL;
++		off += num_modules * 2 * sizeof(u32);
++	}
++
++	if (off != size)
++		return -EINVAL;
++
++	*count_out = count;
++	return 0;
++}
++
++/**
++ * q6core_smmu_sid() - 得到上行报文里的 SMMU SID 编码
++ * @dev: 参与 DSP 通信的 APR 服务设备
++ * @sid: 输出的 SID 编码，写入共享内存地址的高 32 位
++ *
++ * 与原厂 msm_audio_ion_probe() 的做法一致：从 iommus 首项读 SID，再
++ * 截出低 4 位（原厂设备树的 qcom,smmu-sid-mask 为 0xf）。DSP 用地址
++ * 高 32 位判定共享内存经 SMMU 翻译，因此映射命令与所有带外载荷都要
++ * 填同一个值。
++ *
++ * Return: 成功返回 0，失败返回负错误码。
++ */
++int q6core_smmu_sid(struct device *dev, u32 *sid)
++{
++	struct of_phandle_args spec;
++	int ret;
++
++	ret = of_parse_phandle_with_args(dev->of_node, "iommus",
++					 "#iommu-cells", 0, &spec);
++	if (ret)
++		return ret;
++
++	*sid = spec.args[0] & Q6CORE_SMMU_SID_MASK;
++	of_node_put(spec.np);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6core_smmu_sid);
++
++/**
++ * q6core_register_custom_topologies() - 注册设备 ACDB 的自定义拓扑表
++ *
++ * 扬声器通路使用的拓扑编号不在 DSP 的默认表内。原厂由用户态 HAL 把整张
++ * 拓扑表放进 ION 缓冲后经 CORE 注册，这里改由驱动读取同一份字节。流程
++ * 与顺序照搬原厂：注销全部自定义拓扑、映射缓冲、注册、解映射。注册完成
++ * 后 DSP 已复制表项，缓冲可以释放。
++ *
++ * Return: 成功返回 0，失败返回负错误码。
++ */
++int q6core_register_custom_topologies(void)
++{
++	struct q6core *core = g_core;
++	struct avcs_cmd_deregister_topologies dereg = { };
++	struct avcs_cmd_shared_mem_map_regions *map;
++	struct avcs_shared_map_region_payload *region;
++	struct avcs_cmd_register_topologies reg = { };
++	struct avcs_cmd_shared_mem_unmap_regions unmap = { };
++	const struct firmware *fw;
++	struct device *dev;
++	dma_addr_t paddr;
++	void *vaddr;
++	size_t map_size, payload_size;
++	u32 count, handle = 0, sid;
++	int ret, send_ret, pkt_size;
++
++	if (!core)
++		return -ENODEV;
++
++	dev = &core->adev->dev;
++
++	/*
++	 * DSP 经音频服务的 SMMU 流访问主机内存。设备树缺少 iommus 时
++	 * dma_alloc_coherent() 给出的是 CPU 物理地址，DSP 侧无法翻译；
++	 * 这里直接拒绝，避免重演上下文错误。
++	 */
++	if (!device_iommu_mapped(dev)) {
++		dev_err(dev, "no IOMMU stream for CORE topologies\n");
++		return -ENODEV;
++	}
++
++	ret = q6core_smmu_sid(dev, &sid);
++	if (ret) {
++		dev_err(dev, "CORE SMMU SID unavailable %d\n", ret);
++		return ret;
++	}
++
++	ret = request_firmware(&fw, Q6CORE_FW_CUSTOM_TOPO, dev);
++	if (ret) {
++		dev_err(dev, "firmware %s unavailable %d\n",
++			Q6CORE_FW_CUSTOM_TOPO, ret);
++		return ret;
++	}
++
++	ret = q6core_check_custom_topo(fw->data, fw->size, &count);
++	if (ret) {
++		dev_err(dev, "topology table malformed, size %zu\n", fw->size);
++		release_firmware(fw);
++		return ret;
++	}
++
++	payload_size = fw->size;
++	map_size = ALIGN(fw->size, SZ_4K);
++	vaddr = dma_alloc_coherent(dev, map_size, &paddr, GFP_KERNEL);
++	if (!vaddr) {
++		dev_err(dev, "alloc topology table failed, size %zu\n",
++			map_size);
++		release_firmware(fw);
++		return -ENOMEM;
++	}
++	memcpy(vaddr, fw->data, fw->size);
++	release_firmware(fw);
++
++	pkt_size = sizeof(*map) + sizeof(*region);
++	map = kzalloc(pkt_size, GFP_KERNEL);
++	if (!map) {
++		ret = -ENOMEM;
++		goto free_buf;
++	}
++	region = (void *)(map + 1);
++
++	map->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					   APR_HDR_LEN(APR_HDR_SIZE),
++					   APR_PKT_VER);
++	map->hdr.pkt_size = pkt_size;
++	map->hdr.opcode = AVCS_CMD_SHARED_MEM_MAP_REGIONS;
++	map->mem_pool_id = ADSP_MEMORY_MAP_SHMEM8_4K_POOL;
++	map->num_regions = 1;
++	map->property_flag = 0;
++	/*
++	 * 高 32 位放 SID 编码而非地址高位：DSP 用它判定这段缓冲由 SMMU
++	 * 翻译。原厂在映射与注册两条命令里都填这个值。
++	 */
++	region->shm_addr_lsw = lower_32_bits(paddr);
++	region->shm_addr_msw = sid;
++	region->mem_size_bytes = map_size;
++
++	mutex_lock(&core->lock);
++
++	/* 1. 注销全部自定义拓扑。与原厂一致，该步的结果只记录。 */
++	dereg.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					    APR_HDR_LEN(APR_HDR_SIZE),
++					    APR_PKT_VER);
++	dereg.hdr.pkt_size = sizeof(dereg);
++	dereg.hdr.opcode = AVCS_CMD_DEREGISTER_TOPOLOGIES;
++	dereg.mode = AVCS_MODE_DEREGISTER_ALL_CUSTOM_TOPOLOGIES;
++
++	core->topo_rsp_done = false;
++	core->topo_rsp_status = 0;
++
++	ret = apr_send_pkt(core->adev, (struct apr_pkt *)&dereg);
++	if (ret < 0) {
++		dev_err(dev, "CORE deregister send failed %d\n", ret);
++		ret = -EIO;
++		goto unlock;
++	}
++
++	ret = wait_event_timeout(core->wait, core->topo_rsp_done,
++				 msecs_to_jiffies(Q6_TOPO_LOAD_TIMEOUT_MS));
++	if (!ret) {
++		dev_warn(dev, "CORE deregister timed out\n");
++	} else {
++		dev_info(dev, "CORE deregistered topologies, status %u\n",
++			 core->topo_rsp_status);
++	}
++
++	/* 2. 映射拓扑表缓冲，得到 DSP 侧的句柄 */
++	core->topo_rsp_done = false;
++	core->topo_rsp_status = 0;
++	core->topo_map_handle = 0;
++
++	ret = apr_send_pkt(core->adev, (struct apr_pkt *)map);
++	if (ret < 0) {
++		dev_err(dev, "CORE map send failed %d\n", ret);
++		ret = -EIO;
++		goto unlock;
++	}
++
++	ret = wait_event_timeout(core->wait, core->topo_rsp_done,
++				 msecs_to_jiffies(Q6_TOPO_LOAD_TIMEOUT_MS));
++	if (!ret) {
++		dev_err(dev, "CORE map timed out, paddr %pad size %zu\n",
++			&paddr, map_size);
++		ret = -ETIMEDOUT;
++		goto unlock;
++	}
++
++	handle = core->topo_map_handle;
++	if (!handle) {
++		dev_err(dev, "CORE map rejected, status %u\n",
++			core->topo_rsp_status);
++		ret = -EIO;
++		goto unlock;
++	}
++
++	dev_info(dev, "CORE topology table mapped size=%zu handle=0x%x\n",
++		 map_size, handle);
++
++	/* 3. 注册拓扑表，应答状态为 0 表示 DSP 已接收 */
++	reg.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					  APR_HDR_LEN(APR_HDR_SIZE),
++					  APR_PKT_VER);
++	reg.hdr.pkt_size = sizeof(reg);
++	reg.hdr.opcode = AVCS_CMD_REGISTER_TOPOLOGIES;
++	reg.payload_addr_lsw = lower_32_bits(paddr);
++	/* 与映射命令一致：高 32 位是 SID 编码 */
++	reg.payload_addr_msw = sid;
++	reg.mem_map_handle = handle;
++	reg.payload_size = payload_size;
++
++	core->topo_rsp_done = false;
++	core->topo_rsp_status = 0;
++
++	ret = apr_send_pkt(core->adev, (struct apr_pkt *)&reg);
++	if (ret < 0) {
++		dev_err(dev, "CORE register send failed %d\n", ret);
++		ret = -EIO;
++		goto unmap;
++	}
++
++	ret = wait_event_timeout(core->wait, core->topo_rsp_done,
++				 msecs_to_jiffies(Q6_TOPO_LOAD_TIMEOUT_MS));
++	if (!ret) {
++		dev_err(dev, "CORE register timed out\n");
++		ret = -ETIMEDOUT;
++		goto unmap;
++	}
++
++	if (core->topo_rsp_status) {
++		dev_err(dev, "CORE register rejected, status %u\n",
++			core->topo_rsp_status);
++		ret = -EIO;
++		goto unmap;
++	}
++
++	dev_info(dev, "CORE registered %u topologies, %zu bytes\n",
++		 count, payload_size);
++	ret = 0;
++
++	/* 4. 解映射。注册完成时 DSP 已复制表项，缓冲不再需要。 */
++unmap:
++	unmap.hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					    APR_HDR_LEN(APR_HDR_SIZE),
++					    APR_PKT_VER);
++	unmap.hdr.pkt_size = sizeof(unmap);
++	unmap.hdr.opcode = AVCS_CMD_SHARED_MEM_UNMAP_REGIONS;
++	unmap.mem_map_handle = handle;
++
++	core->topo_rsp_done = false;
++	core->topo_rsp_status = 0;
++
++	send_ret = apr_send_pkt(core->adev, (struct apr_pkt *)&unmap);
++	if (send_ret < 0) {
++		dev_err(dev, "CORE unmap send failed\n");
++		if (!ret)
++			ret = -EIO;
++		goto unlock;
++	}
++
++	if (!wait_event_timeout(core->wait, core->topo_rsp_done,
++				msecs_to_jiffies(Q6_TOPO_LOAD_TIMEOUT_MS))) {
++		dev_err(dev, "CORE unmap timed out\n");
++		if (!ret)
++			ret = -ETIMEDOUT;
++		goto unlock;
++	}
++
++	if (core->topo_rsp_status) {
++		dev_err(dev, "CORE unmap rejected, status %u\n",
++			core->topo_rsp_status);
++		if (!ret)
++			ret = -EIO;
++	}
++
++unlock:
++	mutex_unlock(&core->lock);
++	kfree(map);
++free_buf:
++	dma_free_coherent(dev, map_size, vaddr, paddr);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6core_register_custom_topologies);
++
+ /**
+  * q6core_is_adsp_ready() - Get status of adsp
+  *
+@@ -327,11 +814,29 @@ EXPORT_SYMBOL_GPL(q6core_is_adsp_ready);
+ 
+ static int q6core_probe(struct apr_device *adev)
+ {
++	struct device *dev = &adev->dev;
++	int ret;
++
++	/*
++	 * CORE 与 q6afe、q6adm 一样挂在 APR 总线上，注册时不经过
++	 * of_dma_configure。自定义拓扑表经共享内存交给 DSP，地址必须
++	 * 由 DMA API 分配才能落在音频服务的 SMMU 流内。这里按设备树的
++	 * iommus 补上 DMA 配置；掩码先设为 32 位，否则
++	 * dma_alloc_coherent() 会因掩码为零拒绝请求。
++	 */
++	ret = dma_coerce_mask_and_coherent(dev, DMA_BIT_MASK(32));
++	if (ret)
++		return ret;
++
++	ret = of_dma_configure(dev, dev->of_node, true);
++	if (ret)
++		return ret;
++
+ 	g_core = kzalloc(sizeof(*g_core), GFP_KERNEL);
+ 	if (!g_core)
+ 		return -ENOMEM;
+ 
+-	dev_set_drvdata(&adev->dev, g_core);
++	dev_set_drvdata(dev, g_core);
+ 
+ 	mutex_init(&g_core->lock);
+ 	g_core->adev = adev;
+diff --git a/sound/soc/qcom/qdsp6/q6core.h b/sound/soc/qcom/qdsp6/q6core.h
+index 4105b1d73..d9d8c039e 100644
+--- a/sound/soc/qcom/qdsp6/q6core.h
++++ b/sound/soc/qcom/qdsp6/q6core.h
+@@ -9,7 +9,12 @@ struct q6core_svc_api_info {
+ 	uint32_t api_branch_version;
+ };
+ 
++struct device;
++
+ bool q6core_is_adsp_ready(void);
++int q6core_smmu_sid(struct device *dev, u32 *sid);
+ int q6core_get_svc_api_info(int svc_id, struct q6core_svc_api_info *ainfo);
++int q6core_load_topo_modules(u32 topology_id);
++int q6core_register_custom_topologies(void);
+ 
+ #endif /* __Q6CORE_H__ */
+diff --git a/sound/soc/qcom/qdsp6/q6routing.c b/sound/soc/qcom/qdsp6/q6routing.c
+index f49243daa..8ac5529ce 100644
+--- a/sound/soc/qcom/qdsp6/q6routing.c
++++ b/sound/soc/qcom/qdsp6/q6routing.c
+@@ -22,6 +22,7 @@
+ #include "q6afe.h"
+ #include "q6asm.h"
+ #include "q6adm.h"
++#include "q6core.h"
+ #include "q6routing.h"
+ 
+ #define DRV_NAME "q6routing-component"
+@@ -348,6 +349,46 @@ struct msm_routing_data {
+ 
+ static struct msm_routing_data *routing_data;
+ 
++/*
++ * 设备自定义拓扑只注册一次。AFE 的 TFA 拓扑与 ADM 的 0x11000003
++ * 均来自设备 ACDB，DSP 默认拓扑表没有对应编号。CORE 注册完整张
++ * 拓扑表后，0x11000003 的模块集合才能加载。注册失败时不标记完成，
++ * 下一次 hw_params 重试，便于补齐固件后直接重开播放。
++ */
++static bool speaker_topo_ready;
++static u32 speaker_topology = NULL_COPP_TOPOLOGY;
++
++static void routing_speaker_topo_init(struct device *dev)
++{
++	int ret;
++
++	if (speaker_topo_ready)
++		return;
++
++	/*
++	 * 自定义拓扑表必须先注册，DSP 才认识 0x11000003；原厂由音频
++	 * HAL 在播放前经 CORE_CUSTOM_TOPOLOGIES 校准块完成这一步。
++	 */
++	ret = q6core_register_custom_topologies();
++	if (ret) {
++		dev_err(dev, "CORE topology registration failed %d\n", ret);
++		return;
++	}
++
++	ret = q6core_load_topo_modules(0x11000003);
++	if (ret)
++		dev_warn(dev,
++			 "CORE load 0x11000003 failed %d, still trying ADM open\n",
++			 ret);
++
++	/*
++	 * 只有 CORE 加载过模块集合后才切换到自定义 ADM 拓扑，
++	 * 否则 DSP 打开 0x11000003 会落在缺少模块的通路上。
++	 */
++	speaker_topology = 0x11000003;
++	speaker_topo_ready = true;
++}
++
+ /**
+  * q6routing_stream_open() - Register a new stream for route setup
+  *
+@@ -361,7 +402,7 @@ static struct msm_routing_data *routing_data;
+ int q6routing_stream_open(int fedai_id, int perf_mode,
+ 			   int stream_id, int stream_type)
+ {
+-	int j, topology, num_copps = 0;
++	int j, topology, num_copps = 0, ret;
+ 	struct route_payload payload;
+ 	struct q6copp *copp;
+ 	int copp_idx;
+@@ -391,15 +432,38 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
+ 
+ 	payload.num_copps = 0; /* only RX needs to use payload */
+ 	topology = NULL_COPP_TOPOLOGY;
++	/*
++	 * 扬声器通路使用 ACDB 中的自定义 ADM 拓扑 0x11000003，该拓扑
++	 * 包含 MFC、音量与重采样模块。拓扑表在 hw_params 阶段已经注册，
++	 * 这里直接按该编号打开；DSP 拒绝时退回默认拓扑，保持播放通路
++	 * 可用，同时在日志中留下失败记录。
++	 */
++	if (session->port_id == PRIMARY_TDM_RX_0)
++		topology = speaker_topology;
++
+ 	copp = q6adm_open(routing_data->dev, session->port_id,
+ 			      session->path_type, session->sample_rate,
+ 			      session->channels, topology, perf_mode,
+ 			      session->bits_per_sample, 0, 0);
+ 
++	if (IS_ERR_OR_NULL(copp) && topology != NULL_COPP_TOPOLOGY) {
++		dev_warn(routing_data->dev,
++			 "ADM open topology 0x%x failed, fallback\n", topology);
++		topology = NULL_COPP_TOPOLOGY;
++		copp = q6adm_open(routing_data->dev, session->port_id,
++				  session->path_type, session->sample_rate,
++				  session->channels, topology, perf_mode,
++				  session->bits_per_sample, 0, 0);
++	}
++
+ 	if (IS_ERR_OR_NULL(copp)) {
+ 		mutex_unlock(&routing_data->lock);
+ 		return -EINVAL;
+ 	}
++	dev_info(routing_data->dev,
++		 "ADM opened port=%d topology=0x%x ch=%d bw=%d\n",
++		 session->port_id, topology, session->channels,
++		 session->bits_per_sample);
+ 
+ 	copp_idx = q6adm_get_copp_id(copp);
+ 	set_bit(copp_idx, &session->copp_map);
+@@ -414,8 +478,20 @@ int q6routing_stream_open(int fedai_id, int perf_mode,
+ 	if (num_copps) {
+ 		payload.num_copps = num_copps;
+ 		payload.session_id = stream_id;
+-		q6adm_matrix_map(routing_data->dev, session->path_type,
+-				 payload, perf_mode);
++		ret = q6adm_matrix_map(routing_data->dev, session->path_type,
++				       payload, perf_mode);
++		dev_info(routing_data->dev, "matrix map ret=%d\n", ret);
++	}
++
++	/*
++	 * 原厂在矩阵映射之后才下发 ADM 的 AUDPROC 与 AUDVOL 数据块，
++	 * 两块决定 MFC 输出格式与四声道的混音权重。
++	 */
++	if (session->port_id == PRIMARY_TDM_RX_0) {
++		ret = q6adm_send_pp_cals(routing_data->dev, copp);
++		if (ret)
++			dev_err(routing_data->dev,
++				"ADM PP blocks failed %d\n", ret);
+ 	}
+ 	mutex_unlock(&routing_data->lock);
+ 
+@@ -1072,11 +1148,24 @@ static int routing_hw_params(struct snd_soc_component *component,
+ 
+ 	session = &data->port_data[be_id];
+ 
++	/*
++	 * 扬声器通路在首次配置参数时完成拓扑注册与模块加载：hw_params
++	 * 早于 prepare，AFE 端口启动与 ADM 打开都发生在其后。
++	 */
++	if (be_id == PRIMARY_TDM_RX_0)
++		routing_speaker_topo_init(component->dev);
++
+ 	mutex_lock(&data->lock);
+ 
+ 	session->path_type = path_type;
+ 	session->sample_rate = params_rate(params);
+ 	session->channels = params_channels(params);
++	/*
++	 * 扬声器 TDM 的 ALSA 前端是 2 声道，ADM 需要按 4 声道打开，
++	 * 由 DSP 的混音矩阵把立体声扩展到四个 TDM 槽位。
++	 */
++	if (be_id == PRIMARY_TDM_RX_0)
++		session->channels = 4;
+ 
+ 	switch (params_format(params)) {
+ 	case SNDRV_PCM_FORMAT_S16_LE:
+@@ -1085,10 +1174,26 @@ static int routing_hw_params(struct snd_soc_component *component,
+ 	case SNDRV_PCM_FORMAT_S24_LE:
+ 			session->bits_per_sample = 24;
+ 		break;
++	case SNDRV_PCM_FORMAT_S32_LE:
++			session->bits_per_sample = 32;
++		break;
+ 	default:
+ 		break;
+ 	}
+ 
++	/*
++	 * 原厂 ADM 打开扬声器通路时 bit_width 为 24（#25 的报文
++	 * ADM_CMD_DEVICE_OPEN_V8 中该字段为 0x18），AFE 端口的 TDM
++	 * 槽宽仍为 32。这里按原厂数值，与 32 位槽宽并行。
++	 */
++	if (be_id == PRIMARY_TDM_RX_0)
++		session->bits_per_sample = 24;
++
++	dev_dbg(component->dev,
++		"routing hw_params be=0x%x ch=%u rate=%u session_ch=%d bps=%d\n",
++		be_id, params_channels(params), params_rate(params),
++		session->channels, session->bits_per_sample);
++
+ 	mutex_unlock(&data->lock);
+ 	return 0;
+ }
+diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
+index ce5b00592..081828d15 100644
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -17,9 +17,33 @@
+ #include "sdw.h"
+ 
+ #define MI2S_BCLK_RATE		1536000
++/* 扬声器 TDM：48 kHz × 4 slot × 32 bit */
++#define TDM_IBIT_RATE		6144000
++#define TDM_SLOTS		4
++#define TDM_SLOT_WIDTH		32
++#define TDM_SLOT_MASK		GENMASK(TDM_SLOTS - 1, 0)
++/* WCD938x 的 ADC1..4 各占 TX 侧一个通道 */
++#define WCD_TX_CHANNELS		4
++
++/*
++ * 播放数据的声道 i 放到 TDM 的 slot i。四颗功放各自监听一个 slot，
++ * 主机只负责把 4 声道 PCM 排到这条数据线上；反馈采集端口与它处于
++ * 同一个帧，两个方向共用这张表。
++ *
++ * AFE 的槽位映射参数按字节记录每个声道的起始位置，32 bit 槽宽下一个
++ * 槽占 4 字节，因此这里给出 0、4、8、12。实机传入 0、1、2、3 时 DSP
++ * 返回 EBADPARAM，端口无法启动。
++ */
++static const unsigned int sm8250_tdm_slots[TDM_SLOTS] = {
++	0, TDM_SLOT_WIDTH / 8, 2 * (TDM_SLOT_WIDTH / 8), 3 * (TDM_SLOT_WIDTH / 8),
++};
+ 
+ struct sm8250_snd_data {
+ 	bool stream_prepared[AFE_PORT_MAX];
++	/* PRI TDM 的位时钟是帧级资源，两个方向共用，任一方向打开就保持 */
++	bool tdm_playback_on;
++	bool tdm_capture_on;
++	bool tdm_ibit_on;
+ 	struct snd_soc_card *card;
+ 	struct sdw_stream_runtime *sruntime[AFE_PORT_MAX];
+ 	struct snd_soc_jack jack;
+@@ -59,6 +83,7 @@ static void sm8250_snd_exit(struct snd_soc_pcm_runtime *rtd)
+ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+ 				     struct snd_pcm_hw_params *params)
+ {
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+ 	struct snd_interval *rate = hw_param_interval(params,
+ 					SNDRV_PCM_HW_PARAM_RATE);
+ 	struct snd_interval *channels = hw_param_interval(params,
+@@ -66,9 +91,66 @@ static int sm8250_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+ 	struct snd_mask *fmt = hw_param_mask(params, SNDRV_PCM_HW_PARAM_FORMAT);
+ 
+ 	rate->min = rate->max = 48000;
+-	channels->min = channels->max = 2;
+-	snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
+ 
++	/*
++	 * 扬声器 TDM 使用 4 声道、32 bit 采样（有效数据占高 24 位）；
++	 * WCD938x 采集侧四路 ADC 各占一个通道；其余后端保持 2 声道 16 bit。
++	 *
++	 * 前端按原厂 HAL 的 2 声道打开，TDM 端口的 4 声道由 ADM 在
++	 * channel_mode 4 下上混得到。格式为 S32_LE：用户空间按 32 位
++	 * 容器提供数据，高 24 位自然对应到 DSP 的样本位置；AFE 的 TDM
++	 * 样本宽度与 slot mapping 的 bitwidth 也都为 32，与鸿蒙 #17
++	 * 实测的原厂参数一致。
++	 */
++	if (cpu_dai->id == PRIMARY_TDM_RX_0) {
++		channels->min = channels->max = 2;
++		/* 清空用户态格式位，确保 BE 只以 32 bit 容器打开 */
++		snd_mask_none(fmt);
++		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S32_LE);
++	} else if (cpu_dai->id == PRIMARY_TDM_TX_0) {
++		/*
++		 * VI 反馈端口与扬声器端口处于同一 TDM 帧，采集侧固定
++		 * 四声道 S32_LE：每个槽位对应一颗功放的检测样本，格式
++		 * 与扬声器端口的原厂数值一致。
++		 */
++		channels->min = channels->max = TDM_SLOTS;
++		snd_mask_none(fmt);
++		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S32_LE);
++	} else if (cpu_dai->id == TX_CODEC_DMA_TX_3) {
++		channels->min = channels->max = WCD_TX_CHANNELS;
++		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
++	} else {
++		channels->min = channels->max = 2;
++		snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S16_LE);
++	}
++
++	return 0;
++}
++
++/*
++ * 按当前正在使用的方向维护 TDM 位时钟：任一方向在运行时保持 6.144 MHz，
++ * 两个方向都关闭后归零。采集流可能比播放流活得久，不能只在扬声器端口
++ * 关闭时归零。
++ */
++static int sm8250_tdm_clk_update(struct snd_soc_dai *cpu_dai,
++				 struct sm8250_snd_data *data, int stream)
++{
++	bool wanted = data->tdm_playback_on || data->tdm_capture_on;
++	int ret;
++
++	if (wanted == data->tdm_ibit_on)
++		return 0;
++
++	ret = snd_soc_dai_set_sysclk(cpu_dai, Q6AFE_LPASS_CLK_ID_PRI_TDM_IBIT,
++				     wanted ? TDM_IBIT_RATE : 0, stream);
++	if (ret) {
++		dev_err(cpu_dai->dev, "TDM clock %s failed %d\n",
++			wanted ? "on" : "off", ret);
++		return ret;
++	}
++
++	data->tdm_ibit_on = wanted;
++	dev_info(cpu_dai->dev, "TDM clock %s\n", wanted ? "on" : "off");
+ 	return 0;
+ }
+ 
+@@ -77,8 +159,10 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
+ 	unsigned int fmt = SND_SOC_DAIFMT_BP_FP;
+ 	unsigned int codec_dai_fmt = SND_SOC_DAIFMT_BC_FC;
+ 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+ 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+ 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
++	int ret;
+ 
+ 	switch (cpu_dai->id) {
+ 	case PRIMARY_MI2S_RX:
+@@ -105,6 +189,50 @@ static int sm8250_snd_startup(struct snd_pcm_substream *substream)
+ 		snd_soc_dai_set_fmt(cpu_dai, fmt);
+ 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
+ 		break;
++	case PRIMARY_TDM_RX_0:
++		/*
++		 * 扬声器 TDM 通路。LPASS 作为主端输出 48 kHz 帧，每帧 4 个
++		 * 32 bit slot，位时钟 6.144 MHz。
++		 */
++		data->tdm_playback_on = true;
++		ret = sm8250_tdm_clk_update(cpu_dai, data,
++					    SNDRV_PCM_STREAM_PLAYBACK);
++		if (ret)
++			return ret;
++
++		ret = snd_soc_dai_set_tdm_slot(cpu_dai, 0, TDM_SLOT_MASK,
++					       TDM_SLOTS, TDM_SLOT_WIDTH);
++		if (ret)
++			return ret;
++
++		ret = snd_soc_dai_set_channel_map(cpu_dai, 0, NULL,
++						  TDM_SLOTS,
++						  sm8250_tdm_slots);
++		if (ret)
++			return ret;
++		break;
++	case PRIMARY_TDM_TX_0:
++		/*
++		 * VI 反馈采集。帧格式与扬声器端口相同，位时钟也共用；
++		 * 采集可能早于播放打开，也可能晚于播放关闭。数据方向与
++		 * 扬声器相反，全部槽位接输入。
++		 */
++		data->tdm_capture_on = true;
++		ret = sm8250_tdm_clk_update(cpu_dai, data,
++					    SNDRV_PCM_STREAM_CAPTURE);
++		if (ret)
++			return ret;
++
++		ret = snd_soc_dai_set_tdm_slot(cpu_dai, TDM_SLOT_MASK, 0,
++					       TDM_SLOTS, TDM_SLOT_WIDTH);
++		if (ret)
++			return ret;
++
++		ret = snd_soc_dai_set_channel_map(cpu_dai, TDM_SLOTS,
++						  sm8250_tdm_slots, 0, NULL);
++		if (ret)
++			return ret;
++		break;
+ 	default:
+ 		break;
+ 	}
+@@ -119,6 +247,16 @@ static void sm8250_snd_shutdown(struct snd_pcm_substream *substream)
+ 	struct sm8250_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
+ 	struct sdw_stream_runtime *sruntime = qcom_snd_sdw_get_stream(substream);
+ 
++	/* 扬声器与采集共用位时钟，最后一个关闭的方向负责归零 */
++	if (cpu_dai->id == PRIMARY_TDM_RX_0)
++		data->tdm_playback_on = false;
++	else if (cpu_dai->id == PRIMARY_TDM_TX_0)
++		data->tdm_capture_on = false;
++
++	if (cpu_dai->id == PRIMARY_TDM_RX_0 ||
++	    cpu_dai->id == PRIMARY_TDM_TX_0)
++		sm8250_tdm_clk_update(cpu_dai, data, substream->stream);
++
+ 	data->sruntime[cpu_dai->id] = NULL;
+ 	sdw_release_stream(sruntime);
+ }

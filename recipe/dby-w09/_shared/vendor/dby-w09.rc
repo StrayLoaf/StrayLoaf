@@ -1,0 +1,149 @@
+# 第二阶段的挂载触发与 USB 配置。本文件位于 vendor 镜像的 /vendor/etc/init/dby-w09.rc，
+# 由 vendor 段铺入；init 扫描 /vendor/etc/init 下的 *.rc。
+# vendor 在首阶段就已挂好，所以文件里引用的 /vendor/etc/fstab.qcom、
+# /vendor/etc/dby-usb-bind.sh 与 /vendor/etc/adb_keys 都在位。
+#
+# mount_all：GSI 的 init.rc 只在注释里提到 mount_all，实际的挂载命令由设备侧的
+# init.<hardware>.rc 提供。这里显式给出 fstab 路径，避免依赖默认路径的查找顺序。
+#
+# 两次 mount_all 都放在 on fs：late-fs 阶段 init.rc 会 class_start early_hal，
+# keystore2 就在这个类里，它在启动时就要打开 /data/misc/keystore。init.rc 的
+# late-fs 动作按解析顺序先于本文件，若把 --late 留在 late-fs，keystore2 会先于
+# /data 挂载启动并以 SIGABRT 退出。
+#
+# USB：GSI 的 init.usb.configfs.rc 只负责属性触发，gadget 的目录与 FunctionFS
+# 挂载在厂商的 init.<hardware>.usb.rc 里。本项目自建一个只含 adb 的 gadget。
+# mtp 功能尚未建，组合固定为 adb；框架起来后 UsbDeviceManager 会按
+# persist.sys.usb.config 切换组合，那时再改成 mtp,adb。
+#
+# 绑定时序：三个环节需按这个顺序就位。adbd 是 APEX 里的 updatable 服务，apexd
+# 加载完 APEX 之前 init 拒绝启动它，因此它要等到 post-fs-data 之后；functionfs 在
+# adbd 打开 ep0 并写入描述符之前是空的，此时绑 UDC 会得到 -ENODEV；两者都就绪后
+# adbd 置 sys.usb.ffs.ready，再写 UDC 完成枚举。
+#
+# 2026-11-23 03:06 的启动日志里，`on fs` 里设过的 sys.usb.config 没能触发
+# init.usb.configfs.rc 的 `on property:` 动作（sys.usb.config 相关动作只出现了 29.5 秒
+# 那条 none），adbd 因此从未启动。同一份 rc 把三个属性改到 `on boot` 设置后触发器
+# 正常执行，adbd 与 gadget 都在 17 秒就位（主机侧枚举为 18d1:4ee7），所以这里保持
+# `on boot`。usb-bind.sh 作为后备兼探针：触发器未运行时由它自行绑定并写日志。
+#
+# 顺序：USB 在前，mount_all 在后。两者任一环节卡住都会占住整条动作队列，
+# 而 adb 是排查这些卡死的手断。
+
+on fs
+    # 诊断轮：GKI 默认 panic_on_oops=1，而 panic 路径会 local_irq_disable() 并
+    # smp_send_stop() 停掉其他 CPU，rawdump_log 的落盘线程再没有机会把 trace
+    # 写进 staging 分区；oops 的调用栈就随着复位一起丢。改成只拦现场不 panic，
+    # 栈先打迸环形缓冲，200 ms 后的快照会把它写进闪存。
+    write /proc/sys/kernel/panic_on_oops 0
+
+    # 卡死任务的检测：GSI 的 init.rc 在 on init 把阈值写成 0（关闭），khungtaskd
+    # 于是什么都不报。内核侧默认值（board-lockup.fragment 里的 15 秒）在这里改回来，
+    # 并确保不 panic：panic 会停掉其他 CPU，trace 就落不了盘。
+    write /proc/sys/kernel/hung_task_timeout_secs 15
+    write /proc/sys/kernel/hung_task_panic 0
+
+    mkdir /config/usb_gadget 0770 shell shell
+    mkdir /config/usb_gadget/g1 0770 shell shell
+    write /config/usb_gadget/g1/idVendor 0x18D1
+    write /config/usb_gadget/g1/idProduct 0x4EE7
+    mkdir /config/usb_gadget/g1/strings/0x409 0770 shell shell
+    write /config/usb_gadget/g1/strings/0x409/serialnumber StrayLoaf-DBY-W09
+    write /config/usb_gadget/g1/strings/0x409/manufacturer AOSP
+    write /config/usb_gadget/g1/strings/0x409/product StrayLoaf-DBY-W09
+    mkdir /config/usb_gadget/g1/configs/b.1 0770 shell shell
+    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 shell shell
+    mkdir /config/usb_gadget/g1/functions/ffs.adb
+    mkdir /dev/usb-ffs 0770 shell shell
+    mkdir /dev/usb-ffs/adb 0770 shell shell
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+
+    mount_all /vendor/etc/fstab.qcom --early
+    mount_all /vendor/etc/fstab.qcom --late
+
+    # persist 里的传感器注册表由原厂写入，盘上带着平台策略里没有的类型名。这里按
+    # vendor_file_contexts 的规则重新打标签，再由 hexagonrpcd 提供给 SDSP 固件。
+    restorecon_recursive /mnt/vendor/persist/sensors
+
+    # fastrpc 的 misc 节点由内核在模块装载时创建，早于 vendor 挂载，ueventd 那时还读
+    # 不到 vendor 的 file_contexts，节点停在 device 类型。这里补一次 relabel。
+    restorecon /dev/fastrpc-sdsp
+    restorecon /dev/fastrpc-adsp
+
+    # 固件在 SLPI 启动后就会申请传感器配置，越早提供越好。vendor 与 persist 已在上面
+    # 挂好，restorecon 也已完成。
+    start vendor.hexagonrpcd-sdsp
+
+    # /dev/dri 的节点随 msm 模块的 probe 出现，晚于 init 对 /dev 的那一遍 restorecon。
+    # turnip 打开 renderD128 之前会列这个目录找 render node，目录上的 gpu_device
+    # 标签由这里补上（规则在 vendor_file_contexts）。
+    restorecon_recursive /dev/dri
+
+on post-fs-data
+    # 主机公钥。带 force_debuggable 的调试轮里 adbd 免认证，这条拷贝不参与；
+    # 不带调试项的载荷仍靠它过认证：user 构建的 ro.adb.secure=1，ro.debuggable 为 0 时
+    # adbd 对每次连接都要求公钥。adbd 只在启动时读一次 /data/misc/adb/adb_keys，需在
+    # on boot 起 adbd 之前就位。/data/misc/adb 由 init.usb.rc 的同名动作建出
+    # （0 号 import 先于本文件执行），这里只拷文件。
+    copy /vendor/etc/adb_keys /data/misc/adb/adb_keys
+    chown system shell /data/misc/adb/adb_keys
+    chmod 0640 /data/misc/adb/adb_keys
+    restorecon /data/misc/adb/adb_keys
+
+on boot
+    # gadget 的父设备是设备树里的 dwc3 核心节点 usb@a600000，UDC 名字来自这个
+    # 平台设备的 kobject，因此是 a600000.usb。
+    #
+    # 三个属性放在 boot 而不是 fs：dwc3 的探测被 arm-smmu 的 deferred probe 拖到
+    # 约 14.8 秒，adbd 要等 APEX 配置加载完（各轮在 16 至 23 秒之间），fs（8.5 秒）
+    # 时两件事都还没就位；更关键的是 on fs 设的属性没能触发平台的动作。
+    setprop sys.usb.controller a600000.usb
+    setprop sys.usb.configfs 1
+    setprop sys.usb.config adb
+    # 平台触发器的 start adbd 与这里重复，多这一条是为了不依赖它。
+    start adbd
+    start dby-usb-bind
+    # 崩溃证据采集：system_server 反复崩溃而 adb 未通时，把 logd 的 crash 缓冲写进内核日志，
+    # 由 rawdump_log 落盘后经 EDL 拿回。见 crashdump.sh。
+    start dby-crashdump
+    # persist.sys.usb.config 不在这里写：/vendor/etc/init 下的 rc 动作运行在 vendor_init
+    # 域，而它是 system_prop，平台策略只给 init 与 system_server 写（实测被拒）；
+    # 框架起来后 UsbDeviceManager 自己会写，本次启动的 gadget 靠上面三个 sys.usb.* 就够。
+
+# [OEM:OneUI] USB 的链接与绑定交给 init 自己做。AOSP 在 init.usb.configfs.rc 里用
+# 这组命令，Samsung 把那份动作整套注释掉、改由闭源的 usbd 管理，这里补上。toybox 的
+# ln 在 configfs 上返回 1（`b.1` 下只有 MaxPower、bmAttributes 与 strings），内核
+# 因此报 `Config b/1 of g1 needs at least one function`；usb-bind.sh 保留作后备。
+# 触发器挂在 sys.usb.ffs.ready 上：adbd 写完描述符才置位，早于这一刻绑 UDC 得 -ENODEV。
+#
+# 这三项在 AOSP 的 system 上用不上（它的 init.usb.configfs.rc 自己做同一件事），
+# 留着只是多绑一次同一个 UDC。
+#
+# 2026-11-29 那轮这两个动作一行日志都没有（kmsg 里既没有 processing action，也没有
+# 命令失败），而 usb-bind.sh 在同一时刻读到三个属性都已就位。为分辨「属性没有同时
+# 成立」与「动作没有进队列」，下面各置一个探针属性，由 usb-bind.sh 读出来写进内核日志。
+on property:sys.usb.ffs.ready=1
+    setprop vendor.dby.ffs_seen 1
+
+on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.usb.configfs=1
+    setprop vendor.dby.trigger_seen 1
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration adb
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
+    write /config/usb_gadget/g1/UDC a600000.usb
+    setprop sys.usb.state adb
+
+# 绑定 UDC 的辅助进程，时序与理由见 usb-bind.sh 文件头。不放进任何 class：
+# 由上面 on boot 里的 start 拉起。seclabel 写 init：/system/bin/sh 的 shell_exec 到
+# shell 没有从 init 出发的域转换，不写这一行时 init 直接拒绝启动该服务。
+service dby-usb-bind /system/bin/sh /vendor/etc/dby-usb-bind.sh
+    user root
+    group root
+    seclabel u:r:init:s0
+    oneshot
+
+# 崩溃证据采集脚本，由上面 on boot 里的 start 拉起。与 dby-usb-bind 同理需要 seclabel。
+service dby-crashdump /system/bin/sh /vendor/etc/dby-crashdump.sh
+    user root
+    group root
+    seclabel u:r:init:s0
+    oneshot

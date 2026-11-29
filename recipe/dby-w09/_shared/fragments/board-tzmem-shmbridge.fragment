@@ -1,0 +1,18 @@
+# TEE 探针的共享内存桥一轮：只把 TZMEM 从 GENERIC 换成 SHMBRIDGE。
+#
+# 用法：把 ../_shared/fragments/board-tzmem-shmbridge.fragment 临时加进配方的
+# build.fragments 再烘烤，用毕即删。
+#
+# 依据：smoke-8 之后三项配置（0x116）已经返回 0，但 0x108 生成 EC 密钥时
+# 停在 -49（KM_ERROR_SECURE_HW_COMMUNICATION_FAILED）。反汇编显示那条路
+# 调的是 TA 内部的 qsee_SW_GENERIC_ECC_init 与 qsee_SW_GENERIC_ECC_keypair_generate，
+# 而同一份 TA 里还有 km_register_shared_buffer() 的记录——生成密钥时 TA 会把
+# 命令缓冲区交给 TZ 内的另一个服务，缓冲区要在 TZ 侧可见。
+#
+# GENERIC 模式只保证物理连续，不向 TZ 登记；SHMBRIDGE 模式给每块区域建一座
+# 共享内存桥（qcom_scm_shm_bridge_create），这正是 tz.img 里 tzbsp_create_shm_bridge
+# 对应的机制。登记失败时 qcom_tzmem 会退回 GENERIC，因此这一轮对其它驱动没有影响。
+#
+# 判定依据：0x108 的应答从 -49 变成 0（或至少不再是 -49），并且应答里出现密钥 blob。
+CONFIG_QCOM_TZMEM_MODE_SHMBRIDGE=y
+# CONFIG_QCOM_TZMEM_MODE_GENERIC is not set

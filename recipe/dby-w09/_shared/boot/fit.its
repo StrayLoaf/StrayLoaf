@@ -1,0 +1,75 @@
+// 阶段一 FIT：U-Boot 一次加载内核、板级设备树与 Android ramdisk。
+// bake 按 fit 切片的 data 段把 incbin 部件摆到模板旁，incbin 名与 data 的 name 一一对应。
+
+/dts-v1/;
+
+/ {
+	description = "StrayLoaf-DBY-W09 Android (sm8250)，ACK 6.18";
+	#address-cells = <2>;
+
+	images {
+		kernel {
+			description = "ACK 6.18 Image";
+			data = /incbin/("Image.gz");
+			type = "kernel";
+			arch = "arm64";
+			os = "linux";
+			compression = "gzip";
+			load = <0x0 0x91000000>;
+			entry = <0x0 0x91000000>;
+		};
+
+		/*
+		 * Image.gz 解压后 43 MiB，占用 0x91000000 至 0x93B00000；
+		 * 设备树与 ramdisk 需落在其上方。
+		 */
+		fdt {
+			description = "StrayLoaf-DBY-W09 设备树";
+			data = /incbin/("board.dtb");
+			type = "flat_dt";
+			arch = "arm64";
+			compression = "none";
+			load = <0x0 0x96000000>;
+		};
+
+		/*
+		 * 内存分区，从低到高：
+		 *   0x91000000 内核，解压后 43 MiB，到 0x93B00000
+		 *   0x96000000 设备树
+		 *   0x9C000000 U-Boot 帧缓冲，36 MiB，到 0x9E300000，屏幕控制台
+		 *   0x9E400000 ramdisk，压缩数据 63.9 MiB（66,977,790 字节），到 0xA23DFFFE，内核就地解压
+		 *   0xA6000000 FIT 自身，82.1 MiB（86,139,295 字节），到 0xAB22619F，由主机的 scsi read 读入
+		 *
+		 * FIT 的读入点要避开帧缓冲：U-Boot 控制台每滚一行会把整块显存向上
+		 * 搬一次，压在里面时 FIT 尾部的 strings 段被盖掉，bootm 报
+		 * `Bad FIT kernel image format! (err=-22)`。
+		 *
+		 * ramdisk 停在 0x9E400000 依赖 boot-fit.sh 设置 initrd_high：该变量缺省
+		 * 时 U-Boot 的 boot_ramdisk_high() 采用 load high，把 ramdisk 搬到 RAM 顶端
+		 * 的第三段 DRAM（实测 0x250156000），每次启动多一次 48 MiB 拷贝，装载点
+		 * 跟着内核看得到的 DRAM 总量变动，不再固定。
+		 */
+		ramdisk {
+			description = "Android ramdisk";
+			data = /incbin/("ramdisk.cpio.gz");
+			type = "ramdisk";
+			arch = "arm64";
+			os = "linux";
+			compression = "gzip";
+			load = <0x0 0x9E400000>;
+		};
+	};
+
+	configurations {
+		default = "conf";
+		conf {
+			kernel = "kernel";
+			fdt = "fdt";
+			ramdisk = "ramdisk";
+			/*
+			 * bootm 不读取这里的 bootargs，内核命令行与 bootconfig 由
+			 * U-Boot 环境变量提供，见 boot/cmdline 与 boot/bootconfig。
+			 */
+		};
+	};
+};

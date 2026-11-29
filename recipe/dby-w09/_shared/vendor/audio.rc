@@ -1,0 +1,29 @@
+# audio HAL（AIDL，android.hardware.audio.core）。
+#
+# 流由 AOSP 参考实现的 ALSA 后端（libtinyalsav2）打开本机声卡：PCM0 是
+# MultiMedia1 播放（后端 PRIMARY_TDM_RX_0 的四槽 TDM），PCM1 是四路模拟麦的
+# 采集（后端 TX_CODEC_DMA_TX_3）。设备端口与路由写在
+# /vendor/etc/audio_policy_configuration.xml，HAL 与 AudioPolicyService 读同一份。
+#
+# 用户与组照 AOSP 参考实现的 rc：user audioserver 让 HAL 与声卡设备节点的
+# 属主一致，media 组用于 /data/misc/media，rtprio 与 ioprio 是低延迟播放的
+# 前提。onrestart 拉起 audioserver：HAL 终止运行时 AudioFlinger 的重建依赖它。
+#
+# 服务名沿用 AOSP APEX 的 vendor.audio-hal-aidl，与 GSI 的 /system/etc/init/
+# audioserver.rc 中的名字一致：那边的 onrestart 与 on property:init.svc.audioserver=*
+# 两处动作只认 vendor.secaudiohal-aidl、vendor.audio-hal、vendor.audio-hal-aidl
+# 与 vendor.audio-effect-hal-aidl 四个名字。不叫这些名字时 audioserver 重启
+# 不会带动 HAL 重启，HAL 里残留的 port config 与 patch 会让新 AudioFlinger
+# 的 openOutputStream 报「port config id 6 already has a stream opened」，
+# 建轨以 -19 失败。
+
+service vendor.audio-hal-aidl /vendor/bin/hw/android.hardware.audio.service.dby
+    class hal
+    user audioserver
+    group audio camera drmrpc inet media mediadrm net_bt net_bt_admin net_bw_acct wakelock context_hub
+    capabilities BLOCK_SUSPEND SYS_NICE
+    rlimit rtprio 10 10
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh HighPerformance
+    onrestart restart audioserver
+    shutdown critical

@@ -1,0 +1,24 @@
+// 多色通知灯的 lights HAL（android.hardware.light.ILights/default）。
+//
+// 上游的参考实现是 Rust，且只保存状态、不访问硬件。这里按本机硬件重写：扫描
+// /sys/class/leds 找到 PM8150L 的红绿 LPG（multicolor:status），把框架的三盏逻辑灯
+// 合成为一次 sysfs 写入。配方在 soong 段声明产物落
+// bin/hw/android.hardware.lights-service.dby，随 vendor 段铺进 /vendor。
+//
+// 不写 default_applicable_licenses：上游的 hardware_interfaces_license 只对
+// hardware/interfaces 下的模块可见，从 device/ 引用会被 soong 的可见性检查挡下来。
+cc_binary {
+    name: "android.hardware.lights-service.dby",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "Lights.cpp",
+        "main.cpp",
+    ],
+    shared_libs: [
+        "android.hardware.light-V2-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+}
