@@ -1,0 +1,27 @@
+<!--
+    /vendor/etc/vintf 的设备兼容矩阵（device compatibility matrix）。
+
+    缺这份文件时 Build.isBuildConsistent() 在引导后的自检里返回 -19
+    （libvintf 的判据原文：No device matrix file from device or from update package），
+    ActivityTaskManagerService 随即弹「There's an internal problem with your device」。
+    自检由 VintfObject.verifyBuildAtBoot() 发起，以 disableAvb() 与 disableKernel()
+    调用 checkCompatibility()，因此这份文件只参与两条判据：
+
+      设备清单与框架矩阵：sepolicy 版本，见 vendor-manifest.xml 的 <sepolicy>
+      框架清单与设备矩阵：system-sdk 与 vendor-ndk 的版本要求
+
+    不写 <hal>：设备矩阵里的 HAL 条目表达「设备要求框架提供这些 HAL」，而引导时的
+    检查在 type=framework 分支只看 vendor-ndk、system-sdk 与 kernel level
+    （system/libvintf/HalManifest.cpp 的 checkCompatibility），写了不参与判定，
+    反而在构建期的 check_vintf 里要求交付物没有的东西。
+
+    system-sdk 写 37：/system 就是那份 Android 17 的 HyperOS 4 GSI，它的框架清单从 29 起声明。
+
+    参考件见模拟器 vendor 分区的同名文件（device_compatibility_matrix.default.xml，
+    只多一条 android.hidl.manager@1.0::IServiceManager/default 的要求）。
+-->
+<compatibility-matrix version="9.0" type="device">
+    <system-sdk>
+        <version>37</version>
+    </system-sdk>
+</compatibility-matrix>

@@ -1,0 +1,59 @@
+<!--
+    /vendor 的 VINTF 设备清单。
+
+    libvintf 只在 /vendor/etc/vintf/manifest.xml（或 legacy 的 /vendor/manifest.xml）存在时
+    才去合并 /vendor/etc/vintf/manifest/ 下的片段；缺这份文件时 servicemanager 报
+    “NULL VINTF MANIFEST”，按 FCM 版本过滤 HAL 的那一步也做不成。本文件声明
+    软件 KeyMint 的四个服务与 audio 的 effect 7.0；health 与 audio 的设备侧实例
+    各自带片段，放同目录下由 libvintf 合并。
+
+    下面四个 KeyMint 条目不能少任何一个：servicemanager 的 addService 对 vendor HAL 的
+    binder 做 Stability::requiresVintfDeclaration() 检查，未声明时返回
+    EX_ILLEGAL_ARGUMENT，而参考实现的 addService() 用 CHECK_EQ 校验返回值，注册失败
+    直接 abort 整个进程，连之前注册成功的 IKeyMintDevice 一起注销。
+
+    条目照抄同代模拟器 vendor 分区的片段（android.hardware.security.keymint-service.xml、
+    ...secureclock-service.xml、...sharedsecret-service.xml 合成）：IRemotelyProvisionedComponent
+    虽然链接的是 lib android.hardware.security.rkp-V3-ndk.so，AIDL 包名与接口描述符都在
+    android.hardware.security.keymint 下，版本为 3；secureclock 与 sharedsecret 不写版本，
+    按 AIDL 默认的 1 处理。
+
+    不写 target-level：本设备的 vendor 层只提供少数几个 HAL，声明某个 FCM 级别会要求
+    同时提供该级别的全部必需 HAL；留空按最老设备处理，兼容性检查只记录差异。
+
+    元素顺序由 hal_manifest.xsd 的 sequence 规定：hal 在前，sepolicy 与 kernel 在后。
+-->
+<manifest version="9.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.security.keymint</name>
+        <version>4</version>
+        <fqname>IKeyMintDevice/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.security.keymint</name>
+        <version>3</version>
+        <fqname>IRemotelyProvisionedComponent/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.security.secureclock</name>
+        <fqname>ISecureClock/default</fqname>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.security.sharedsecret</name>
+        <fqname>ISharedSecret/default</fqname>
+    </hal>
+    <!-- 模拟器 audio 服务的 effect 族。FactoryHal 要求 core 与 effect 两族的
+         HAL 类型和主版本一致，设备侧 7.1 由单独片段声明，effect 侧 7.0 在这里。 -->
+    <hal format="hidl">
+        <name>android.hardware.audio.effect</name>
+        <transport>hwbinder</transport>
+        <fqname>@7.0::IEffectsFactory/default</fqname>
+    </hal>
+    <!-- 设备的 sepolicy 版本。设备清单与框架矩阵的兼容性判据之一是「框架矩阵支持设备清单
+         声明的 sepolicy 版本」（HalManifest.cpp 里 type=device 的分支）；缺这一段时版本按
+         0.0 解析，判据必然失败、引导后弹「There's an internal problem with your device」。
+         数值与 recipe/dby-w09/gsi-hyperos4/plat_sepolicy_vers.txt 的 202604 一致。 -->
+    <sepolicy>
+        <version>202604</version>
+    </sepolicy>
+</manifest>
