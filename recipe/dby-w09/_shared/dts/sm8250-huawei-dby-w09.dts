@@ -826,7 +826,7 @@
 
 /* 电源键由 PM8150 PON 的 KPDPWR 输入提供。
  *
- * pm8941 这代驱动的 wakeup_source_default 为 false，wakeup-source 必须写在设备树里，
+ * pm8941 这代驱动的 wakeup_source_default 为 false，wakeup-source 需写在设备树里，
  * 否则按键能上报但熄屏后不能把它唤醒（Android 侧也从 power/wakeup 看不到这一项）。
  */
 &pon_pwrkey {
@@ -1118,7 +1118,7 @@
 
 	/*
 	 * WCD938x 复位脚。原厂还定义了把该脚拉低的 sleep 状态，但主线
-	 * 声卡挂起时不会重新走复位时序，保留低电平会让 codec 掉出
+	 * 声卡挂起时不会重新执行复位时序，保留低电平会让 codec 掉出
 	 * SoundWire 总线，因此只保留 default 状态。
 	 */
 	wcd938x_reset_default: wcd938x-reset-default-state {
@@ -1205,7 +1205,7 @@
 	};
 
 	/*
-	 * 后摄 MCLK 走 gpio94，原厂 cam_sensor_mclk0_active 把它切到
+	 * 后摄 MCLK 经 gpio94，原厂 cam_sensor_mclk0_active 把它切到
 	 * cam_mclk 功能。前摄 MCLK2 与复位脚直接复用 sm8250.dtsi 中的
 	 * cam2_default（gpio96 与 gpio78）。
 	 */
@@ -1363,14 +1363,26 @@
  * PM8150B 内的充电器（SMB5）、电量计（FG gen4）与电池电压 ADC。
  * 驱动按固定偏移访问各子外设，节点只需声明所属 PMIC 与寄存器基址。
  * pm8150b.dtsi 已经展开 pmic@2，这里按相同路径追加电池节点。
+ *
+ * 电池温度由 VADC 的 BAT_THERM 通道给出：原厂 DBY 设备树给 FG 节点挂了
+ * batt_therm 通道，FG 驱动在通道存在时改用 ADC。其余四项来自原厂电池
+ * profile 的 DesayAtl_7150mAH 段，热敏系数与 30k 上拉用于让 FG 自己算
+ * 出的温度也保持一致，电流补偿表也原样搬来。
  */
 &spmi_bus {
 	pmic@2 {
 		battery@1000 {
 			compatible = "qcom,pm8150b-battery";
 			reg = <0x1000>;
-			io-channels = <&pm8150b_adc ADC5_VBAT_SNS>;
-			io-channel-names = "vbat";
+			io-channels = <&pm8150b_adc ADC5_VBAT_SNS>,
+				      <&pm8150b_adc ADC5_BAT_THERM_30K_PU>;
+			io-channel-names = "vbat", "batt_therm";
+			qcom,therm-coefficients = <0x2302 0x15ad 0xf387 0xddd1 0x8bae>;
+			qcom,therm-center-offset = <0x38>;
+			qcom,therm-pull-up = <30>;
+			qcom,fg-temp-ir-for-current = <7500 55 6500 55 5500 55 4500 55
+						       3500 50 2500 40 1500 30 500 20
+						       0 10>;
 		};
 	};
 };
@@ -1380,6 +1392,18 @@
 		reg = <ADC5_VBAT_SNS>;
 		qcom,pre-scaling = <1 3>;
 		label = "vbat_sns";
+	};
+
+	/*
+	 * 电芯 NTC 接在 BAT_THERM 引脚，板上固定 30k 上拉；原厂 vadc 用
+	 * lut_index 1 的电压-温度表换算，那张表在电池驱动里。
+	 */
+	bat_therm@2a {
+		reg = <ADC5_BAT_THERM_30K_PU>;
+		qcom,pre-scaling = <1 1>;
+		qcom,ratiometric;
+		qcom,hw-settle-time = <200>;
+		label = "bat_therm";
 	};
 };
 
@@ -1391,7 +1415,7 @@
  * 分片固件启动 SLPI，再通过 glink 的 IPCRTR 通道把 QRTR 暴露给用户空间，
  * 由 libssc 向 SSC 服务得到传感器数据。
  *
- * 固件必须是设备 vendor 分区里的原厂签名分片，放在 SD 卡根文件系统的
+ * 固件需用设备 vendor 分区里的原厂签名分片，放在 SD 卡根文件系统的
  * /lib/firmware/qcom/sm8250/dby-w09/ 下。
  */
 &slpi {
@@ -1540,7 +1564,7 @@
 	model = "StrayLoaf-DBY-W09";
 
 	/*
-	 * 扬声器 TDM 走 LPASS 的 PRIMARY_TDM_RX_0，四条线复用在 tlmm
+	 * 扬声器 TDM 经 LPASS 的 PRIMARY_TDM_RX_0，四条线复用在 tlmm
 	 * gpio138 至 gpio141 上，引脚配置按原厂 pri_tdm_* 节点另行定义。
 	 */
 	pinctrl-names = "default";
