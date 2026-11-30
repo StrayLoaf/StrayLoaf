@@ -4,22 +4,24 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import sys
 
 from . import __version__
 from .commands import bake, fetch, listing, prune, serve, taste, verify
-from .errors import GlovesError
+from .errors import GlovesError, UsageError
 from .layout import Layout
+from .loaf import CRUMB_NAME
 from .recipe import HAL_PICKS
 from .ui import Ui
 
 OPERATIONS = {
     "fetch": "按配方同步 ingredient 并补齐 pantry",
-    "bake": "驱动 oven 执行完加工段，产出 loaf",
+    "bake": "驱动 oven 执行加工段，产出 loaf",
     "list": "列出已产出的 loaf 与 loaf_id",
     "verify": "重算 payload 哈希，与 crumb 对照",
     "prune": "按构建序号清理旧的 loaf",
-    "taste": "按配方的检查项在设备上执行冒烟验证",
+    "taste": "按配方的检查项在设备上执行验收",
     "serve": "把 loaf 写入介质或下发到设备",
 }
 
@@ -41,14 +43,14 @@ EPILOG = """示例:
   gloves bake dby-w09/archlinux --answer filesystem=f2fs --passwords ~/sl-passwords
                                        预置交互项并用哈希文件设置密码
   gloves bake dby-w09/aosp16 --hal prebuilt
-                                       自编 HAL 导入预制产物，不在 AOSP 树里现编
+                                       自编 HAL 导入预制产物，不在 AOSP 树里现场编译
   gloves fetch dby-w09/archlinux       盘点原料
   gloves serve 3f9a1c02 --channel edl  按 EDL 通道写 super 里的成员
   gloves serve 3f9a1c02 --dry-run      只打印下发计划
   gloves taste 3f9a1c02                按配方的检查项在设备上验证
   gloves prune --keep 2                每个配方只留最新两份 loaf
 
-serve 一次只执行一个通道：写 super 走 EDL，启动 FIT 走 fastboot，两者要求设备停在
+serve 一次只执行一个通道：写 super 经 EDL，启动 FIT 经 fastboot，两者要求设备停在
 不同模式。配方字段见 docs/recipe.md。
 """
 
@@ -70,8 +72,22 @@ def _global_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-V", "--version", action="version", version=f"gloves {__version__}")
 
 
+class Parser(argparse.ArgumentParser):
+    """操作名打错时给出最接近的一个，省去回看帮助。"""
+
+    def _check_value(self, action: argparse.Action, value: object) -> None:
+        if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
+            names = list(action.choices)
+            close = difflib.get_close_matches(str(value), names, n=1)
+            if close:
+                self.error(
+                    f"未知操作 {value!r}，是否想用 {close[0]}？（gloves --help 查看全部操作）"
+                )
+        super()._check_value(action, value)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = Parser(
         prog="gloves",
         usage="gloves <operation> [...options]",
         description="StrayLoaf 的隔热手套：控制原料、烘烤与交付全流程",
@@ -81,7 +97,8 @@ def build_parser() -> argparse.ArgumentParser:
     _global_options(parser)
 
     operations = parser.add_subparsers(dest="operation", metavar="<operation>", title="操作")
-    operations.required = True
+    # 不给操作时打印自我介绍，由 main 在分发前处理
+    operations.required = False
 
     def add(name: str) -> argparse.ArgumentParser:
         return operations.add_parser(
@@ -97,7 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
     fetch_parser.add_argument(
         "--allow-unpinned",
         action="store_true",
-        help="允许同步未声明 sha256 或 hash 的 tarball 来源（滚动归档），内容不经校验",
+        help="允许同步未声明 sha256 或 hash 的 tarball 来源（滚动归档），内容跳过校验",
     )
     fetch_parser.add_argument(
         "--material",
@@ -109,7 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--hal",
         choices=HAL_PICKS,
         default="source",
-        help="自编 HAL 的构建途径：source 在 AOSP 树里现编，prebuilt 导入预制产物（默认 source）",
+        help="自编 HAL 的构建途径：source 现场编译，prebuilt 用预制产物（默认 source）",
     )
 
     bake_parser = add("bake")
@@ -139,7 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--hal",
         choices=HAL_PICKS,
         default="source",
-        help="自编 HAL 的构建途径：source 在 AOSP 树里现编，prebuilt 导入预制产物（默认 source）",
+        help="自编 HAL 的构建途径：source 现场编译，prebuilt 用预制产物（默认 source）",
     )
 
     add("list")
@@ -184,6 +201,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     ui = Ui(color=args.color, quiet=args.quiet, verbose=args.verbose)
+    if args.operation is None:
+        introduce(ui, args.root)
+        return 0
     try:
         layout = Layout.discover(args.root)
         return HANDLERS[args.operation](layout, ui, args)
@@ -197,6 +217,66 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         ui.warn("已中止")
         return 130
+
+
+def introduce(ui: Ui, root: str | None) -> None:
+    """不带操作运行时的一次自我介绍：说明用途、当前仓库状态与上手顺序。"""
+    depot = _depot_summary(root)
+    ui.plain(f"gloves {__version__}")
+    ui.plain()
+    ui.plain("  StrayLoaf 的隔热手套：按配方同步原料、驱动烘烤、校验并下发镜像。")
+    ui.plain()
+    if depot is None:
+        ui.plain("  未能识别仓库根目录，用 -r <dir> 指向含 recipe/ 的目录。")
+    else:
+        location, recipes, loaves = depot
+        ui.plain(f"  仓库  {location}")
+        ui.plain(f"  配方  {'、'.join(recipes) if recipes else '无，recipe/ 下尚无 recipe.yaml'}")
+        ui.plain(f"  产物  {_loaf_phrase(loaves)}")
+    ui.plain()
+    ui.plain("操作:")
+    width = max(len(name) for name in OPERATIONS)
+    for name, summary in OPERATIONS.items():
+        ui.plain(f"  {name.ljust(width)}  {summary}")
+    ui.plain()
+    ui.plain("常用:")
+    recipe = _first_recipe(depot)
+    steps = [
+        (f"gloves fetch {recipe}", "同步源码，补齐设备材料"),
+        (f"gloves bake {recipe} --dry-run", "先看阶段计划、占位值与宿主依赖"),
+        ("gloves list", "列出已产出的 loaf"),
+        ("gloves <operation> --help", "查看该操作的选项与示例"),
+    ]
+    width = max(len(command) for command, _ in steps)
+    for command, summary in steps:
+        ui.plain(f"  {command.ljust(width)}  {summary}")
+    ui.plain()
+    ui.plain("更多说明见 README.md 与 docs/cli.md。")
+
+
+def _depot_summary(root: str | None) -> tuple[str, list[str], int] | None:
+    """仓库位置、配方名与 loaf 份数；不在仓库内时返回 None。"""
+    try:
+        layout = Layout.discover(root)
+    except UsageError:
+        return None
+    recipes = sorted(
+        p.parent.relative_to(layout.recipes).as_posix() for p in layout.recipes.rglob("recipe.yaml")
+    )
+    loaves = sum(1 for _ in layout.loaves.glob(f"*/{CRUMB_NAME}"))
+    return str(layout.root), recipes, loaves
+
+
+def _first_recipe(depot: tuple[str, list[str], int] | None) -> str:
+    if depot and depot[1]:
+        return depot[1][0]
+    return "<recipe>"
+
+
+def _loaf_phrase(loaves: int) -> str:
+    if not loaves:
+        return "暂无 loaf"
+    return f"{loaves} 份 loaf，用 gloves list 查看"
 
 
 def _os_message(exc: OSError) -> str:
