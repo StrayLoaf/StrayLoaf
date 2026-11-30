@@ -1,0 +1,221 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""prepare 阶段：补丁叠加、阶段 crumb、复用与失败留痕。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from support import require
+
+from gloves.cli import main
+from gloves.errors import GlovesError
+from oven import crumb as crumb_mod
+
+RECIPE = """schema: 1
+device: testdev
+system: mainline
+hardware:
+  kernel_flavor: mainline
+  libc: glibc
+inputs:
+  ingredient:
+    kernel:
+      version: "1.0"
+      source: git
+      ref: v1
+      patches: patches/*.patch
+  pantry: []
+slices:
+  - name: fit
+    format: fit
+    its: fit.its
+"""
+
+
+def write(root: Path, relative: str, content: str) -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def make_tree(root: Path, patch: str | None = None) -> Path:
+    write(root, "ingredient/kernel/1.0/version.txt", "hello\n")
+    write(root, "recipe/testdev/mainline/recipe.yaml", RECIPE)
+    if patch is not None:
+        write(root, "recipe/testdev/mainline/patches/0001-greet.patch", patch)
+    return root
+
+
+PATCH = """--- a/version.txt
++++ b/version.txt
+@@ -1 +1 @@
+-hello
++hello world
+"""
+
+
+def bake(root: Path, *extra: str) -> int:
+    require("cp", "git")
+    argv = [
+        "-r",
+        str(root),
+        "--color",
+        "never",
+        "bake",
+        "testdev/mainline",
+        "--stage",
+        "prepare",
+    ]
+    return main([*argv, *extra])
+
+
+def stage_crumb(root: Path) -> dict:
+    path = root / "out" / "oven" / "testdev" / "mainline" / "prepare" / "crumb.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_prepare_应用补丁并写阶段_crumb(tmp_path: Path, capsys) -> None:
+    make_tree(tmp_path, PATCH)
+    assert bake(tmp_path) == 0
+
+    applied = tmp_path / "out/oven/testdev/mainline/prepare/src/kernel/1.0/version.txt"
+    assert applied.read_text(encoding="utf-8") == "hello world\n"
+
+    crumb = stage_crumb(tmp_path)
+    assert crumb["stage"] == "prepare"
+    assert crumb["status"] == "ok"
+    assert crumb["output"]["tree"]
+    assert any(item["path"].startswith("patch/") for item in crumb["inputs"])
+    assert any(item["path"] == "ingredient/kernel/1.0" for item in crumb["inputs"])
+    assert "应用补丁" in capsys.readouterr().out
+
+
+def test_复用时不重做(tmp_path: Path, capsys) -> None:
+    make_tree(tmp_path, PATCH)
+    assert bake(tmp_path) == 0
+    before = stage_crumb(tmp_path)
+    capsys.readouterr()
+
+    assert bake(tmp_path, "--resume") == 0
+    assert "复用" in capsys.readouterr().out
+    assert stage_crumb(tmp_path) == before
+
+
+def test_补丁变化时重做(tmp_path: Path) -> None:
+    make_tree(tmp_path, PATCH)
+    assert bake(tmp_path) == 0
+    first = stage_crumb(tmp_path)
+
+    new_patch = PATCH.replace("hello world", "hello cat")
+    write(tmp_path, "recipe/testdev/mainline/patches/0001-greet.patch", new_patch)
+    assert bake(tmp_path, "--resume") == 0
+
+    applied = tmp_path / "out/oven/testdev/mainline/prepare/src/kernel/1.0/version.txt"
+    assert applied.read_text(encoding="utf-8") == "hello cat\n"
+    assert stage_crumb(tmp_path)["inputs_digest"] != first["inputs_digest"]
+
+
+def test_原料缺失时终止并留痕(tmp_path: Path, capsys) -> None:
+    write(tmp_path, "recipe/testdev/mainline/recipe.yaml", RECIPE)
+    assert bake(tmp_path) == 1
+    assert "原料缺失" in capsys.readouterr().err
+    assert stage_crumb(tmp_path)["status"] == "failed"
+
+
+def test_补丁无法应用时终止(tmp_path: Path, capsys) -> None:
+    make_tree(tmp_path, PATCH.replace("-hello", "-nonsense"))
+    assert bake(tmp_path) == 1
+    assert "补丁应用失败" in capsys.readouterr().err
+
+
+def test_pantry_哈希不符时终止(tmp_path: Path, capsys) -> None:
+    write(tmp_path, "ingredient/kernel/1.0/version.txt", "hello\n")
+    write(tmp_path, "pantry/testdev/board.bin", "payload")
+    write(
+        tmp_path,
+        "recipe/testdev/mainline/recipe.yaml",
+        RECIPE.replace(
+            "  pantry: []",
+            "  pantry:\n    - id: board.bin\n      from: partition:vendor\n      hash: sha256:00",
+        ),
+    )
+    assert bake(tmp_path) == 1
+    assert "哈希不符" in capsys.readouterr().err
+
+
+def test_拒绝设备代号充当配方全名(tmp_path: Path, capsys) -> None:
+    make_tree(tmp_path)
+    code = main(["-r", str(tmp_path), "--color", "never", "bake", "testdev"])
+    assert code == 1
+    assert "配方名须为 <设备>/<系统> 形式" in capsys.readouterr().err
+
+
+def test_crumb_原子写入不留临时文件(tmp_path: Path) -> None:
+    """写入经临时文件加替换，覆盖后内容完整且目录里没有残留。"""
+    path = tmp_path / "stage" / "crumb.json"
+    crumb_mod.write_crumb(path, {"schema": 1, "status": "ok"})
+    crumb_mod.write_crumb(path, {"schema": 1, "status": "failed", "error": "测试"})
+
+    assert json.loads(path.read_text(encoding="utf-8"))["status"] == "failed"
+    assert [entry.name for entry in path.parent.iterdir()] == ["crumb.json"]
+
+
+def test_半截_crumb_给出可读的终止(tmp_path: Path, capsys) -> None:
+    """半截 crumb 要指明原因，不把 JSON 栈回溯丢给使用者。"""
+    make_tree(tmp_path, PATCH)
+    assert bake(tmp_path) == 0
+    path = tmp_path / "out/oven/testdev/mainline/prepare/crumb.json"
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text[: len(text) // 2], encoding="utf-8")
+    capsys.readouterr()
+
+    assert bake(tmp_path, "--resume") == 1
+    assert "内容不完整" in capsys.readouterr().err
+
+
+def test_可复现时间戳与_uuid_稳定(tmp_path: Path, monkeypatch) -> None:
+    """时间戳与 UUID 只由构建上下文决定，不受构建时刻与运行次数影响。"""
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    assert crumb_mod.source_date_epoch() == crumb_mod.REPRO_EPOCH
+    assert crumb_mod.repro_env()["SOURCE_DATE_EPOCH"] == str(crumb_mod.REPRO_EPOCH)
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    assert crumb_mod.source_date_epoch() == 1_700_000_000
+
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "不是整数")
+    with pytest.raises(GlovesError, match="SOURCE_DATE_EPOCH"):
+        crumb_mod.source_date_epoch()
+
+    first = crumb_mod.stable_uuid("demo/mainline/rootfs/fs")
+    assert first == crumb_mod.stable_uuid("demo/mainline/rootfs/fs")
+    assert first != crumb_mod.stable_uuid("demo/mainline/fit/fs")
+    assert first[14] == "5"  # RFC 4122 的 version 5 形态
+    assert first[19] in "89ab"  # variant 位
+
+
+def test_源码指纹跟着实现变化(tmp_path: Path, monkeypatch) -> None:
+    """改了阶段实现而没升版本号，工具快照也要变，--resume 才不会被旧产物骗过。"""
+    root = tmp_path
+    (root / "gloves" / "sub").mkdir(parents=True)
+    (root / "oven").mkdir()
+    main = root / "gloves" / "cli.py"
+    main.write_text("VALUE = 1\n", encoding="utf-8")
+    (root / "gloves" / "sub" / "sandbox.sh").write_text("echo 1\n", encoding="utf-8")
+    (root / "__pycache__").mkdir()
+    (root / "__pycache__" / "cli.pyc").write_bytes(b"bytecode")
+    monkeypatch.setattr(crumb_mod, "SOURCE_ROOT", root)
+
+    first = crumb_mod.source_digest()
+    assert len(first) == 16
+    assert crumb_mod.tools_snapshot()["source"] == first
+
+    main.write_text("VALUE = 2\n", encoding="utf-8")
+    assert crumb_mod.source_digest() != first
+
+    # 字节码不进指纹：换解释器或缓存路径不会让复用无故失效
+    before = crumb_mod.source_digest()
+    (root / "__pycache__" / "cli.pyc").write_bytes(b"different")
+    assert crumb_mod.source_digest() == before
