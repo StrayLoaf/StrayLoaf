@@ -18,8 +18,10 @@
 # 数值是 UDC 在 /sys/class/udc 下的名字，即 gadget 父设备的 kobject 名：dwc3 的
 # 核心节点在 sm8250.dtsi 里叫 usb@a600000，平台设备名因此为 a600000.usb（下游
 # 内核把它叫 dwc3@a600000，对应的 UDC 名 a600000.dwc3 在本内核上不存在）。
+# androidboot.console 不设：这块板子没有引出的串口，init 打开串口设备后只会把
+# 带 console 标记的服务挂到无接线的 UART 上。接串口调试时再用
+# androidboot.console=ttyMSM0 加回本行。
 androidboot.hardware=qcom
-androidboot.console=ttyMSM0
 androidboot.memcg=1
 androidboot.usbcontroller=a600000.usb
 androidboot.selinux=permissive
