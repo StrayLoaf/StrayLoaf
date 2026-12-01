@@ -29,10 +29,13 @@ jobs:
           # 沙箱按 /etc/subuid 的区间映射 id；容器内以 root 运行，区间登记给 root
           echo 'root:100000:65536' >> /etc/subuid
           echo 'root:100000:65536' >> /etc/subgid
-          # EDL 通道的 edl 只在 PyPI 上（edlclient），Arch 仓库里没有
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # EDL 通道的 edl 只在 bkerler/edl 源码里（包名 edlclient，PyPI 没有），
+      # 版本与本机一致：Python 3.12 加 capstone、keystone-engine
       - name: 安装 edl
-        run: uv tool install edlclient
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          uv tool install --python 3.12 --with capstone --with keystone-engine \
+            "git+https://github.com/bkerler/edl"
 
       - run: uv sync
       - run: uv run ruff check .
