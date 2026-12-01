@@ -1,0 +1,50 @@
+# 加工段
+
+`oven` 把 recipe、ingredient 与 pantry 变成 loaf。阶段固定为四个，串行执行：
+
+| 阶段 | 动作 | 中间产物 |
+|:--|:--|:--|
+| `prepare` | 校验原料、展开源码、叠加补丁、生成配置 | `out/oven/<配方>/prepare/src/`、`patches.applied`、`crumb.json` |
+| `mix` | 编译内核、U-Boot、自编 HAL 与覆盖包，组装根文件系统 | `mix/build/`、`mix/artifacts/`、`mix/rootfs/`、`mix/log/` |
+| `bake` | 按 slice 打包各片 payload | `bake/payloads/<slice>/`、`bake/its/`、`bake/ramdisk*` |
+| `pack` | 组装 loaf、写成品 crumb、算 `loaf_id`、归档 | `out/loaf/<设备>-<系统>-<id8>/` 与同名 `.tar.zst` |
+
+## crumb 与复用
+
+每个阶段目录内有一份 `crumb.json`，记录输入摘要与工具版本，失败时带错误。`--resume` 按它
+判定能否复用：输入与工具皆未变动时跳过该阶段，其余情况整阶段重做。
+
+构建时间固定为 `SOURCE_DATE_EPOCH`（缺省 0），文件的 UUID 与 hash_seed 按切片名派生。同一份
+输入重做一遍，payload 的哈希与 `loaf_id` 都相同。
+
+## 编译
+
+`mix` 按配方声明的 `build` 段执行：环境变量、铺入源码树的文件、`defconfig` 与 Kconfig 片段、
+构建目标、产物收集。内核命令行与 U-Boot 共用同一套流程；`modules` 把板级清单的依赖闭包
+平铺成 Android 的模块布局，`kmi` 在编译后核对 GKI 导出符号。
+
+自编的 bionic HAL 经 `build.soong`，在 AOSP 树里按 soong 生成的 ninja 编；框架配置覆盖包经
+`build.apk`，由 aapt2、zipalign 与 apksigner 产出。两者皆接受 `--hal prebuilt`，此时不编译，
+改从配方声明的 `prebuilt` 目录导入。
+
+## 交付包
+
+```
+out/loaf/dby-w09-archlinux-3f9a1c02/
+├── crumb.json              顶层溯源记录
+├── .build-number           构建序号
+├── fit/
+│   ├── payload.itb
+│   └── crumb.json          单片溯源记录
+└── rootfs/
+    ├── payload.img
+    └── crumb.json
+out/loaf/dby-w09-archlinux-3f9a1c02.tar.zst
+```
+
+payload 保留格式的原生扩展名。crumb 记录配方全名、设备与系统、各片哈希与尺寸、原料版本与
+来源，声明了 `stamp` 段时还带印章与签名；`loaf_id` 由各片哈希按字节序拼接，再算 SHA-256 的
+前 8 位。
+
+`gloves verify` 重算 payload 哈希并与 crumb 对照，`gloves serve` 在下发前做一次同样的核对，
+`gloves prune` 按 `.build-number` 清理旧的 loaf 与归档，阶段目录保持原样。

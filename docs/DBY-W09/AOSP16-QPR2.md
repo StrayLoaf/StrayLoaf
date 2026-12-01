@@ -1,0 +1,172 @@
+# AOSP 16 QPR2（DBY-W09）
+
+AOSP 16 QPR2 是华为 MatePad 11 2021（`DBY-W09`）上的 Android 系统镜像，配方名为
+`dby-w09/aosp16`。system 来自 AOSP 官方 arm64 GSI，vendor 分区由本仓库构建，内核为 ACK 6.18
+（GKI），烧写目标为 `super` 动态分区。原厂 HarmonyOS 仍可正常启动。
+
+GSI 构建号：`CP11.251209.009.A1`
+
+## 支持情况
+
+| 功能 | 状态 | 说明 |
+|:--|:--|:--|
+| 系统启动 | 可用 | super 内 system 与 vendor 两段，首阶段 init 切根后交给 GSI |
+| 显示 | 可用 | 双 DSI，1600 x 2560，hwc3 与 minigbm |
+| 触摸 | 可用 | Novatek N9Z，五点与手掌抑制 |
+| 触控笔 | 可用 | M-Pencil 3，蓝牙 HID 与面板坐标合并 |
+| GPU | 可用 | Adreno 650，Turnip 渲染，SwiftShader 备用 |
+| 音频 | 可用 | 四路扬声器与四路模拟麦，ADSP |
+| Wi-Fi | 可用 | QCA6391，ath11k |
+| 蓝牙 | 可用 | QCA6391，磁吸键盘与触控笔 |
+| 传感器 | 可用 | 加速度计与环境光，SDSP 经 hexagonrpcd |
+| 电池与充电状态 | 可用 | Health HAL |
+| 指示灯与震动 | 可用 | PM8150L 多色 LED 与 ERM 马达 |
+| 摄像头 | 计划中 | vendor 侧没有相机 HAL |
+| 视频硬件解码 | 计划中 | Venus 固件未接入 |
+| 蜂窝网络 | 不支持 | 本机型为 Wi-Fi 版 |
+| TEE | 计划中 | 密钥暂时由软件实现|
+
+## HAL
+
+vendor 侧的 HAL 有两类来源：来自模拟器镜像的参考实现，与随仓库源码编译的实现。
+
+| 单元 | 来源 | 说明 |
+|:--|:--|:--|
+| KeyMint、audio、power、Wi-Fi、蓝牙、图形栈 | 导入 | 来自 Android 36 模拟器镜像的 vendor 分区，落在 `pantry/dby-w09/hal/` 下 |
+| lights、vibrator、health、displayquality、sensors | 自编 | 源码在 `recipe/dby-w09/_shared/hals/` |
+| display-overlay、device-overlay | 自编 | 框架配置覆盖包，源码在 `recipe/dby-w09/_shared/overlays/` |
+
+参考实现按清单从 `pantry/dby-w09/hal/` 导入，与编译无关。自编单元有两条途径，由 `--hal`
+选择，`fetch` 与 `bake` 都接受这个选项；配方为每个单元同时声明 `build.soong`（覆盖包为
+`build.apk`）与 `prebuilt`。
+
+### 途径一：在 AOSP 树里编译
+
+`--hal source` 为默认值。编译需要一棵执行过 `lunch aosp_arm64` 并编过一轮的 AOSP 树，位置
+按配方 `build.soong.tree`、`inputs.toolchain.aosp_tree`、环境变量 `STRAYLOAF_AOSP_TREE`、
+`/mnt/aosp` 的顺序查找：
+
+```bash
+cd /mnt/aosp && source build/envsetup.sh && lunch aosp_arm64
+
+cd ~/StrayLoaf-release
+export STRAYLOAF_AOSP_TREE=/mnt/aosp
+gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
+```
+
+### 途径二：使用预制 HAL
+
+`--hal prebuilt` 时上述单元改用现成目录，源码树与 prepare 阶段一并略过。预制目录位于
+`pantry/dby-w09/hal/` 下，按单元用 `lights-hal`、`vibrator-hal`、`health-hal`、
+`displayquality-hal`、`sensors-hal`、`display-overlay` 与 `device-overlay`：
+
+```bash
+gloves bake dby-w09/aosp16 --hal prebuilt --answer 'bd-address=02 00 00 00 00 01'
+```
+
+首次使用时可先按途径一编一次，再把 `out/oven/dby-w09/aosp16/mix/artifacts/<角色>/` 的内容
+复制到对应的预制目录。
+
+## 使用方法
+
+### 1. 准备材料
+
+材料来自设备本身，不随仓库提供。分区镜像放在仓库根的 `dump/`，其余材料放在
+`pantry/dby-w09/` 下：
+
+| 文件 | 来源 |
+|:--|:--|
+| `recovery_vendor.img` | 设备的 vendor 分区转储 |
+| `blobs/touch-pen/`、`blobs/sensors/`、`blobs/audio/` | 原厂固件与校准数据 |
+| `aosp_arm64-exp-CP11.251209.009.A1-14840729-59a822d9.zip` | AOSP 官方 arm64 GSI |
+| `android-36-default-arm64.zip` | SDK 模拟器镜像，用于首阶段 init |
+| `Huawei865870_devprg.elf` | EDL programmer，写入 super 时使用 |
+| `~/.android/adbkey.pub` | adb 公钥，装进 vendor 供 adbd 认证 |
+
+`dump/` 不在版本库内。材料齐备后：
+
+```bash
+gloves fetch dby-w09/aosp16
+```
+
+### 2. 开烤
+
+```bash
+gloves bake dby-w09/aosp16
+```
+
+配方中留有蓝牙控制器地址的占位值，开烤时替换成本机的地址（`oeminfo` 里的小端字节序）：
+
+```bash
+gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
+```
+
+自编 HAL 默认在 AOSP 树里编译，改用预制产物时加 `--hal prebuilt`，两条途径见 [HAL](#hal)
+一节。
+
+产物在 `out/loaf/dby-w09-aosp16-<id8>/`；`gloves list` 列出已有的 loaf，`gloves verify
+<loaf_id>` 重算哈希与记录对照。
+
+### 3. 写入设备
+
+设备停在 U-Boot 的 fastboot 时，写入引导载荷并从内存启动：
+
+```bash
+gloves serve <loaf_id> --channel fastboot --dry-run   # 先看计划
+gloves serve <loaf_id> --channel fastboot
+```
+
+设备停在 EDL 时，配方声明的步骤只覆盖 `super` 里 vendor 的 extent，写入后复位：
+
+```bash
+gloves serve <loaf_id> --channel edl
+```
+
+首次装机时 `super` 还没有 system，需要整片写入。在配方的 `serve.edl` 里加一步
+`{flash: super, partition: super}`，再执行一次 `--channel edl`；此后只改 vendor 时删去这一步，
+只覆写 vendor 的 extent。
+
+### 4. 验收
+
+```bash
+gloves taste <loaf_id>
+```
+
+检查项包括开机完成、`super` 块设备、vendor 挂载与 Health 服务。`taste --dry-run` 只打印检查项。
+
+## 常见问题
+
+**开机停在开机动画，adb 不可用**
+
+先看 `dmesg` 里 SELinux 的拒绝记录。vendor 策略在开烤时按当前 GSI 的平台策略生成，换 GSI
+之后重新执行 `fetch --force`。
+
+**弹出「There's an internal problem with your device」**
+
+vendor 的兼容性声明（`compatibility_matrix.xml`）与 system 不匹配。确认
+`recipe/dby-w09/_shared/vendor/vintf/` 下的两份文件都在，且 GSI 版本与配方声明的平台代次
+一致。
+
+**adb 提示未授权**
+
+`~/.android/adbkey.pub` 要在开烤前存在，它被装进 vendor 的 `etc/adb_keys`。
+
+**提示 AOSP 树还没有 lunch 过**
+
+自编 HAL 默认在 AOSP 树里编译，树内要先执行 `source build/envsetup.sh && lunch aosp_arm64`
+并编过一轮。树的位置由 `STRAYLOAF_AOSP_TREE` 或配方的 `build.soong.tree` 指定；改用现成产物
+时加上 `--hal prebuilt`。
+
+**Wi-Fi 无法启动**
+
+ath11k 的板级数据依赖设备自己的 `bdwlan` 文件。更换设备后要重新采集 `dby_lx9_bdwlan.bin`
+并更新配方里的 `hash`。
+
+**super 无法写入**
+
+`super` 容量在 `hardware.partitions.super` 声明为 16G。GSI 的 system 镜像变大时，按新的
+镜像尺寸核对这一容量。
+
+**触控笔连上后没有压感**
+
+触控笔坐标来自面板，压感来自蓝牙。开烤时用 `--answer` 给出真实的蓝牙控制器地址。
