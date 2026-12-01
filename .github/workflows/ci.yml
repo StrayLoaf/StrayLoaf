@@ -6,7 +6,8 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # 固定镜像版本：ubuntu-latest 已切到 26.04，qemu-user-static 变为虚包且静态解释器改名
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
