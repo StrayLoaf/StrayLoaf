@@ -3,7 +3,7 @@
 感谢参与这个项目。StrayLoaf 是一套构建工具，按配方为设备产出内核与系统镜像，并把镜像写入
 设备、在设备上执行检查项。无论手头有无设备、熟悉哪一部分，都能找到参与的方式。
 
-更新时间：2026-12-01 18:46 +08:00
+更新时间：2026-12-02 02:59 +08:00
 
 ## 可以参与的工作
 
@@ -24,7 +24,7 @@
 GitHub 的协作方式：在自己的副本里修改，再请求合并。
 
 ```bash
-# 1. 在 GitHub 页面 Fork 本仓库，然后克隆自己的副本
+# 1. 在 GitHub 页面 Fork 本仓库（https://github.com/StrayLoaf/StrayLoaf），然后克隆自己的副本
 git clone https://github.com/<用户名>/StrayLoaf.git
 cd StrayLoaf
 

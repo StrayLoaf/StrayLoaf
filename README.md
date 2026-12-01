@@ -29,7 +29,7 @@ StrayLoaf 是一套镜像构建工具，按配方为设备产出内核与系统�
 ## 快速开始
 
 ```bash
-git clone https://github.com/CoWave-Fall/StrayLoaf
+git clone https://github.com/StrayLoaf/StrayLoaf
 cd StrayLoaf
 uv tool install --editable .   # 装出 gloves 命令
 
