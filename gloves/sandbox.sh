@@ -36,8 +36,10 @@ teardown() {
   for ((i=${#mounts[@]}-1; i>=0; i--)); do
     umount -R "${mounts[i]}" 2>/dev/null || umount -l "${mounts[i]}" 2>/dev/null || true
   done
-  [[ -n $bm ]] && umount -l "$bm" 2>/dev/null || true
-  [[ -n $bm ]] && rm -rf "$bm"
+  if [[ -n $bm ]]; then
+    umount -l "$bm" 2>/dev/null || true
+    rm -rf "$bm"
+  fi
 }
 
 trap teardown EXIT
