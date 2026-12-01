@@ -23,5 +23,4 @@ tools/touch-test/out/
 tools/touch-test/evreader/out/
 tools/touch-guide/out/
 tools/touch-guide/framesave/out/
-
-justfile
+tools/video-probe/out/
