@@ -54,6 +54,9 @@ class Member:
     image_bytes: int
     margin: int
     size: int
+    # readonly 对应 liblp 元数据的分区属性：为 False 时写成 none，dm 设备因此可写。
+    # 缺省保持 readonly，与 Android 的发布形态一致。
+    readonly: bool = True
 
     def record(self, source: str, sha256: str) -> dict:
         return {
@@ -64,6 +67,7 @@ class Member:
             "image_bytes": self.image_bytes,
             "margin": self.margin,
             "size": self.size,
+            "readonly": self.readonly,
         }
 
 
@@ -79,7 +83,12 @@ class Layout:
 
 
 def derive_member(
-    partition: str, group: str, image_bytes: int, margin: str | None = None
+    partition: str,
+    group: str,
+    image_bytes: int,
+    margin: str | None = None,
+    *,
+    readonly: bool = True,
 ) -> Member:
     if image_bytes <= 0:
         raise RecipeError(f"成员 {partition} 的来源镜像为空")
@@ -91,6 +100,7 @@ def derive_member(
         image_bytes=image_bytes,
         margin=extra,
         size=round_up(base + extra, BLOCK),
+        readonly=readonly,
     )
 
 
@@ -102,8 +112,8 @@ def derive(
 ) -> Layout:
     """按成员声明算出 super 的布局。
 
-    每项给出 ``partition``、``group``、``image_bytes``，可选 ``margin`` 与 ``size``；
-    ``size`` 已指定时跳过推算。
+    每项给出 ``partition``、``group``、``image_bytes``，可选 ``margin``、``size`` 与
+    ``readonly``；``size`` 已指定时跳过推算。
     """
     members: list[Member] = []
     for entry in entries:
@@ -112,11 +122,29 @@ def derive(
             raise RecipeError("super 成员缺少 partition")
         group = str(entry.get("group") or "main")
         image_bytes = int(entry.get("image_bytes") or 0)
+        readonly = bool(entry.get("readonly", True))
         if entry.get("size") is not None:
             declared = parse_size(str(entry["size"]))
-            members.append(Member(partition, group, image_bytes, 0, round_up(declared, BLOCK)))
+            members.append(
+                Member(
+                    partition,
+                    group,
+                    image_bytes,
+                    0,
+                    round_up(declared, BLOCK),
+                    readonly,
+                )
+            )
             continue
-        members.append(derive_member(partition, group, image_bytes, entry.get("margin") or margin))
+        members.append(
+            derive_member(
+                partition,
+                group,
+                image_bytes,
+                entry.get("margin") or margin,
+                readonly=readonly,
+            )
+        )
 
     totals: dict[str, int] = {}
     for member in members:

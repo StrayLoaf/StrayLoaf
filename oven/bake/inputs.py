@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import json
+
 from gloves import stamp as stamp_mod
+from gloves.digest import sha256_bytes
 from gloves.errors import GlovesError
 from gloves.layout import Layout
 from gloves.recipe import Recipe
@@ -22,6 +25,10 @@ def collect(layout: Layout, recipe: Recipe, mix_crumb: dict, answers: dict, ui: 
         crumb_mod.epoch_input(),
         {"path": "mix/output", "tree": str(mix_crumb.get("output", {}).get("tree", ""))},
     ]
+    vendor = mix_crumb.get("vendor")
+    if vendor:
+        record = json.dumps(vendor, sort_keys=True, ensure_ascii=False).encode()
+        inputs.append({"path": "mix/vendor", "sha256": sha256_bytes(record)})
     # 换一把印章密钥后 footer 与签名都会变
     stamp = stamp_mod.declared(layout, recipe)
     if stamp is not None:
