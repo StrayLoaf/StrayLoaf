@@ -21,8 +21,11 @@ from .ui import Ui
 LBA = 4096
 # lpdump 的 extent 单位
 SECTOR = 512
-# 读回的元数据长度：覆盖 4 KiB 头与一个 64 KiB 元数据槽
-META_SECTORS = 20
+# liblp 元数据区
+GEOMETRY_BYTES = 4 << 10
+METADATA_SLOT = 64 << 10
+METADATA_BYTES = GEOMETRY_BYTES + 2 * METADATA_SLOT
+META_SECTORS = METADATA_BYTES // LBA
 
 GPT_LINE = re.compile(
     r"^(?P<name>[A-Za-z0-9_.+-]+):\s+Offset (?P<offset>0x[0-9a-fA-F]+), "
@@ -101,24 +104,54 @@ def parse_gpt(text: str) -> dict[str, GptEntry]:
     return entries
 
 
-def parse_lpdump(text: str, partition: str) -> list[Extent]:
-    """读出目标分区的 extent 列表，顺序与 lpdump 的输出一致。"""
-    extents: list[Extent] = []
-    current = ""
+def layout_map(text: str) -> dict[str, list[Extent]]:
+    """把 ``lpdump`` 输出解析成 ``{成员名: extent 列表}``。"""
+    result: dict[str, list[Extent]] = {}
+    current: str | None = None
     for line in text.splitlines():
         name_match = NAME_LINE.match(line)
         if name_match:
-            current = name_match.group("name")
+            name = name_match.group("name")
+            if name is None:
+                continue
+            current = name
+            result.setdefault(name, [])
             continue
         match = EXTENT_LINE.match(line)
-        if match and current == partition:
-            extents.append(
+        if match and current is not None:
+            result[current].append(
                 Extent(
                     first=int(match.group("first")),
                     last=int(match.group("last")),
                     start=int(match.group("start")),
                 )
             )
+    return result
+
+
+def layout_diff(device: dict[str, list[Extent]], local: dict[str, list[Extent]]) -> str:
+    """列出两份布局的差异，供失败提示引用。"""
+    parts: list[str] = []
+    for name in sorted(set(device) | set(local)):
+        before = device.get(name)
+        after = local.get(name)
+        if before == after:
+            continue
+        parts.append(f"{name}: 设备 {_spans(before)}，本地 {_spans(after)}")
+    return "；".join(parts)
+
+
+def _spans(extents: list[Extent] | None) -> str:
+    if extents is None:
+        return "缺少"
+    if not extents:
+        return "空"
+    return "、".join(f"{item.first}..{item.last}@{item.start}" for item in extents)
+
+
+def parse_lpdump(text: str, partition: str) -> list[Extent]:
+    """读出目标分区的 extent 列表，顺序与 lpdump 的输出一致。"""
+    extents = layout_map(text).get(partition, [])
     if not extents:
         raise RecipeError(
             f"super 元数据里没有 {partition} 的 extent，先确认设备上装的是同一份 super"
@@ -223,6 +256,44 @@ def write_super_partition(
         ui.info(line)
     edl.write(write_plan.write_lba, image, lun=entry.lun)
     readback(edl, write_plan.write_lba, write_plan.sectors, image, ui, lun=entry.lun, tmp=tmp)
+
+
+def write_super_metadata(edl: channel.Edl, image: Path, ui: Ui, *, tmp: Path) -> None:
+    entries = parse_gpt(edl.printgpt())
+    entry = super_entry(entries, "super")
+    if entry.offset % LBA:
+        raise RecipeError(f"super 的偏移 0x{entry.offset:x} 不是 {LBA} 的整数倍")
+    if image.stat().st_size < METADATA_BYTES:
+        raise RecipeError(
+            f"super 镜像 {image} 只有 {image.stat().st_size} 字节，"
+            f"小于元数据区 {METADATA_BYTES} 字节"
+        )
+
+    tmp.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tmp, prefix="super-meta.") as work:
+        local_meta = Path(work) / "local-meta.bin"
+        with image.open("rb") as source, local_meta.open("wb") as target:
+            target.write(source.read(METADATA_BYTES))
+
+        device_meta = Path(work) / "device-meta.bin"
+        lba = entry.offset // LBA
+        ui.task(f"读取 super 元数据（{META_SECTORS} 个扇区）")
+        edl.read(lba, META_SECTORS, device_meta, lun=entry.lun)
+        device_layout = layout_map(_lpdump(ui, device_meta))
+        local_layout = layout_map(_lpdump(ui, local_meta))
+        if device_layout != local_layout:
+            raise RecipeError(
+                "super 元数据的成员布局与本地产物不一致（"
+                + layout_diff(device_layout, local_layout)
+                + "），局部写无法进行；改用整片写入 super"
+            )
+
+        ui.info(
+            f"super      元数据 {METADATA_BYTES} 字节，{len(local_layout)} 个成员，"
+            "布局与本地产物一致"
+        )
+        edl.write(lba, local_meta, lun=entry.lun)
+        readback(edl, lba, META_SECTORS, local_meta, ui, lun=entry.lun, tmp=tmp)
 
 
 def readback(

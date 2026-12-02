@@ -415,6 +415,10 @@ def _validate_members(name: str, spec: dict) -> None:
         seen.add(partition)
         if not member.get("source"):
             raise RecipeError(f"slice {name} 的成员 {partition} 缺少 source")
+        if "readonly" in member and not isinstance(member["readonly"], bool):
+            raise RecipeError(
+                f"slice {name} 的成员 {partition} 的 readonly 须为布尔值: {member['readonly']!r}"
+            )
 
 
 def slice_formats(recipe: Recipe, declared: str, name: str) -> set[str]:
