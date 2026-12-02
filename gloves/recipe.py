@@ -519,6 +519,9 @@ def _check_build(role: str, spec: dict, path: Path) -> None:
         isinstance(kmi, list) and all(isinstance(item, str) and item for item in kmi)
     ):
         raise RecipeError(f"ingredient/{role} 的 build.kmi 须为路径列表: {path}")
+    cache = build.get("cache")
+    if cache is not None and not isinstance(cache, bool):
+        raise RecipeError(f"ingredient/{role} 的 build.cache 须为布尔值: {path}")
 
 
 def available_recipes(layout: Layout) -> list[str]:

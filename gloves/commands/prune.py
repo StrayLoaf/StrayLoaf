@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +14,7 @@ from ..errors import CrumbError, UsageError
 from ..layout import Layout
 from ..loaf import CRUMB_NAME, read_crumb
 from ..progress import human_size
+from ..space import allocated_bytes
 from ..ui import Ui
 
 BUILD_NUMBER = ".build-number"
@@ -30,14 +30,17 @@ class Item:
     @property
     def bytes(self) -> int:
         archive = self.archive.stat().st_size if self.archive.is_file() else 0
-        return _allocated(self.path) + archive
+        return allocated_bytes(self.path) + archive
 
 
 def run(layout: Layout, ui: Ui, args) -> int:
     if args.keep < 1:
         raise UsageError(f"--keep 至少为 1，收到 {args.keep}")
+    if args.cache:
+        _prune_cache(layout, ui, args.dry_run)
     if not layout.loaves.is_dir():
-        ui.step(f"loaf 目录尚不存在: {layout.loaves}")
+        if not args.cache:
+            ui.step(f"loaf 目录尚不存在: {layout.loaves}")
         return 0
 
     items = _collect(layout, ui)
@@ -118,13 +121,14 @@ def _remove(item: Item, ui: Ui) -> None:
         item.archive.unlink()
 
 
-def _allocated(path: Path) -> int:
-    """目录实占字节：稀疏镜像的 apparent size 会把数字夸大。"""
-    total = 0
-    for root, _directories, files in os.walk(path):
-        for name in files:
-            try:
-                total += (Path(root) / name).lstat().st_blocks * 512
-            except OSError:
-                continue
-    return total
+def _prune_cache(layout: Layout, ui: Ui, dry_run: bool) -> None:
+    root = layout.cache / "ccache"
+    if not root.is_dir():
+        ui.task(f"编译缓存尚不存在: {root}")
+        return
+    total = allocated_bytes(root)
+    if dry_run:
+        ui.step(f"dry-run: 将清空编译缓存 {root}，释放约 {human_size(total)}")
+        return
+    shutil.rmtree(root)
+    ui.task(f"prune: 清空编译缓存 {root}，释放约 {human_size(total)}")

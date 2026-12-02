@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .errors import GlovesError
+from .errors import GlovesError, RecipeError
 from .layout import Layout
 from .progress import human_size
 from .recipe import DEFAULT_IMAGE_SIZE, Recipe, parse_size, slice_formats, slice_names
@@ -36,8 +36,9 @@ class Estimate:
     pack: int
     available: int
     reflink: bool
-    # 声明了尺寸之外形态、因而未计入 payload 的切片名，供 ``--dry-run`` 与调试输出
     unknown: tuple[str, ...] = field(default_factory=tuple)
+    cache: int = 0
+    cache_limit: int = 0
 
     @property
     def needed(self) -> int:
@@ -95,6 +96,7 @@ def estimate(
         if "pack" in stages:
             pack = int(payload * ARCHIVE_RATIO) + (0 if reflink else payload)
 
+    cache_bytes, cache_limit = cache_usage(layout)
     return Estimate(
         expand=expand,
         build=build,
@@ -104,6 +106,8 @@ def estimate(
         available=available_bytes(layout.out),
         reflink=reflink,
         unknown=unknown,
+        cache=cache_bytes,
+        cache_limit=cache_limit,
     )
 
 
@@ -124,9 +128,46 @@ def preflight(
     ui.info(
         f"磁盘: 预计写入 {human_size(plan.needed)}，可用 {human_size(plan.available)}（{scale}）"
     )
+    if plan.cache:
+        limit = human_size(plan.cache_limit) if plan.cache_limit else "未声明上限"
+        ui.info(f"缓存: ccache 实占 {human_size(plan.cache)}，上限 {limit}")
     if plan.unknown:
         ui.debug("未计入估算的切片: " + "、".join(plan.unknown))
     return plan
+
+
+def cache_usage(layout: Layout) -> tuple[int, int]:
+    root = layout.cache / "ccache"
+    if not root.is_dir():
+        return 0, 0
+    return allocated_bytes(root), _cache_limit(root / "ccache.conf")
+
+
+def allocated_bytes(path: Path) -> int:
+    total = 0
+    for root, _directories, files in os.walk(path):
+        for name in files:
+            try:
+                total += (Path(root) / name).lstat().st_blocks * 512
+            except OSError:
+                continue
+    return total
+
+
+def _cache_limit(conf: Path) -> int:
+    try:
+        text = conf.read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or key.strip() != "max_size":
+            continue
+        try:
+            return parse_size(value.strip())
+        except RecipeError:
+            return 0
+    return 0
 
 
 def available_bytes(directory: Path) -> int:

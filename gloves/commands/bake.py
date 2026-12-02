@@ -64,6 +64,9 @@ def _plan(layout: Layout, recipe, ui: Ui, stages: tuple[str, ...], answers: dict
     ui.info(f"{'可用':8} {human_size(plan.available)}")
     if plan.unknown:
         ui.info("未计入估算的切片: " + "、".join(plan.unknown))
+    if plan.cache:
+        limit = human_size(plan.cache_limit) if plan.cache_limit else "未声明上限"
+        ui.info(f"{'缓存':8} {human_size(plan.cache)} / 上限 {limit}")
     if plan.shortfall:
         ui.warn(
             f"磁盘空间不足: 预计写入 {human_size(plan.needed)}，差 {human_size(plan.shortfall)}"
@@ -109,5 +112,6 @@ def run(layout: Layout, ui: Ui, args) -> int:
             jobs=args.jobs,
             answers=answers,
             passwords=passwords,
+            cache=not args.no_cache,
         )
     return 0

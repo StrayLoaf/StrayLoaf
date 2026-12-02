@@ -20,7 +20,7 @@ OPERATIONS = {
     "bake": "驱动 oven 执行加工段，产出 loaf",
     "list": "列出已产出的 loaf 与 loaf_id",
     "verify": "重算 payload 哈希，与 crumb 对照",
-    "prune": "按构建序号清理旧的 loaf",
+    "prune": "按构建序号清理旧的 loaf，可一并清空编译缓存",
     "taste": "按配方的检查项在设备上执行验收",
     "serve": "把 loaf 写入介质或下发到设备",
 }
@@ -160,6 +160,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="source",
         help="自编 HAL 的构建途径：source 现场编译，prebuilt 用预制产物（默认 source）",
     )
+    bake_parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="不启用配方声明的编译缓存，用于核对编译差异",
+    )
 
     add("list")
 
@@ -173,6 +178,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="每个配方保留的 loaf 份数，默认 2",
     )
     prune_parser.add_argument("-n", "--dry-run", action="store_true", help="只列出将删除的 loaf")
+    prune_parser.add_argument("--cache", action="store_true", help="同时清空编译缓存 cache/")
 
     verify_parser = add("verify")
     verify_parser.add_argument("loaf", metavar="<loaf>", help="loaf_id 前缀、目录名或目录位置")

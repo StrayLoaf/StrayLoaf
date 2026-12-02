@@ -66,6 +66,10 @@ class Layout:
         """预编译工具链的落点，例如 AOSP 的 clang 包。"""
         return self.root / "toolchains"
 
+    @property
+    def cache(self) -> Path:
+        return self.root / "cache"
+
     def recipe_dir(self, device: str, system: str) -> Path:
         return self.recipes / device / system
 
