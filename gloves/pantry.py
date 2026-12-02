@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import bz2
 import gzip
+import json
 import lzma
 import os
 import re
@@ -26,7 +27,7 @@ from elftools.elf.elffile import ELFFile
 from elftools.elf.sections import SymbolTableSection
 
 from . import download
-from .digest import BLOCK, hash_file, tree_digest
+from .digest import BLOCK, hash_file, sha256_bytes, sha256_file, tree_digest
 from .errors import GlovesError, NotAvailable, RecipeError
 from .layout import Layout
 from .recipe import Recipe
@@ -167,6 +168,154 @@ def verify_hash(path: Path, item: dict, ui: Ui | None = None) -> None:
         raise RecipeError(f"pantry 条目 {object_id} 哈希不符: {actual} != {expected}")
     if ui is not None:
         ui.debug(f"pantry {object_id}: {algorithm} 校验通过")
+
+
+# ----------------------------------------------------------------- 步骤指纹
+
+# 记录格式的版本：条目结构与字段含义变化时加一，旧记录随之失效并触发一次重建
+STATE_SCHEMA = 1
+STATE_DIR = ".state"
+
+
+def state_file(layout: Layout, recipe: Recipe, object_id: str) -> Path:
+    return layout.pantry_dir(recipe.device) / STATE_DIR / f"{object_id}.json"
+
+
+def read_state(layout: Layout, recipe: Recipe, object_id: str) -> dict | None:
+    path = state_file(layout, recipe, object_id)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    if not isinstance(payload, dict) or payload.get("schema") != STATE_SCHEMA:
+        return None
+    return payload
+
+
+def write_state(layout: Layout, recipe: Recipe, object_id: str, payload: dict) -> None:
+    path = state_file(layout, recipe, object_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True, default=str)
+    path.write_text(f"{text}\n", encoding="utf-8")
+
+
+def step_fingerprint(layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path]) -> dict:
+    payload = _payload(layout, recipe, item, entries, set())
+    payload["schema"] = STATE_SCHEMA
+    payload["fingerprint"] = _payload_digest(payload)
+    return payload
+
+
+def _payload(
+    layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path], visiting: set[str]
+) -> dict:
+    return {"item": item, "refs": _references(layout, recipe, item, entries, visiting)}
+
+
+def _payload_digest(payload: dict) -> str:
+    text = json.dumps(
+        {"item": payload["item"], "refs": payload["refs"]},
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    return sha256_bytes(text.encode())
+
+
+def _references(
+    layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path], visiting: set[str]
+) -> list[dict]:
+    visiting = visiting | {str(item.get("id", ""))}
+    produced = _produced_index(layout, recipe)
+    records: dict[str, dict] = {}
+
+    def record(path: Path) -> None:
+        shown = _shown(layout, path)
+        if shown in records:
+            return
+        owner = produced.get(path)
+        if owner is not None:
+            owner_id = str(owner.get("id", ""))
+            if owner_id in visiting:
+                return
+            nested = _payload(layout, recipe, owner, entries, visiting)
+            records[shown] = {"path": shown, "item": owner_id, "sha256": _payload_digest(nested)}
+        elif path.is_relative_to(layout.root.resolve()):
+            if path.is_dir():
+                records[shown] = {"path": shown, "tree": tree_digest(path, content=True)}
+            else:
+                records[shown] = {"path": shown, "sha256": sha256_file(path)}
+
+    for path in _origin_paths(layout, recipe, item, entries):
+        record(path)
+    for text in _reference_texts(item):
+        for path in _candidate_paths(layout, recipe, item, entries, text):
+            record(path)
+    return [records[key] for key in sorted(records)]
+
+
+def _produced_index(layout: Layout, recipe: Recipe) -> dict[Path, dict]:
+    index: dict[Path, dict] = {}
+    for entry in recipe.inputs.get("pantry", []) or []:
+        if not entry.get("id"):
+            continue
+        index[destination(layout, recipe, entry).path.resolve()] = entry
+    return index
+
+
+def _origin_paths(
+    layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path]
+) -> list[Path]:
+    kind, _, argument = str(item.get("from", "")).partition(":")
+    if kind not in {"file", "dir"} or not argument:
+        return []
+    if argument in entries:
+        return [entries[argument].resolve()]
+    path = (layout.pantry_dir(recipe.device) / argument).resolve()
+    return [path] if path.exists() else []
+
+
+def _reference_texts(item: dict) -> list[str]:
+    texts: list[str] = []
+    _, _, argument = str(item.get("from", "")).partition(":")
+    if argument:
+        texts.append(argument)
+    for step in item.get("steps", []) or []:
+        for key, value in step.items():
+            if key == "op":
+                continue
+            if isinstance(value, list):
+                texts.extend(str(part) for part in value)
+            else:
+                texts.append(str(value))
+    return texts
+
+
+def _candidate_paths(
+    layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path], text: str
+) -> list[Path]:
+    def resolve(object_id: str) -> str:
+        known = entries.get(object_id)
+        return str(known or layout.pantry_dir(recipe.device) / object_id)
+
+    expanded = AUX.sub(lambda match: resolve(match.group(1)), text)
+    if "{in}" in expanded:
+        kind, _, argument = str(item.get("from", "")).partition(":")
+        if kind in {"file", "dir"} and argument:
+            expanded = expanded.replace("{in}", resolve(argument))
+    if "{" in expanded:
+        return []
+    candidate = Path(expanded).expanduser()
+    if not candidate.is_absolute():
+        candidate = layout.root / candidate
+    return [candidate.resolve()] if candidate.exists() else []
+
+
+def _shown(layout: Layout, path: Path) -> str:
+    root = layout.root.resolve()
+    return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
 
 
 def _verify_tree(path: Path, item: dict, object_id: str, ui: Ui | None) -> None:

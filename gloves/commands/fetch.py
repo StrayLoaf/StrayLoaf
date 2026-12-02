@@ -118,7 +118,7 @@ def _ingredients(layout: Layout, recipe: Recipe, ui: Ui, options: Options, stats
         elif source == "tarball":
             changed = _tarball(layout, label, spec, target, ui, options, stats)
         elif source == "local":
-            changed = _local(layout, label, spec, target, ui, options.force)
+            changed = _local(layout, label, spec, target, ui)
         elif source == "prebuilt":
             if not target.is_dir():
                 raise RecipeError(f"{label} 标记为 prebuilt，请先放置到 {target}")
@@ -460,20 +460,19 @@ def _unpack_zip(archive: Path, target: Path) -> None:
         ) from exc
 
 
-def _local(layout: Layout, label: str, spec: dict, target: Path, ui: Ui, force: bool) -> bool:
-    declared = Path(str(spec.get("path", ""))).expanduser()
-    # 相对路径按仓库根解析
-    source = declared if declared.is_absolute() else layout.root / declared
+def _local(layout: Layout, label: str, spec: dict, target: Path, ui: Ui) -> bool:
+    declared = spec.get("path")
+    if not isinstance(declared, str) or not declared:
+        raise RecipeError(f"{label} 的 local 来源缺少 path")
+    source = layout.local_source(declared)
     if not source.is_dir():
         raise RecipeError(f"{label} 的 local 来源缺失: {source}")
-    if target.exists() and not force:
-        ui.task(f"{label}: 就绪（{human_size(_dir_bytes(target))}）")
-        return False
-    if target.exists():
-        shutil.rmtree(target)
-    ui.task(f"{label}: 复制 {source}")
-    place.place_tree(source, target)
-    return True
+    shown = source.relative_to(layout.root) if source.is_relative_to(layout.root) else source
+    ui.task(f"{label}: 就地读取 {shown}")
+    if target.is_dir():
+        stale = target.relative_to(layout.root)
+        ui.info(f"{label}: {stale} 是旧副本，已不再使用，可自行删除")
+    return False
 
 
 def _dir_bytes(path: Path) -> int:
@@ -520,10 +519,16 @@ def _pantry(
         if not object_id:
             raise RecipeError("pantry 条目缺少 id")
         dest = pantry.destination(layout, recipe, item)
+        others = {key: value for key, value in entries.items() if key != object_id}
+        state = pantry.step_fingerprint(layout, recipe, item, others)
+        recorded = pantry.read_state(layout, recipe, object_id)
         if dest.path.exists() and not force:
             pantry.verify_hash(dest.path, item, ui)
-            ui.task(f"pantry/{object_id}: 就绪（{_placed_size(dest.path)}）")
-            continue
+            if recorded is not None and recorded.get("fingerprint") == state["fingerprint"]:
+                ui.task(f"pantry/{object_id}: 就绪（{_placed_size(dest.path)}）")
+                continue
+            reason = "尚无指纹记录" if recorded is None else "引用的输入已变"
+            ui.info(f"pantry/{object_id}: {reason}，重新生成")
 
         ui.task(f"{stats.step()} pantry/{object_id}（{item.get('from', '?')}）")
         workdir = layout.pantry_dir(recipe.device) / ".work" / object_id
@@ -537,7 +542,7 @@ def _pantry(
                 workdir,
                 ui,
                 materials,
-                {key: value for key, value in entries.items() if key != object_id},
+                others,
             )
             if produced.is_dir():
                 # 目录条目独占一个 target，先清空再铺，残留文件会让目录指纹对不上
@@ -554,6 +559,7 @@ def _pantry(
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
         pantry.verify_hash(dest.path, item, ui)
+        pantry.write_state(layout, recipe, object_id, state)
         stats.changed += 1
         ui.info(f"pantry/{object_id}  {_placed_size(dest.path)}")
 

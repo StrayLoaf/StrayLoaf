@@ -75,5 +75,9 @@ class Layout:
     def ingredient_tree(self, role: str, version: str) -> Path:
         return self.ingredient / role / version
 
+    def local_source(self, declared: str) -> Path:
+        path = Path(declared).expanduser()
+        return path if path.is_absolute() else self.root / path
+
     def pantry_dir(self, device: str) -> Path:
         return self.pantry / device
