@@ -7,22 +7,25 @@ serve 段按通道分节，每次只执行其中一节：写 super 经 EDL，启
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import copy
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
+
+import yaml
 
 from . import channel, superpart, uboot
 from . import recipe as recipe_mod
-from .errors import RecipeError
+from .errors import RecipeError, UsageError
 from .layout import Layout
 from .loaf import Loaf
 from .recipe import Recipe, parse_size
 from .ui import Ui
 
-# 通道允许的步骤：EDL 只认写与复位，fastboot 全认
 CHANNELS = ("fastboot", "edl")
 STEP_ACTIONS = {
     "fastboot": ("flash", "erase", "set_active", "reboot", "boot"),
-    "edl": ("flash", "reboot"),
+    "edl": ("flash", "erase", "reboot"),
 }
 REBOOT_TARGETS = {
     "fastboot": ("system", "bootloader", "recovery", "fastbootd"),
@@ -39,6 +42,81 @@ class Plan:
     steps: tuple[dict, ...]
     loader: Path | None
     tools: tuple[str, ...]
+
+
+Override = tuple[tuple[str, ...], object]
+
+
+def parse_overrides(pairs: Sequence[str] | None) -> tuple[Override, ...]:
+    items: list[Override] = []
+    for pair in pairs or []:
+        path, sep, raw = pair.partition("=")
+        parts = tuple(part.strip() for part in path.strip().split("."))
+        if not sep or not path.strip() or not all(parts):
+            raise UsageError(f"--override 需要 <路径>=<值> 形式，路径相对 serve 段，收到 {pair!r}")
+        try:
+            value = yaml.safe_load(raw)
+        except yaml.YAMLError as exc:
+            raise UsageError(f"--override {path.strip()} 的值不是合法 YAML: {exc}") from exc
+        if value is None:
+            raise UsageError(f"--override {path.strip()} 的值为空")
+        items.append((parts, value))
+    return tuple(items)
+
+
+def overridden(recipe: Recipe, overrides: tuple[Override, ...]) -> Recipe:
+    if not overrides:
+        return recipe
+    data = copy.deepcopy(recipe.data)
+    serve_data = data.get("serve")
+    if not isinstance(serve_data, dict):
+        raise RecipeError(f"配方 {recipe.name} 没有 serve 段，无法覆写")
+    for parts, value in overrides:
+        _assign(serve_data, parts, value)
+    return replace(recipe, data=data)
+
+
+def _assign(node, parts: tuple[str, ...], value: object) -> None:
+    for depth, key in enumerate(parts[:-1]):
+        where = "serve." + ".".join(parts[: depth + 1])
+        if isinstance(node, list):
+            index = _index(where, key)
+            if index >= len(node):
+                raise RecipeError(f"覆写路径 {where} 越界: 该列表共 {len(node)} 项")
+            node = node[index]
+        elif isinstance(node, dict):
+            if key not in node:
+                raise RecipeError(f"覆写路径 {where} 不存在")
+            node = node[key]
+        else:
+            raise RecipeError(f"覆写路径 {where} 落在标量上，无法继续")
+
+    last = parts[-1]
+    where = "serve." + ".".join(parts)
+    if isinstance(node, list):
+        index = _index(where, last)
+        if index > len(node):
+            raise RecipeError(f"覆写路径 {where} 越界: 该列表共 {len(node)} 项，只能追加末位")
+        if index == len(node):
+            node.append(value)
+        else:
+            node[index] = value
+    elif isinstance(node, dict):
+        if last not in node:
+            raise RecipeError(f"覆写路径 {where} 不存在")
+        node[last] = value
+    else:
+        raise RecipeError(f"覆写路径 {where} 落在标量上，无法写入")
+
+
+def _index(where: str, key: str) -> int:
+    try:
+        number = int(key)
+    except ValueError as exc:
+        raise RecipeError(f"覆写路径 {where} 需要列表序号，收到 {key!r}") from exc
+    if number < 0:
+        raise RecipeError(f"覆写路径 {where} 的序号须为非负整数: {key!r}")
+    return number
 
 
 def section(recipe: Recipe) -> dict:
@@ -332,6 +410,8 @@ def describe(plan: Plan) -> list[str]:
             if step.get("logical"):
                 target = f"super:{step['logical']}"
             size = step["payload"].stat().st_size
+            if step.get("logical") == "metadata":
+                size = superpart.METADATA_BYTES
             lines.append(f"flash  {step['slice']:12} → {target:16} {size} 字节")
         elif action == "erase":
             lines.append(f"erase  {step['partition']}")
@@ -348,17 +428,18 @@ def describe(plan: Plan) -> list[str]:
     return lines
 
 
-def execute(layout: Layout, recipe: Recipe, plan: Plan, ui: Ui) -> None:
+def execute(layout: Layout, recipe: Recipe, plan: Plan, ui: Ui, serial: str | None = None) -> None:
     """按计划执行：先核对通道上的设备，再逐步下发。"""
     if plan.channel == "fastboot":
-        _execute_fastboot(layout, plan, ui)
+        _execute_fastboot(layout, plan, ui, serial)
     else:
         _execute_edl(layout, plan, ui)
 
 
-def _execute_fastboot(layout: Layout, plan: Plan, ui: Ui) -> None:
-    fastboot = channel.Fastboot(ui)
-    ui.task(f"fastboot 设备 {fastboot.require()}")
+def _execute_fastboot(layout: Layout, plan: Plan, ui: Ui, serial: str | None) -> None:
+    fastboot = channel.Fastboot(ui, serial=serial)
+    target = fastboot.require()
+    ui.task(f"fastboot 设备 {target or '未编号（U-Boot 不提供 serialno）'}")
     for step in plan.steps:
         action = step["action"]
         if action == "flash":
@@ -398,7 +479,10 @@ def _execute_edl(layout: Layout, plan: Plan, ui: Ui) -> None:
     edl.require()
     for step in plan.steps:
         action = step["action"]
-        if action == "flash" and step.get("logical"):
+        if action == "flash" and step.get("logical") == "metadata":
+            ui.task(f"写入 super 元数据: {step['slice']}")
+            superpart.write_super_metadata(edl, step["payload"], ui, tmp=layout.tmp)
+        elif action == "flash" and step.get("logical"):
             ui.task(f"写入 super 的 {step['logical']}: {step['slice']}")
             superpart.write_super_partition(
                 edl, step["logical"], step["payload"], ui, tmp=layout.tmp
@@ -406,6 +490,9 @@ def _execute_edl(layout: Layout, plan: Plan, ui: Ui) -> None:
         elif action == "flash":
             ui.task(f"写入分区 {step['partition']}: {step['slice']}")
             superpart.write_partition(edl, step["partition"], step["payload"], ui, tmp=layout.tmp)
+        elif action == "erase":
+            ui.task(f"抹除分区 {step['partition']}")
+            edl.erase(step["partition"])
         elif action == "reboot":
             ui.task("EDL 复位")
             edl.reset()

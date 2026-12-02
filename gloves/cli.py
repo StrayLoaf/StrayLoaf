@@ -46,6 +46,8 @@ EPILOG = """示例:
                                        自编 HAL 导入预制产物，不在 AOSP 树里现场编译
   gloves fetch dby-w09/archlinux       盘点原料
   gloves serve 3f9a1c02 --channel edl  按 EDL 通道写 super 里的成员
+  gloves serve 3f9a1c02 --channel edl --override 'edl.0={flash: super, partition: super}'
+                                       首次装机时整片写入 super
   gloves serve 3f9a1c02 --dry-run      只打印下发计划
   gloves taste 3f9a1c02                按配方的检查项在设备上验证
   gloves prune --keep 2                每个配方只留最新两份 loaf
@@ -183,6 +185,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="<名>",
         help="只执行指定检查项，可重复给出",
     )
+    taste_parser.add_argument(
+        "--serial",
+        metavar="<序列号>",
+        help="adb 目标设备；接多台设备时必填，也可用 ANDROID_SERIAL",
+    )
     taste_parser.add_argument("-n", "--dry-run", action="store_true", help="只打印检查清单")
 
     serve_parser = add("serve")
@@ -193,6 +200,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="serve 段里的一节：fastboot 或 edl；配方只声明一节时缺省为它",
     )
     serve_parser.add_argument("-n", "--dry-run", action="store_true", help="只打印下发计划")
+    serve_parser.add_argument(
+        "--serial",
+        metavar="<序列号>",
+        help="fastboot 目标设备；接多台设备时必填，也可用 ANDROID_SERIAL（EDL 通道不用此项）",
+    )
+    serve_parser.add_argument(
+        "--override",
+        action="append",
+        metavar="<路径>=<值>",
+        help="覆写 serve 段的字段：路径相对 serve 段，值按 YAML 解析，可重复给出",
+    )
 
     return parser
 

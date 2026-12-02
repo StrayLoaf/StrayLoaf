@@ -113,12 +113,14 @@ def _tail(output: str) -> str:
     return " / ".join(line.strip() for line in lines[-TAIL_LINES:])
 
 
-def connect(recipe: Recipe, plan: Plan, ui: Ui) -> channel.Adb | channel.Ssh:
+def connect(
+    recipe: Recipe, plan: Plan, ui: Ui, serial: str | None = None
+) -> channel.Adb | channel.Ssh:
     declared = section(recipe)
     if plan.transport == "adb":
-        transport = channel.Adb(ui)
-        serial = transport.require()
-        ui.task(f"adb 设备 {serial}")
+        transport = channel.Adb(ui, serial=serial)
+        chosen = transport.require()
+        ui.task(f"adb 设备 {chosen}")
         return transport
     transport = channel.Ssh(
         ui,

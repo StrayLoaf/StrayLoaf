@@ -26,7 +26,7 @@ def run(layout: Layout, ui: Ui, args) -> int:
     toolchain.require(toolchain.named(plan.tools), "设备通道")
     with device_lock(layout):
         ui.task("设备锁已持有")
-        transport = taste_mod.connect(recipe, plan, ui)
+        transport = taste_mod.connect(recipe, plan, ui, args.serial)
         failed = taste_mod.execute(plan, transport, ui)
 
     passed = len(plan.checks) - failed

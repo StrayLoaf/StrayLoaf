@@ -69,6 +69,13 @@ def parse_addr(text: str, what: str = "addr") -> int:
         raise RecipeError(f"{what} 须为地址（例如 0xa6000000）: {text!r}") from exc
 
 
+def parse_block(text: str, what: str = "起始块号") -> int:
+    try:
+        return int(str(text), 16)
+    except ValueError as exc:
+        raise RecipeError(f"{what} 须为十六进制块号: {text!r}") from exc
+
+
 def boot(fastboot: Fastboot, spec: BootSpec, ui: Ui) -> None:
     size = spec.fit.stat().st_size
     if spec.staging_size is not None and size > spec.staging_size:
@@ -90,7 +97,7 @@ def boot(fastboot: Fastboot, spec: BootSpec, ui: Ui) -> None:
     start = fastboot.getvar("cs", timeout=fastboot.timeout)
     if not start:
         raise RecipeError(f"拿不到暂存分区 {spec.staging} 的起始块号")
-    block = parse_addr(start, "起始块号")
+    block = parse_block(start)
 
     address = spec.addr
     for index, (offset, count) in enumerate(spec.chunks()):

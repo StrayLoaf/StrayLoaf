@@ -7,8 +7,10 @@ serve 与 taste 共用这一层；每个通道先核对工具与设备，失败�
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 from .errors import GlovesError
@@ -28,6 +30,7 @@ CONNECT_TIMEOUT = 5
 TAIL_LINES = 8
 # 大镜像的传输下限速度：16 GiB 的 super 按它估出更长的超时上限
 TRANSFER_FLOOR = 20 << 20
+FASTBOOT_NO_SERIAL = "?" * 12
 
 
 def transfer_timeout(size: int, *, base: float = DEFAULT_TIMEOUT) -> float:
@@ -76,6 +79,31 @@ def combine(result: subprocess.CompletedProcess) -> str:
     return "\n".join(part for part in (result.stdout, result.stderr) if part)
 
 
+def env_serial() -> str | None:
+    return os.environ.get("ANDROID_SERIAL", "").strip() or None
+
+
+def select_serial(kind: str, serials: Sequence[str | None], declared: str | None) -> str | None:
+    named = [serial for serial in serials if serial]
+    if declared:
+        if declared not in named:
+            raise GlovesError(
+                f"{kind} 设备 {declared} 不在列表里：现有 {'、'.join(_labels(serials))}；"
+                "核对序列号，或确认设备已连接"
+            )
+        return declared
+    if len(serials) > 1:
+        raise GlovesError(
+            f"有 {len(serials)} 台 {kind} 设备：{'、'.join(_labels(serials))}；"
+            "用 --serial 指定目标，或设置 ANDROID_SERIAL"
+        )
+    return serials[0]
+
+
+def _labels(serials: Sequence[str | None]) -> list[str]:
+    return [serial or "序列号未知的设备" for serial in serials]
+
+
 class Fastboot:
     """fastboot 通道：烧写、擦除、槽位与复位。
 
@@ -83,30 +111,44 @@ class Fastboot:
     命令里的 ``${cs}`` 一类变量由 U-Boot 展开，因此 argv 里保持字面量。
     """
 
-    def __init__(self, ui: Ui, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(self, ui: Ui, timeout: float = DEFAULT_TIMEOUT, serial: str | None = None) -> None:
         self.ui = ui
         self.timeout = timeout
+        self.serial = serial or env_serial()
+        self.selected = False
 
-    def require(self) -> str:
+    def _target(self, *tail: str) -> list[str]:
+        if not self.selected:
+            raise GlovesError("尚未确定 fastboot 目标设备：先调用 require() 选定序列号")
+        target = ["-s", self.serial] if self.serial else []
+        return ["fastboot", *target, *tail]
+
+    def require(self) -> str | None:
         require_tool("fastboot", "经 fastboot 通道烧写与启动")
         serials = self.devices()
         if not serials:
             raise GlovesError("没有 fastboot 设备：确认 USB 已连接，且设备停在 fastboot 模式")
+        self.serial = select_serial("fastboot", serials, self.serial)
+        self.selected = True
         if not self.getvar("version"):
             raise GlovesError(
                 "fastboot 设备已枚举但没有回包，gadget 处在失步状态：断电后重新进入 fastboot 模式"
             )
-        return serials[0]
+        return self.serial
 
-    def devices(self) -> list[str]:
+    def devices(self) -> list[str | None]:
         result = run(
             ["fastboot", "devices"], purpose="枚举 fastboot 设备", ui=self.ui, timeout=PROBE_TIMEOUT
         )
-        return [line.split()[0] for line in result.stdout.splitlines() if line.strip()]
+        return [
+            None if line.split()[0] == FASTBOOT_NO_SERIAL else line.split()[0]
+            for line in result.stdout.splitlines()
+            if line.strip()
+        ]
 
     def getvar(self, name: str, timeout: float | None = None) -> str | None:
         """读一个变量；无回包时返回 None，由调用方决定是否算失败。"""
-        argv = ["fastboot", "getvar", name]
+        argv = self._target("getvar", name)
         self.ui.debug("$ " + " ".join(argv))
         try:
             result = subprocess.run(
@@ -128,13 +170,13 @@ class Fastboot:
         disable_verification: bool = False,
         timeout: float | None = None,
     ) -> None:
-        argv = ["fastboot"]
+        argv = []
         if disable_verification:
             # 关掉校验与 verity 只对 vbmeta 有意义，两条选项一起给
             argv += ["--disable-verification", "--disable-verity"]
         argv += ["flash", partition, str(image)]
         run(
-            argv,
+            self._target(*argv),
             purpose=f"烧写分区 {partition}",
             ui=self.ui,
             timeout=timeout or transfer_timeout(image.stat().st_size, base=self.timeout),
@@ -142,7 +184,7 @@ class Fastboot:
 
     def erase(self, partition: str) -> None:
         run(
-            ["fastboot", "erase", partition],
+            self._target("erase", partition),
             purpose=f"擦除分区 {partition}",
             ui=self.ui,
             timeout=self.timeout,
@@ -150,7 +192,7 @@ class Fastboot:
 
     def set_active(self, slot: str) -> None:
         run(
-            ["fastboot", "set_active", slot],
+            self._target("set_active", slot),
             purpose=f"切换活动槽位 {slot}",
             ui=self.ui,
             timeout=self.timeout,
@@ -158,12 +200,12 @@ class Fastboot:
 
     def reboot(self, target: str) -> None:
         """复位到目标：``system``、``bootloader``、``recovery`` 或 ``fastbootd``。"""
-        argv = ["fastboot", "reboot"]
+        argv = ["reboot"]
         if target == "fastbootd":
             argv.append("fastboot")
         elif target != "system":
             argv.append(target)
-        run(argv, purpose=f"复位到 {target}", ui=self.ui, timeout=self.timeout)
+        run(self._target(*argv), purpose=f"复位到 {target}", ui=self.ui, timeout=self.timeout)
         if target == "fastbootd":
             # userspace fastboot 起来之前 super 写不进去，等到它自报身份
             userspace = self.getvar("is-userspace", timeout=self.timeout)
@@ -174,7 +216,7 @@ class Fastboot:
                 )
 
     def oem(self, command: str, *, timeout: float | None = None, check: bool = True) -> str:
-        argv = ["fastboot", "oem", command]
+        argv = self._target("oem", command)
         if not check:
             # bootm 之后内核接管 USB，回包丢失属预期
             self.ui.debug("$ " + " ".join(argv))
@@ -240,6 +282,12 @@ class Edl:
             timeout=transfer_timeout(image.stat().st_size, base=self.timeout),
         )
 
+    def erase(self, partition: str) -> None:
+        self._run(
+            ["edl", "e", partition, f"--loader={self.loader}"],
+            f"抹除分区 {partition}",
+        )
+
     def reset(self) -> None:
         self._run(["edl", "reset", "--resetmode=reset", f"--loader={self.loader}"], "EDL 复位")
 
@@ -247,16 +295,26 @@ class Edl:
 class Adb:
     """adb 通道：执行设备命令、复位与等待上线。"""
 
-    def __init__(self, ui: Ui, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(self, ui: Ui, timeout: float = DEFAULT_TIMEOUT, serial: str | None = None) -> None:
         self.ui = ui
         self.timeout = timeout
+        self.serial = serial or env_serial()
+
+    def _target(self, *tail: str) -> list[str]:
+        if self.serial is None:
+            raise GlovesError("尚未确定 adb 目标设备：先调用 require() 选定序列号")
+        return ["adb", "-s", self.serial, *tail]
 
     def require(self) -> str:
         require_tool("adb", "经 adb 通道执行设备命令")
         serials = self.devices()
         if not serials:
             raise GlovesError("没有 adb 设备：确认 USB 已连接，且设备已进入 Android 用户空间")
-        return serials[0]
+        serial = select_serial("adb", serials, self.serial)
+        if serial is None:
+            raise GlovesError("adb 设备没有序列号，无法指定目标")
+        self.serial = serial
+        return serial
 
     def devices(self) -> list[str]:
         result = run(["adb", "devices"], purpose="枚举 adb 设备", ui=self.ui, timeout=PROBE_TIMEOUT)
@@ -269,7 +327,7 @@ class Adb:
 
     def run(self, command: str, *, timeout: float | None = None) -> str:
         result = run(
-            ["adb", "shell", command],
+            self._target("shell", command),
             purpose=f"设备上执行 {command}",
             ui=self.ui,
             timeout=timeout or self.timeout,
@@ -279,7 +337,7 @@ class Adb:
     def reboot(self, target: str) -> None:
         """复位；``bootloader``、``fastboot``、``recovery`` 由设备侧解释。"""
         run(
-            ["adb", "reboot", target],
+            self._target("reboot", target),
             purpose=f"复位到 {target}",
             ui=self.ui,
             timeout=self.timeout,
