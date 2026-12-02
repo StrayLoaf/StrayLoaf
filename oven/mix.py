@@ -29,6 +29,20 @@ from . import rootfs as rootfs_mod
 from . import soong as soong_mod
 from . import vendor as vendor_mod
 
+# 单元级的完成记录：每个单元的内容指纹与产物清单，随做随写，中途终止也能接着用
+UNITS_CRUMB = "units.json"
+# ccache 伪装目录里的编译器名：内核在 LLVM=1 下用 clang/clang++ 与 cc，主机工具用 cc；
+# 交叉编译的单元按配方给的 cross 前缀另补
+CCACHE_NAMES = ("cc", "c++", "gcc", "g++", "clang", "clang++")
+# 新缓存目录的默认配置。只铺一次，之后的上限与压缩按使用者改这份文件，工具不再覆盖
+CCACHE_CONFIG = """\
+# StrayLoaf 生成的编译缓存默认值，按 ccache 的配置项改写即可
+max_size = 20G
+compression = true
+"""
+# 计数器里算作命中的两项；未命中只有 cache_miss 一项
+CCACHE_HITS = ("direct_cache_hit", "preprocessed_cache_hit")
+
 
 def run(
     layout: Layout,
@@ -40,6 +54,7 @@ def run(
     passwords: Path | None = None,
     chain: toolchain_mod.Toolchain | None = None,
     placeholders: dict[str, str] | None = None,
+    cache: bool = True,
 ) -> bool:
     jobs = jobs or os.cpu_count() or 1
     # 工具链先定下来：版本快照按实际装进 PATH 的那一套定，缺件在开工之前报出来
@@ -69,20 +84,53 @@ def run(
             raise RecipeError("配方未声明任何 build 单元或 rootfs 段")
 
         for path in (stage.dir / "build", stage.dir / "artifacts", stage.dir / "log"):
-            if path.exists():
-                shutil.rmtree(path)
-            path.mkdir(parents=True)
+            # 不整目录删：某个单元失败时，下一次 --resume 还要靠别的单元的产物
+            path.mkdir(parents=True, exist_ok=True)
 
         artifacts: list[dict] = []
         kmi: dict[str, dict] = {}
+        prepare_units = _prepare_units(layout, recipe)
+        done = _read_units(stage.dir) if reuse else {}
+        cached = sorted(role for role, spec in units.items() if spec.get("cache"))
+        # 命中统计取开建前后的计数差，只统计这一轮真正写进缓存的结果
+        before_stats = _ccache_stats(layout) if cache and cached else {}
+        soong_units = {
+            name: unit["soong"]
+            for name, unit in units.items()
+            if isinstance(unit.get("soong"), dict)
+        }
+        if soong_units:
+            # 一次铺完全部 soong 单元的源码并只做一次整树分析，避免逐单元重复 regen
+            soong_mod.preanalyze(layout, recipe, soong_units, stage.dir, ui, jobs)
         for role, spec_unit in units.items():
+            digest = _unit_digest(recipe, role, spec_unit, prepare_units, values, chain)
+            previous = done.get(role)
+            if (
+                reuse
+                and isinstance(previous, dict)
+                and previous.get("digest") == digest
+                and _artifacts_kept(stage.dir, previous.get("artifacts") or [])
+            ):
+                ui.task(f"mix: 复用 ingredient/{role}（单元输入未变化）")
+                artifacts.extend(previous.get("artifacts") or [])
+                if previous.get("kmi"):
+                    kmi[role] = previous["kmi"]
+                continue
+            # 只清要重编的单元：别的单元的产物与增量构建树留着
+            target = stage.dir / "artifacts" / role
+            if target.exists():
+                shutil.rmtree(target)
             ui.task(f"mix: 编译 ingredient/{role}/{recipe.ingredient_version(role)}（-j{jobs}）")
             found, check = _build_one(
-                layout, recipe, role, spec_unit, stage.dir, ui, jobs, chain, values
+                layout, recipe, role, spec_unit, stage.dir, ui, jobs, chain, values, cache
             )
             artifacts.extend(found)
             if check is not None:
                 kmi[role] = check
+            done[role] = {"digest": digest, "artifacts": found, "kmi": check}
+            _write_units(stage.dir, done)
+
+        _prune_units(stage.dir, set(units))
 
         rootfs_section = None
         if spec is not None:
@@ -115,8 +163,17 @@ def run(
         if soong_mod.declared(recipe) or apk_mod.declared(recipe):
             # 溯源记录这一轮用的是哪条途径；输入指纹里另有 prebuilt 目录的内容
             extra["hal"] = recipe.hal
+        record = _cache_record(layout, cached, cache, before_stats) if cached else {}
+        if record:
+            extra["cache"] = record
         payload = stage.finish(**extra)
-        ui.task(f"mix: 完成，{len(artifacts)} 个产物，用时 {payload['elapsed_s']} 秒")
+        message = f"mix: 完成，{len(artifacts)} 个产物，用时 {payload['elapsed_s']} 秒"
+        if "hits" in record:
+            total = record["hits"] + record["misses"]
+            message += f"（编译缓存 命中 {record['hits']}/{total}）"
+        elif record:
+            message += "（编译缓存已按 --no-cache 关闭）"
+        ui.task(message)
         return False
 
 
@@ -141,6 +198,166 @@ def _tools(recipe: Recipe, ui: Ui, chain: toolchain_mod.Toolchain | None = None)
     return snapshot
 
 
+def _ccache_env(layout: Layout, cross: str, env: dict[str, str], ui: Ui) -> dict[str, str]:
+    """把 ccache 插到 PATH 前面，编译缓存放在仓库的 cache/ 下由所有单元与配方共用。
+
+    走伪装目录：``<cache>/ccache-bin`` 里放指回 ccache 的符号链接，链接名就是编译器名，
+    Makefile 里写死的 ``CC`` 与 ``HOSTCC`` 因此照常生效，不必逐项目改命令行。make 把
+    环境变量让给 Makefile 的赋值，只靠设 ``CC`` 改不了编译器，这里才有伪装目录的必要。
+
+    缓存目录首次使用时铺一份 ``ccache.conf`` 默认值，上限与压缩留给使用者改那份文件；
+    工具只用环境变量告诉 ccache 缓存目录在哪。只有配方写了 ``build.cache`` 的单元走到
+    这里，声明了却装不上 ccache 属于配置错误，直接终止。
+    """
+    path = env.get("PATH", os.environ.get("PATH", ""))
+    ccache = shutil.which("ccache", path=path)
+    if ccache is None:
+        raise GlovesError("配方声明了 build.cache，但宿主没有安装 ccache")
+    cache_dir = layout.cache / "ccache"
+    bin_dir = layout.cache / "ccache-bin"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    conf = cache_dir / "ccache.conf"
+    if not conf.is_file():
+        conf.write_text(CCACHE_CONFIG, encoding="utf-8")
+    names = list(CCACHE_NAMES)
+    if cross:
+        names += [f"{cross}gcc", f"{cross}g++"]
+    target = Path(ccache).resolve()
+    for name in names:
+        link = bin_dir / name
+        if link.is_symlink() and link.resolve() == target:
+            continue
+        link.unlink(missing_ok=True)
+        link.symlink_to(target)
+    env = dict(env)
+    env["PATH"] = os.pathsep.join([str(bin_dir), path])
+    env["CCACHE_DIR"] = str(cache_dir)
+    ui.debug(f"编译缓存 {cache_dir}")
+    return env
+
+
+def _ccache_stats(layout: Layout) -> dict[str, int]:
+    """ccache 的计数器快照；宿主没有 ccache 时返回空表。"""
+    ccache = shutil.which("ccache")
+    if ccache is None:
+        return {}
+    text = command.capture([ccache, "--dir", str(layout.cache / "ccache"), "--print-stats"])
+    stats: dict[str, int] = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition("\t")
+        if not sep:
+            continue
+        try:
+            stats[key] = int(value)
+        except ValueError:
+            continue
+    return stats
+
+
+def _cache_record(layout: Layout, roles: list[str], enabled: bool, before: dict[str, int]) -> dict:
+    """写进 mix crumb 的缓存记录：开关、目录、本轮命中与当前占用。"""
+    record: dict = {"units": roles, "dir": "cache/ccache"}
+    if not enabled:
+        record["skipped"] = "--no-cache"
+        return record
+    after = _ccache_stats(layout)
+    hits_before = sum(before.get(name, 0) for name in CCACHE_HITS)
+    hits_after = sum(after.get(name, 0) for name in CCACHE_HITS)
+    record["hits"] = hits_after - hits_before
+    record["misses"] = after.get("cache_miss", 0) - before.get("cache_miss", 0)
+    record["size"] = after.get("cache_size_kibibyte", 0) << 10
+    return record
+
+
+def _prepare_units(layout: Layout, recipe: Recipe) -> dict[str, str]:
+    """prepare 产物按原料的内容指纹：mix 的输入与单元复用判定都取它。
+
+    粒度为单个原料：只改一个单元的源码时，别的单元的指纹不变，构建树与产物继续复用。
+    """
+    prepare_dir = crumb_mod.stage_dir(layout, recipe.name, "prepare")
+    prepare_crumb = crumb_mod.read_crumb(prepare_dir / crumb_mod.CRUMB_NAME)
+    if not prepare_crumb or prepare_crumb.get("status") != "ok":
+        raise GlovesError(f"prepare 阶段未完成，先执行 gloves bake {recipe.name} --stage prepare")
+    output = prepare_crumb.get("output", {})
+    recorded = output.get("units")
+    if isinstance(recorded, dict) and recorded:
+        return {str(role): str(digest) for role, digest in recorded.items()}
+    # 旧 crumb 只记整树指纹：现算一遍按原料的指纹，不把整棵树当成每个单元的输入
+    src = prepare_dir / str(output.get("path", "src"))
+    return {
+        role: tree_digest(src / role / recipe.ingredient_version(role), content=True)
+        for role in recipe.active_ingredients()
+    }
+
+
+def _unit_digest(
+    recipe: Recipe,
+    role: str,
+    spec: dict,
+    units: dict[str, str],
+    values: dict[str, str],
+    chain: toolchain_mod.Toolchain | None,
+) -> str:
+    """单元的输入指纹。
+
+    只算这个单元自己看得到的东西（配方段、它自己的 prepare 指纹、占位值与工具链版本），
+    不含手套自身的源码：改了构建链实现时不必重编内核。代价是构建链修复对已完成的
+    单元不重新生效，真要重来时删掉 ``units.json`` 或换一个占位值。
+    """
+    payload = {
+        "role": role,
+        "version": recipe.ingredient_version(role),
+        "build": spec,
+        "prepare": units[role],
+        "values": values,
+        "toolchain": dict(chain.versions) if chain is not None else {},
+        "hal": recipe.hal,
+    }
+    return sha256_bytes(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode())
+
+
+def _units_path(stage_dir: Path) -> Path:
+    return stage_dir / UNITS_CRUMB
+
+
+def _read_units(stage_dir: Path) -> dict[str, dict]:
+    path = _units_path(stage_dir)
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {str(role): entry for role, entry in data.items() if isinstance(entry, dict)}
+
+
+def _write_units(stage_dir: Path, done: dict[str, dict]) -> None:
+    """原子写入，行尾带换行，与阶段 crumb 保持同一种格式。"""
+    crumb_mod.write_crumb(_units_path(stage_dir), done)
+
+
+def _artifacts_kept(stage_dir: Path, records: list) -> bool:
+    """记录的产物还在盘上才算可复用：产物目录可能被人手清过。"""
+    if not records:
+        return False
+    return all((stage_dir / str(item.get("path", ""))).exists() for item in records)
+
+
+def _prune_units(stage_dir: Path, roles: set[str]) -> None:
+    """配方里已经移除的单元：产物与构建树一并清掉，免得旧东西混进镜像。"""
+    for parent in (stage_dir / "artifacts", stage_dir / "build"):
+        if not parent.is_dir():
+            continue
+        for entry in parent.iterdir():
+            if entry.name not in roles:
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+    done = _read_units(stage_dir)
+    trimmed = {role: entry for role, entry in done.items() if role in roles}
+    if trimmed != done:
+        _write_units(stage_dir, trimmed)
+
+
 def _collect_inputs(
     layout: Layout,
     recipe: Recipe,
@@ -150,22 +367,19 @@ def _collect_inputs(
     *,
     refresh: bool = False,
 ) -> list[dict]:
-    prepare_crumb = crumb_mod.read_crumb(
-        crumb_mod.stage_dir(layout, recipe.name, "prepare") / crumb_mod.CRUMB_NAME
-    )
-    if not prepare_crumb or prepare_crumb.get("status") != "ok":
-        raise GlovesError(f"prepare 阶段未完成，先执行 gloves bake {recipe.name} --stage prepare")
-    tree = str(prepare_crumb.get("output", {}).get("tree", ""))
-    inputs = [
-        *_recipe_inputs(layout, recipe, values),
-        {"path": "prepare/output", "tree": tree},
+    units = _prepare_units(layout, recipe)
+    inputs = [*_recipe_inputs(layout, recipe, values)]
+    # 每个原料各记一条：改一个单元只让这一条变，别的单元的复用不受牵连
+    inputs += [
+        {"path": f"prepare/unit/{role}", "tree": digest} for role, digest in sorted(units.items())
     ]
     # 全量烘烤刷新仓库数据库，--resume 沿用缓存，复用判定不联网
     inputs += rootfs_mod.inputs(layout, recipe, answers, ui, refresh=refresh)
     inputs += vendor_mod.inputs(layout, recipe, ui)
     inputs += soong_mod.inputs(layout, recipe, ui)
     inputs += apk_mod.inputs(layout, recipe, ui)
-    ui.debug(f"prepare 产物指纹 {tree}")
+    labeled = "、".join(f"{role}={digest[:12]}" for role, digest in units.items())
+    ui.debug(f"prepare 产物指纹 {labeled}")
     return inputs
 
 
@@ -230,6 +444,7 @@ def _build_one(
     jobs: int,
     chain: toolchain_mod.Toolchain,
     values: dict[str, str],
+    cache: bool,
 ) -> tuple[list[dict], dict | None]:
     prepared = (
         crumb_mod.stage_dir(layout, recipe.name, "prepare")
@@ -266,11 +481,15 @@ def _build_one(
     replaced = placeholder_mod.apply(tree, recipe, values, ui)
     ui.debug(f"占位值已写进 {replaced} 个文件")
 
-    env = dict(os.environ)
+    # 内核的 UTS_VERSION 与内核头归档带构建时刻，固定值由 crumb 派生
+    env = crumb_mod.kernel_env(recipe.device)
     # 配方声明的工具链目录排在 PATH 前面，内核 Makefile 只看 PATH
     env.update(chain.env())
     for key, value in (spec.get("env", {}) or {}).items():
         env[str(key)] = expand_vars(recipe, str(value), jobs)
+    cross = str((recipe.inputs.get("toolchain") or {}).get("cross", ""))
+    if cache and spec.get("cache"):
+        env = _ccache_env(layout, cross, env, ui)
 
     make = str(spec.get("make", "make"))
     log_path = stage_dir / "log" / f"{name}.log"

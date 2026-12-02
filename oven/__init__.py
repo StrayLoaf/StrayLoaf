@@ -51,6 +51,7 @@ def run(
     jobs: int | None = None,
     answers: dict[str, str] | None = None,
     passwords: Path | None = None,
+    cache: bool = True,
 ) -> None:
     # 阶段名先查，拼错的名字在核对宿主依赖之前报出
     for stage in stages:
@@ -76,5 +77,6 @@ def run(
                 "passwords": passwords,
                 "chain": chain,
                 "placeholders": values,
+                "cache": cache,
             }
         handler(layout, recipe, ui, **options)

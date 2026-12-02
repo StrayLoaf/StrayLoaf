@@ -22,7 +22,7 @@ from gloves.layout import Layout
 from gloves.recipe import Recipe, expand_vars
 from gloves.ui import Ui
 
-from . import aosp, prebuilt
+from . import aosp, ninja, prebuilt
 from . import crumb as crumb_mod
 
 # soong 的产物目录与 ninja 文件位置：与 AOSP 的 lunch aosp_arm64 一一对应
@@ -32,14 +32,25 @@ PATCHED_NINJA = "out/soong/build.patched.ninja"
 BOOT_NINJA = "out/soong/bootstrap.ninja"
 NINJA = Path("prebuilts/build-tools/linux-x86/bin/ninja")
 HOST_BIN = Path("out/host/linux-x86/bin")
+HOST_LIB64 = Path("out/host/linux-x86/lib64")
 INTERMEDIATES = "out/soong/.intermediates"
 # 只加载 soong 的 ninja 时缺 highmem_pool 的定义，补一条同名的空池声明
 POOL_HEADER = "pool highmem_pool\n  depth = 2\n"
-# 补齐 host 工具时的重试上限：缺一个补一个，一轮补不齐说明另有原因
+# 补 host 工具时的重试上限：一次分析能报出多少轮，逐轮补，补不够说明另有原因
 RETRIES = 10
+HOST_TOOLS = (
+    "aconfig",
+    "aprotoc",
+    "dep_fixer",
+    "protoc-gen-rust",
+    "rustc_linker",
+    "rustc_wrapper",
+    "sysprop_cpp",
+    "xsdc",
+)
 # soong_build 的环境：GOGC 只决定 GC 频率，峰值上限由 GOMEMLIMIT 给出；soong_ui 用
-# ``env -i`` 拉起 soong_build，GOGC 传不进去，这里直接给它环境
-SOONG_ENV = {"GOGC": "30", "GOMEMLIMIT": "8GiB", "GOMAXPROCS": "4"}
+# ``env -i`` 拉起 soong_build，GOGC 传不进去，这里直接给它环境。
+SOONG_ENV = {"GOGC": "15", "GOMEMLIMIT": "6GiB", "GOMAXPROCS": "2"}
 # 补 host 工具时能识别的几种来源
 TOOL_SUFFIXES = ("", ".so")
 
@@ -162,23 +173,19 @@ def inputs(layout: Layout, recipe: Recipe, ui: Ui | None = None) -> list[dict]:
     return entries
 
 
-def build(
-    layout: Layout,
+def _prepare_unit(
     recipe: Recipe,
     role: str,
     spec: dict,
     source: Path,
+    tree: Path,
     stage_dir: Path,
     ui: Ui,
     jobs: int,
-) -> list[dict]:
-    """编一个 soong 构建单元，产物落 ``mix/artifacts/<角色>/``。"""
-    tree = tree_path(recipe, spec, ui)
-    _require_lunch(tree)
+) -> None:
     log_path = stage_dir / "log" / f"{role}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text("", encoding="utf-8")
-
     env = {**os.environ, "OUT_DIR": "out"}
     for argv in spec.get("prepare") or []:
         expanded = [
@@ -195,6 +202,60 @@ def build(
             ui=ui,
             failure=f"soong 准备步骤失败: {role}",
         )
+
+
+def preanalyze(
+    layout: Layout,
+    recipe: Recipe,
+    units: dict[str, dict],
+    stage_dir: Path,
+    ui: Ui,
+    jobs: int,
+) -> None:
+    prepared_root = crumb_mod.stage_dir(layout, recipe.name, "prepare") / "src"
+    by_tree: dict[Path, list[tuple[str, dict, Path]]] = {}
+    for role, spec in units.items():
+        prepared = prepared_root / role / recipe.ingredient_version(role)
+        if not prepared.is_dir():
+            raise GlovesError(f"prepare 产物缺失: {prepared}")
+        tree = tree_path(recipe, spec, ui)
+        _require_lunch(tree)
+        _prepare_unit(recipe, role, spec, prepared, tree, stage_dir, ui, jobs)
+        by_tree.setdefault(tree, []).append((role, spec, prepared))
+
+    for tree, group in by_tree.items():
+        for role, spec, prepared in group:
+            _sync_sources(role, prepared, spec, tree, ui)
+        for _role, spec, _prepared in group:
+            _sync_bp_list(tree, spec.get("stage"), ui)
+        missing = False
+        for _role, spec, _prepared in group:
+            local = _stage_modules(tree, spec.get("stage"))
+            _, absent = _find_targets(tree, _modules(spec), spec.get("stage"), local)
+            if absent:
+                missing = True
+                break
+        if missing:
+            ui.task(f"soong: 整树分析（一次覆盖 {len(group)} 个自编单元）")
+            _regen(tree, ui)
+        _prebuild_host_tools(tree, stage_dir, ui, jobs)
+
+
+def build(
+    layout: Layout,
+    recipe: Recipe,
+    role: str,
+    spec: dict,
+    source: Path,
+    stage_dir: Path,
+    ui: Ui,
+    jobs: int,
+) -> list[dict]:
+    tree = tree_path(recipe, spec, ui)
+    _require_lunch(tree)
+    _prepare_unit(recipe, role, spec, source, tree, stage_dir, ui, jobs)
+    env = {**os.environ, "OUT_DIR": "out"}
+    log_path = stage_dir / "log" / f"{role}.log"
 
     if spec.get("stage"):
         _sync_sources(role, source, spec, tree, ui)
@@ -357,8 +418,9 @@ def _find_targets(
 ) -> tuple[dict[str, str], set[str]]:
     found: dict[str, str] = {}
     missing: set[str] = set()
+    pools = ninja.candidates(tree, list(modules))
     for name, to in modules.items():
-        hits = _grep_targets(tree, name, to, stage, scoped=name in local)
+        hits = _grep_targets(tree, name, to, stage, scoped=name in local, paths=pools.get(name, []))
         if not hits:
             missing.add(name)
             continue
@@ -366,79 +428,68 @@ def _find_targets(
     return found, missing
 
 
-def _grep_targets(tree: Path, name: str, to: str, stage: str | None, scoped: bool) -> list[str]:
-    """按模块名搜 ninja 分片，优先 vendor 变体的直接产出。
+def _abi(to: str) -> str:
+    if to.startswith("lib/"):
+        return "arm_armv8-a"
+    return "arm64_armv8-a"
 
-    ``ninja -t targets all`` 在 2.7 GB 的图上要几分钟，内存吃紧时还会返回空结果；
-    直接读文件比它快得多。一个模块在 soong 里有 AOSP 与 vendor 两个变体、还有
-    ``before_final_validations`` 与 ``unstripped`` 一类中间产物，先按 vendor 变体的
-    直接产出精确搜一次，再泛指一遍其余目标。``scoped`` 为真时只认阶段目录下的
-    目标，不退回整棵树。
-    """
-    shards = sorted((tree / "out" / "soong").glob("build.aosp_arm64.*.ninja"))
-    if not shards:
-        raise GlovesError(f"soong 的 ninja 分片缺失: {tree / 'out' / 'soong'}")
-    escaped = re.escape(name)
-    prefix = r"out/soong/\.intermediates"
-    variant = (
-        "android_vendor_arm64_armv8-a_shared"
-        if to.endswith(".so")
-        else ("android_vendor_arm64_armv8-a")
-    )
-    suffix = r"\.so" if to.endswith(".so") else ""
-    scopes = ([re.escape(stage)] if stage else []) + ([] if scoped else [None])
+
+def _variant(hit: str) -> str:
+    return hit.rstrip(":").split("/")[-2]
+
+
+def _grep_targets(
+    tree: Path, name: str, to: str, stage: str | None, scoped: bool, paths: list[str]
+) -> list[str]:
+    if not paths:
+        return []
+    abi = _abi(to)
+    precise_variant = re.compile(rf"android_vendor_{re.escape(abi)}_shared[^/]*")
+    suffix = ".so" if to.endswith(".so") else ""
+    scopes: list[str | None] = [stage] if scoped else [stage, None] if stage else [None]
     for scope in scopes:
-        head = f"{prefix}/{scope}" if scope else prefix
-        middle = f"{escaped}/[^ :]+/{escaped}"
-        # 不限定 stage 时，模块目录前面还隔着若干层 AOSP 路径
-        lead = "" if scope else "[^ :]*/"
-        exact = rf"{head}/{lead}{escaped}/{variant}/{escaped}{suffix}:"
-        loose = rf"{head}/{middle}(?:\.so)?:" if scope else rf"{head}/{lead}{middle}(?:\.so)?:"
-        hits = _rg(tree, shards, exact) + _rg(tree, shards, loose)
-        if hits:
-            return hits
+        inner = [path for path in paths if _in_scope(tree, path, scope)]
+        if not inner:
+            continue
+        precise = [
+            path
+            for path in inner
+            if path.rsplit("/", 1)[-1] == f"{name}{suffix}"
+            and precise_variant.fullmatch(ninja.variant_of(path))
+        ]
+        return [_ninja_path(tree, hit) for hit in precise + inner]
     return []
 
 
-def _rg(tree: Path, shards: list[Path], pattern: str) -> list[str]:
-    result = subprocess.run(
-        # 每个文件截出前几条：同一个模块有 AOSP 与 vendor 两个变体，还有
-        # before_final_validations 一类中间产物，只看前几条会挑到不合适的那一份
-        ["rg", "--no-filename", "-o", "-m16", "-e", pattern, *map(str, shards)],
-        capture_output=True,
-        text=True,
-        cwd=tree,
-        check=False,
-    )
-    if result.returncode not in (0, 1):
-        raise GlovesError(f"搜索 ninja 分片失败: {result.stderr.strip()}")
-    hits = [line.rstrip().removesuffix(":") for line in result.stdout.splitlines() if line]
-    # 分片里的目标写成绝对路径，主 ninja 写成相对路径；ninja 只认绝对的那种
-    return [hit if hit.startswith("/") else str(tree / hit.removeprefix("./")) for hit in hits]
+def _in_scope(tree: Path, path: str, scope: str | None) -> bool:
+    prefix = f"{tree}/"
+    relative = path[len(prefix) :] if path.startswith(prefix) else path.removeprefix("./")
+    if not relative.startswith(ninja.PREFIX):
+        return False
+    if scope is None:
+        return True
+    return relative[len(ninja.PREFIX) :].startswith(f"{scope}/")
 
 
 def _choose_target(name: str, to: str, hits: list[str]) -> str:
-    """挑要装的那一份：优先 vendor 变体，共享库为 ``_shared``。
-
-    同一模块在 soong 里可能有多个变体（AOSP 与 vendor、静态与共享），还会有
-    ``before_final_validations`` 一类中间产物；只认「文件名就是模块名」的那些，
-    再按 vendor 与 ``_shared`` 收窄。
-    """
     wanted = f"{name}.so" if to.endswith(".so") else name
+    abi = _abi(to)
     pool = [
         hit
         for hit in hits
         if hit.rstrip(":").split("/")[-1] == wanted
         and "/before_final_validations/" not in hit
         and "/unstripped/" not in hit
+        and "fuzzer" not in _variant(hit)
     ] or hits
-    vendor = [hit for hit in pool if "android_vendor_arm64_armv8-a" in hit]
-    pool = vendor or pool
+    pool = [hit for hit in pool if abi in _variant(hit)] or pool
+    pool = [hit for hit in pool if f"vendor_{abi}" in _variant(hit)] or pool
+    pool = [hit for hit in pool if "apex" not in _variant(hit)] or pool
     if to.endswith(".so"):
-        shared = [hit for hit in pool if hit.rstrip(":").split("/")[-2].endswith("_shared")]
+        shared = [hit for hit in pool if re.search(r"_shared(?:_|$)", _variant(hit))]
         pool = shared or pool
     else:
-        direct = [hit for hit in pool if not hit.rstrip(":").split("/")[-2].endswith("_static")]
+        direct = [hit for hit in pool if not _variant(hit).endswith("_static")]
         pool = direct or pool
     return sorted(pool, key=len)[0]
 
@@ -455,30 +506,40 @@ def _soong_build(tree: Path) -> Path:
 
 
 def _regen(tree: Path, ui: Ui) -> None:
-    """重新分析整树，生成 soong 的 ninja。"""
     binary = _soong_build(tree)
     ui.task("soong: 整树分析（几分钟）")
+    absolute = _out_is_absolute(tree)
+    top = str(tree) if absolute else "."
+    out = str(tree / "out") if absolute else "out"
+    soong_out = f"{out}/soong"
+    paths = {
+        "variables": f"{soong_out}/soong.aosp_arm64.variables",
+        "ninja": f"{soong_out}/build.aosp_arm64.ninja",
+        "listing": f"{out}/.module_paths/Android.bp.list",
+        "available": f"{soong_out}/soong.environment.available",
+        "used": f"{soong_out}/soong.environment.used.aosp_arm64.build",
+    }
     argv = [
         str(binary),
         "--top",
-        str(tree),
+        top,
         "--soong_out",
-        str(tree / "out" / "soong"),
+        soong_out,
         "--out",
-        str(tree / "out"),
+        out,
         "--soong_variables",
-        str(tree / SOONG_VARIABLES),
+        paths["variables"],
         "-o",
-        str(tree / SOONG_NINJA),
+        paths["ninja"],
         "--kati_suffix",
         "-aosp_arm64",
         "--kati_enabled",
         "-l",
-        str(tree / "out" / ".module_paths" / "Android.bp.list"),
+        paths["listing"],
         "--available_env",
-        str(tree / "out" / "soong" / "soong.environment.available"),
+        paths["available"],
         "--used_env",
-        str(tree / "out" / "soong" / "soong.environment.used.aosp_arm64.build"),
+        paths["used"],
         "Android.bp",
     ]
     result = subprocess.run(
@@ -494,6 +555,27 @@ def _regen(tree: Path, ui: Ui) -> None:
         raise GlovesError(
             f"soong 整树分析失败（退出码 {result.returncode}）:\n" + "\n".join(detail)
         )
+
+
+def _out_form(tree: Path) -> bool | None:
+    path = tree / SOONG_VARIABLES
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entries = data.get("CompatibilityTestcases") or {}
+    if not entries:
+        return True
+    return any(
+        isinstance(entry, dict) and str(entry.get("OutDir", "")).startswith("/")
+        for entry in entries.values()
+    )
+
+
+def _out_is_absolute(tree: Path) -> bool:
+    form = _out_form(tree)
+    if form is None:
+        raise GlovesError(f"缺少 soong 变量文件: {tree / SOONG_VARIABLES}，树没有 lunch 过")
+    return form
 
 
 def _sync_bp_list(tree: Path, stage: str | None, ui: Ui) -> None:
@@ -579,8 +661,8 @@ def _build(
         result = _ninja(tree, ninja_file, targets, env, log_path, jobs)
         if result.returncode == 0:
             return
-        missing = _missing_tool(result.stdout or "")
-        if missing is None:
+        missing = _missing_tools(result.stdout or "")
+        if not missing:
             ui.warn(f"soong: {role} 首次失败，串行重试一次（AIDL 的生成目录会互相踩）")
             result = _ninja(tree, ninja_file, targets, env, log_path, 1)
             if result.returncode == 0:
@@ -588,8 +670,11 @@ def _build(
             raise GlovesError(
                 f"soong 构建失败: {role}（日志 {log_path}）\n{command.tail(log_path)}"
             )
-        _resolve_tool(tree, missing, env, log_path, ui)
-        ui.task(f"soong: 补上 {missing} 后重试（{attempt + 1}/{RETRIES}）")
+        _resolve_tools(tree, missing, env, log_path, ui, jobs)
+        ui.task(
+            f"soong: 补上 {'、'.join(path.rsplit('/', 1)[-1] for path in missing)} "
+            f"后重试（{attempt + 1}/{RETRIES}）"
+        )
     raise GlovesError(f"soong 构建重试 {RETRIES} 次仍失败: {role}（日志 {log_path}）")
 
 
@@ -615,47 +700,180 @@ def _ninja(
 MISSING_RE = re.compile(r"ninja: error: '([^']*out/host/linux-x86/bin/[^']*)'")
 
 
-def _missing_tool(output: str) -> str | None:
-    """从 ninja 的报错里读出缺失的 host 工具的树内路径。"""
-    match = MISSING_RE.search(output)
-    return match.group(1) if match else None
+def _missing_tools(output: str) -> list[str]:
+    return sorted(set(MISSING_RE.findall(output)))
 
 
-def _resolve_tool(tree: Path, missing: str, env: dict[str, str], log_path: Path, ui: Ui) -> None:
-    """找到缺失 host 工具的构建规则，编出来拷到 ninja 要的位置。"""
-    name = missing.rsplit("/", 1)[-1]
-    spec = _tool_spec(tree, name)
-    if spec is None:
-        raise GlovesError(f"找不到 host 工具 {name} 的构建规则（ninja 要 {missing}）")
-    kind, path = spec
-    if kind == "prebuilt":
-        destination = tree / missing
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(tree / path, destination)
-        _make_host_tool(destination)
+def _resolve_tools(
+    tree: Path, missing: list[str], env: dict[str, str], log_path: Path, ui: Ui, jobs: int
+) -> None:
+    groups: dict[Path, list[tuple[str, str, str]]] = {}
+    prebuilts: list[tuple[str, str, str]] = []
+    jars: list[tuple[str, str]] = []
+    jar_targets: set[str] = set()
+    for path_in_bin in missing:
+        name = path_in_bin.rsplit("/", 1)[-1]
+        spec = _tool_spec(tree, name)
+        if spec is None:
+            raise GlovesError(f"找不到 host 工具 {name} 的构建规则（ninja 要 {path_in_bin}）")
+        kind, path = spec
+        if kind == "prebuilt":
+            prebuilts.append((name, path, path_in_bin))
+            continue
+        if kind == "jarbin":
+            target = _ninja_path(tree, path)
+            jars.append((name, target))
+            jar_targets.add(target)
+            groups.setdefault(tree / PATCHED_NINJA, []).append((name, target, path_in_bin))
+            continue
+        ninja_file = {
+            "soong": tree / PATCHED_NINJA,
+            "fragment": tree / PATCHED_NINJA,
+            "bootstrap": tree / BOOT_NINJA,
+        }[kind]
+        groups.setdefault(ninja_file, []).append((name, _ninja_path(tree, path), path_in_bin))
+    for ninja_file, items in groups.items():
+        _build(
+            tree,
+            ninja_file,
+            [target for _, target, _ in items],
+            env,
+            log_path,
+            ui,
+            jobs,
+            "host/" + "、".join(name for name, _, _ in items),
+        )
+        for _name, target, path_in_bin in items:
+            if target in jar_targets:
+                continue
+            _install_tool(tree, target, path_in_bin)
+    for name, jar in jars:
+        _install_jar_tool(tree, jar, name)
+    for name, path, path_in_bin in prebuilts:
+        _install_tool(tree, path, path_in_bin)
         ui.task(f"soong: 补预编译的 {name}")
-        return
-    ninja_file = {
-        "soong": tree / PATCHED_NINJA,
-        "fragment": tree / PATCHED_NINJA,
-        "bootstrap": tree / BOOT_NINJA,
-    }[kind]
-    target = _absolute(tree, path)
-    _build(tree, ninja_file, [target], env, log_path, ui, 1, f"host/{name}")
-    destination = tree / missing
+    installed = [path_in_bin for _, _, path_in_bin in sum(groups.values(), [])]
+    _resolve_host_libs(tree, installed, env, log_path, ui, jobs)
+
+
+def _missing_libs(binary: Path) -> list[str]:
+    result = subprocess.run(["ldd", str(binary)], capture_output=True, text=True, check=False)
+    missing = [
+        line.split()[0]
+        for line in result.stdout.splitlines()
+        if "not found" in line and line.split()
+    ]
+    return sorted(set(missing))
+
+
+def _lib_spec(tree: Path, lib: str) -> str | None:
+    escaped = re.escape(lib)
+    for pattern in (
+        rf"[^ :]*/linux_glibc_x86_64_shared/{escaped}: ",
+        rf"[^ :]*/linux_glibc_x86_64/{escaped}: ",
+        rf"[^ :]*/host/linux-x86/lib64/{escaped}: ",
+    ):
+        hit = _rg_first(tree, pattern)
+        if hit:
+            return hit.rstrip().removesuffix(":")
+    return None
+
+
+def _resolve_host_libs(
+    tree: Path, binaries: list[str], env: dict[str, str], log_path: Path, ui: Ui, jobs: int
+) -> None:
+    _host_libcxx(tree, ui)
+    lib64 = tree / HOST_LIB64
+    roots = [str(tree / binary) for binary in binaries]
+    copied: list[str] = []
+    for _round in range(RETRIES):
+        targets: dict[str, str] = {}
+        for path in [*roots, *copied]:
+            if not Path(path).is_file():
+                continue
+            for lib in _missing_libs(Path(path)):
+                if lib in targets or (lib64 / lib).exists():
+                    continue
+                target = _lib_spec(tree, lib)
+                if target is None:
+                    raise GlovesError(f"找不到 host 库 {lib} 的构建规则（{path} 需要它）")
+                targets[lib] = _ninja_path(tree, target)
+        if not targets:
+            return
+        _build(
+            tree,
+            tree / PATCHED_NINJA,
+            list(targets.values()),
+            env,
+            log_path,
+            ui,
+            jobs,
+            "host/libs",
+        )
+        lib64.mkdir(parents=True, exist_ok=True)
+        for lib, target in targets.items():
+            shutil.copyfile(tree / target, lib64 / lib)
+            copied.append(str(lib64 / lib))
+            ui.task(f"soong: 补 host 库 {lib}")
+    raise GlovesError(f"host 库依赖链 {RETRIES} 轮仍未补齐")
+
+
+def _install_jar_tool(tree: Path, jar: str, name: str) -> None:
+    framework = tree / "out/host/linux-x86/framework"
+    framework.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(tree / jar, framework / f"{name}.jar")
+    wrapper = tree / "build/soong/scripts/jar-wrapper.sh"
+    if not wrapper.is_file():
+        raise GlovesError(f"缺少 java 启动脚本: {wrapper}")
+    destination = tree / HOST_BIN / name
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(target, destination)
-    _make_host_tool(destination)
+    shutil.copyfile(wrapper, destination)
+    destination.chmod(0o755)
 
 
-def _make_host_tool(path: Path) -> None:
-    """host 工具需可执行：``copyfile`` 不保留权限位，ninja 会报「权限不够」。"""
-    path.chmod(0o755)
+def _install_tool(tree: Path, source: str, path_in_bin: str) -> None:
+    destination = tree / path_in_bin
+    origin = tree / source
+    if origin != destination:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(origin, destination)
+    destination.chmod(0o755)
 
 
-def _absolute(tree: Path, path: str) -> str:
-    """ninja 的目标要绝对路径：分片里的规则按绝对路径登记。"""
-    return path if path.startswith("/") else str(tree / path.removeprefix("./"))
+def _prebuild_host_tools(tree: Path, stage_dir: Path, ui: Ui, jobs: int) -> None:
+    """编译单元开工前补齐 host 工具与它们的动态库。"""
+    env = {**os.environ, "OUT_DIR": "out"}
+    log_path = stage_dir / "log" / "host-tools.log"
+    missing: list[str] = []
+    names: list[str] = []
+    present: list[str] = []
+    for name in HOST_TOOLS:
+        path = tree / HOST_BIN / name
+        if path.is_file():
+            present.append(str(path))
+        else:
+            missing.append(str(path))
+            names.append(name)
+    if missing:
+        ui.task(f"soong: 预编 host 工具 {'、'.join(names)}")
+        _patched_ninja(tree, ui)
+        _resolve_tools(tree, missing, env, log_path, ui, jobs)
+    # 工具都已存在时也要查一次动态库：上次可能停在装完工具、没来得及补库
+    _resolve_host_libs(tree, present, env, log_path, ui, jobs)
+
+
+def _ninja_path(tree: Path, path: str) -> str:
+    """把 ninja 目标写成整树分析那次生成的写法。
+
+    图里的写法跟着 ``--out`` 走（见 ``_regen()``），ninja 只认相同写法：写成相对的
+    目标在绝对图里报 ``unknown target``，反之也一样。没有变量文件时（单元测试的
+    假树）按相对形式处理，与分片里默认的写法一致。
+    """
+    if _out_form(tree):
+        return path if path.startswith("/") else str(tree / path.removeprefix("./"))
+    if path.startswith("/"):
+        return str(Path(path).relative_to(tree))
+    return path.removeprefix("./")
 
 
 def _tool_spec(tree: Path, name: str) -> tuple[str, str] | None:
@@ -665,19 +883,26 @@ def _tool_spec(tree: Path, name: str) -> tuple[str, str] | None:
     构建时 kati 会把它们链进 ``bin/``，跳过 kati 时要自己补这一段。
     """
     escaped = re.escape(name)
+    # 目标可能被 soong 折行写在 ``build $`` 的下一行，所以不按行首的 ``build `` 定锚；
+    # 只要目标后面紧跟 ``: `` 就是一条规则。返回的路径由调用方取 ``[/]`` 之后的部分
     for pattern, kind in (
-        (rf"^build [^ :]*/linux_glibc_x86_64/{escaped}: ", "fragment"),
-        (rf"^build [^ :]*/host/linux-x86/bin/{escaped}: ", "fragment"),
-        (rf"^build [^ :]*/bin/{escaped}: ", "fragment"),
-        (rf"^build [^ :]*/testcases/{escaped}/{escaped}: ", "soong"),
+        (rf"[^ :]*/linux_glibc_x86_64/{escaped}: ", "fragment"),
+        (rf"[^ :]*/host/linux-x86/bin/{escaped}: ", "fragment"),
+        (rf"[^ :]*/bin/{escaped}: ", "fragment"),
+        (rf"[^ :]*/testcases/{escaped}/{escaped}: ", "soong"),
+        # java_binary_host 在跳过 kati 时没有安装规则，只能自己把 jar 与启动脚本
+        # 摆到 bin/ 与 framework/（与 soong 的 InstallExecutable 落点一致）
+        (rf"[^ :]*/{escaped}/linux_glibc_common/combined/{escaped}\.jar: ", "jarbin"),
     ):
         hit = _rg_first(tree, pattern)
         if hit:
-            return kind, hit.removeprefix("build ").rstrip().removesuffix(":")
+            return kind, hit.rstrip().removesuffix(":")
     bootstrap = tree / BOOT_NINJA
     if bootstrap.is_file():
-        pattern = re.escape(f"build {tree / HOST_BIN / name}: ")
-        if pattern.encode() in bootstrap.read_bytes():
+        # 这条规则由 blueprint 生成，目标写成 ``build <树根>/bin/<工具>:``；
+        # 这里是子串比较，不能过 ``re.escape``（它会把空格与连字符转义掉）
+        head = f"build {tree / HOST_BIN / name}: "
+        if head.encode() in bootstrap.read_bytes():
             return "bootstrap", str(tree / HOST_BIN / name)
     prebuilt = tree / "prebuilts" / "build-tools" / "linux-x86" / "bin" / name
     if prebuilt.is_file():
@@ -686,8 +911,12 @@ def _tool_spec(tree: Path, name: str) -> tuple[str, str] | None:
 
 
 def _rg_first(tree: Path, pattern: str) -> str | None:
+    files = _soong_files(tree)
+    if not files:
+        # 没有路径参数时 rg 会递归搜索当前目录，整棵树扫一遍比找不到更糟
+        return None
     result = subprocess.run(
-        ["rg", "--no-filename", "-o", "-m1", "-e", pattern, *_soong_files(tree)],
+        ["rg", "--no-filename", "-o", "-m1", "-e", pattern, *files],
         capture_output=True,
         text=True,
         cwd=tree,

@@ -45,3 +45,11 @@ def run(
         result = subprocess.run(argv, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode != 0:
         raise GlovesError(f"{failure}（日志 {log_path}）\n{tail(log_path)}")
+
+
+def capture(argv: Sequence[str], *, cwd: Path | None = None) -> str:
+    result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise GlovesError(f"命令失败: {' '.join(argv)}（{detail}）")
+    return result.stdout

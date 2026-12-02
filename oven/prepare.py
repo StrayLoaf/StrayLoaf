@@ -41,8 +41,12 @@ def run(
         applied = _apply_patches(recipe, sources, stage.dir, ui)
         _write_applied(stage.dir / "patches.applied", applied)
 
-        # 输出用内容指纹：下游 mix 只凭这一个值判定能否复用，内容改动需能被察觉
-        payload = stage.finish(output={"path": "src", "tree": tree_digest(src_root, content=True)})
+        # 输出按原料分别记内容指纹：单元是否重编只看它自己的源码，改一个 HAL 不牵动内核
+        units = {
+            role: tree_digest(src_root / role / recipe.ingredient_version(role), content=True)
+            for role in recipe.active_ingredients()
+        }
+        payload = stage.finish(output={"path": "src", "units": units})
         ui.task(f"prepare: 完成，{len(applied)} 个补丁，用时 {payload['elapsed_s']} 秒")
         return False
 
@@ -53,22 +57,29 @@ def _collect_inputs(layout: Layout, recipe: Recipe, ui: Ui) -> list[dict]:
     ingredient = recipe.active_ingredients()
     for role, spec in ingredient.items():
         version = recipe.ingredient_version(role)
-        source = layout.ingredient_tree(role, version)
-        if not source.is_dir():
-            raise RecipeError(f"原料缺失: {source}，先执行 gloves fetch {recipe.name}")
-        entry = crumb_mod.tree_input(source, label=f"ingredient/{role}/{version}")
-        head = crumb_mod.git_head(source)
-        if head:
-            entry["commit"] = head
-        inputs.append(entry)
+        if _is_local(spec):
+            source = _local_source(layout, role, spec)
+            # local 源码就地读，没有 ingredient 副本可依赖，目录内容就是输入本身
+            inputs.append(crumb_mod.tree_input(source, label=f"local/{role}", content=True))
+        else:
+            source = layout.ingredient_tree(role, version)
+            if not source.is_dir():
+                raise RecipeError(f"原料缺失: {source}，先执行 gloves fetch {recipe.name}")
+            entry = crumb_mod.tree_input(source, label=f"ingredient/{role}/{version}")
+            head = crumb_mod.git_head(source)
+            if head:
+                entry["commit"] = head
+            inputs.append(entry)
 
         for patch in _patch_files(recipe, spec):
             inputs.append(crumb_mod.file_input(patch, label=f"patch/{patch.name}"))
 
+    entries = pantry.entry_destinations(layout, recipe)
     for item in recipe.inputs.get("pantry", []) or []:
         object_id = str(item.get("id", "?"))
         dest = pantry.destination(layout, recipe, item)
         pantry.verify_hash(dest.path, item, ui)
+        _check_fingerprint(layout, recipe, item, entries)
         if dest.path.is_dir():
             inputs.append(
                 crumb_mod.tree_input(dest.path, label=f"pantry/{object_id}", content=True)
@@ -78,6 +89,26 @@ def _collect_inputs(layout: Layout, recipe: Recipe, ui: Ui) -> list[dict]:
 
     ui.debug(f"输入指纹 {crumb_mod.inputs_digest(inputs)}，共 {len(inputs)} 项")
     return inputs
+
+
+def _check_fingerprint(
+    layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path]
+) -> None:
+    """pantry 条目引用的内容变了就停下，让调用方先执行 ``fetch``。
+
+    指纹由 ``fetch`` 记在 ``pantry/<设备>/.state/``。``op: command`` 的产物由脚本现生成，
+    改过引用文件（脚本本身，或它读的配方内文件）而不重新生成时，产物内容照旧，准备阶段
+    按旧内容记输入，复用判定看不出差别，镜像里就留下了旧策略。缺记录同样意味着盘上产物
+    对应不上任何一轮输入。两种情形都在开烤之前终止。
+    """
+    object_id = str(item.get("id", "?"))
+    others = {key: value for key, value in entries.items() if key != object_id}
+    state = pantry.step_fingerprint(layout, recipe, item, others)
+    recorded = pantry.read_state(layout, recipe, object_id)
+    if recorded is None:
+        raise RecipeError(f"pantry/{object_id} 尚无步骤指纹记录，先执行 gloves fetch {recipe.name}")
+    if recorded.get("fingerprint") != state["fingerprint"]:
+        raise RecipeError(f"pantry/{object_id} 的引用输入已变，先执行 gloves fetch {recipe.name}")
 
 
 def _patch_files(recipe: Recipe, spec: object) -> list[Path]:
@@ -97,29 +128,50 @@ def _patch_files(recipe: Recipe, spec: object) -> list[Path]:
     return patches
 
 
+def _is_local(spec: object) -> bool:
+    return isinstance(spec, dict) and spec.get("source") == "local"
+
+
+def _local_source(layout: Layout, role: str, spec: dict) -> Path:
+    """local 来源的源码目录，缺 path 或目录不存在时就地终止。"""
+    declared = spec.get("path")
+    if not isinstance(declared, str) or not declared:
+        raise RecipeError(f"ingredient/{role} 的 local 来源缺少 path")
+    source = layout.local_source(declared)
+    if not source.is_dir():
+        raise RecipeError(f"ingredient/{role} 的 local 源码缺失: {source}")
+    return source
+
+
 def _sandboxed_base(recipe: Recipe) -> str | None:
     base = (recipe.data.get("rootfs") or {}).get("base")
     return base if isinstance(base, str) else None
 
 
 def _materialize(layout: Layout, recipe: Recipe, src_root: Path, ui: Ui) -> dict[str, Path]:
-    """把 ingredient 复制到阶段目录，补丁在副本上应用，原树保持原样。
+    """把原料复制到阶段目录，补丁在副本上应用，原树保持原样。
 
-    根文件系统的基础归档里有属主无读权限的文件，那份复制交给沙箱；其余 ingredient 对当前
-    用户可读，宿主侧直接复制更快。
+    local 源码从配方目录读，其余原料从 ``ingredient/`` 读；后者是 fetch 备好的副本，
+    前者本来就在仓库里，不再多存一份。根文件系统的基础归档里有属主无读权限的文件，
+    那份复制交给沙箱；其余原料对当前用户可读，宿主侧直接复制更快。
     """
     src_root.mkdir(parents=True, exist_ok=True)
     sandboxed = _sandboxed_base(recipe)
     if sandboxed:
         sandbox.preflight(ui)
     sources: dict[str, Path] = {}
-    for role in recipe.active_ingredients():
+    for role, spec in recipe.active_ingredients().items():
         version = recipe.ingredient_version(role)
-        source = layout.ingredient_tree(role, version)
+        if _is_local(spec):
+            source = _local_source(layout, role, spec)
+            label = f"local/{role}"
+        else:
+            source = layout.ingredient_tree(role, version)
+            label = f"ingredient/{role}/{version}"
         target = src_root / role / version
-        ui.task(f"prepare: 展开 ingredient/{role}/{version}")
+        ui.task(f"prepare: 展开 {label}")
         if role == sandboxed:
-            sandbox.clone_tree(source, target, ui, label=f"展开 ingredient/{role}/{version}")
+            sandbox.clone_tree(source, target, ui, label=f"展开 {label}")
         else:
             place.place_tree(source, target)
         sources[role] = target
