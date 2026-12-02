@@ -78,26 +78,15 @@ def repro_env(env: dict[str, str] | None = None) -> dict[str, str]:
     return {**os.environ, "SOURCE_DATE_EPOCH": str(source_date_epoch()), **(env or {})}
 
 
-# 内核把构建时刻、序号与构建者写进 UTS_VERSION（init/generated 的 utsversion.h），
-# IKHEADERS 的内核头归档还用同一时刻做 tar 的 --mtime。构建者写成项目名与设备名，
-# 标识的是目标设备，与构建机无关。
 KERNEL_BUILD_VERSION = "1"
 KERNEL_BUILD_USER = "strayloaf"
 
 
 def source_date(epoch: int) -> str:
-    """把 epoch 写成内核与 tar 都认的 UTC 文本。"""
     return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(epoch))
 
 
 def kernel_env(device: str, env: dict[str, str] | None = None) -> dict[str, str]:
-    """make 构建的环境：固定 SOURCE_DATE_EPOCH 与内核的四个 KBUILD_BUILD_* 变量。
-
-    ``build-version-auto`` 每次读 ``scripts/build-version`` 都会把 ``.version`` 加一，
-    而构建树是增量复用的，序号会跟着重编次数往前走；``build-timestamp-auto`` 取当前
-    时刻；``KBUILD_BUILD_USER``/``HOST`` 缺省取 whoami 与 hostname。四者都进
-    ``UTS_VERSION``，同一份源码在同一台机器上重编也对不上。
-    """
     epoch = source_date_epoch()
     return repro_env(
         {

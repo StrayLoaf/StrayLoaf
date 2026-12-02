@@ -29,18 +29,12 @@ from . import rootfs as rootfs_mod
 from . import soong as soong_mod
 from . import vendor as vendor_mod
 
-# 单元级的完成记录：每个单元的内容指纹与产物清单，随做随写，中途终止也能接着用
 UNITS_CRUMB = "units.json"
-# ccache 伪装目录里的编译器名：内核在 LLVM=1 下用 clang/clang++ 与 cc，主机工具用 cc；
-# 交叉编译的单元按配方给的 cross 前缀另补
 CCACHE_NAMES = ("cc", "c++", "gcc", "g++", "clang", "clang++")
-# 新缓存目录的默认配置。只铺一次，之后的上限与压缩按使用者改这份文件，工具不再覆盖
 CCACHE_CONFIG = """\
-# StrayLoaf 生成的编译缓存默认值，按 ccache 的配置项改写即可
 max_size = 20G
 compression = true
 """
-# 计数器里算作命中的两项；未命中只有 cache_miss 一项
 CCACHE_HITS = ("direct_cache_hit", "preprocessed_cache_hit")
 
 
@@ -84,7 +78,6 @@ def run(
             raise RecipeError("配方未声明任何 build 单元或 rootfs 段")
 
         for path in (stage.dir / "build", stage.dir / "artifacts", stage.dir / "log"):
-            # 不整目录删：某个单元失败时，下一次 --resume 还要靠别的单元的产物
             path.mkdir(parents=True, exist_ok=True)
 
         artifacts: list[dict] = []
@@ -92,7 +85,6 @@ def run(
         prepare_units = _prepare_units(layout, recipe)
         done = _read_units(stage.dir) if reuse else {}
         cached = sorted(role for role, spec in units.items() if spec.get("cache"))
-        # 命中统计取开建前后的计数差，只统计这一轮真正写进缓存的结果
         before_stats = _ccache_stats(layout) if cache and cached else {}
         soong_units = {
             name: unit["soong"]
@@ -100,7 +92,6 @@ def run(
             if isinstance(unit.get("soong"), dict)
         }
         if soong_units:
-            # 一次铺完全部 soong 单元的源码并只做一次整树分析，避免逐单元重复 regen
             soong_mod.preanalyze(layout, recipe, soong_units, stage.dir, ui, jobs)
         for role, spec_unit in units.items():
             digest = _unit_digest(recipe, role, spec_unit, prepare_units, values, chain)
@@ -116,7 +107,6 @@ def run(
                 if previous.get("kmi"):
                     kmi[role] = previous["kmi"]
                 continue
-            # 只清要重编的单元：别的单元的产物与增量构建树留着
             target = stage.dir / "artifacts" / role
             if target.exists():
                 shutil.rmtree(target)
@@ -199,16 +189,6 @@ def _tools(recipe: Recipe, ui: Ui, chain: toolchain_mod.Toolchain | None = None)
 
 
 def _ccache_env(layout: Layout, cross: str, env: dict[str, str], ui: Ui) -> dict[str, str]:
-    """把 ccache 插到 PATH 前面，编译缓存放在仓库的 cache/ 下由所有单元与配方共用。
-
-    走伪装目录：``<cache>/ccache-bin`` 里放指回 ccache 的符号链接，链接名就是编译器名，
-    Makefile 里写死的 ``CC`` 与 ``HOSTCC`` 因此照常生效，不必逐项目改命令行。make 把
-    环境变量让给 Makefile 的赋值，只靠设 ``CC`` 改不了编译器，这里才有伪装目录的必要。
-
-    缓存目录首次使用时铺一份 ``ccache.conf`` 默认值，上限与压缩留给使用者改那份文件；
-    工具只用环境变量告诉 ccache 缓存目录在哪。只有配方写了 ``build.cache`` 的单元走到
-    这里，声明了却装不上 ccache 属于配置错误，直接终止。
-    """
     path = env.get("PATH", os.environ.get("PATH", ""))
     ccache = shutil.which("ccache", path=path)
     if ccache is None:
@@ -238,7 +218,6 @@ def _ccache_env(layout: Layout, cross: str, env: dict[str, str], ui: Ui) -> dict
 
 
 def _ccache_stats(layout: Layout) -> dict[str, int]:
-    """ccache 的计数器快照；宿主没有 ccache 时返回空表。"""
     ccache = shutil.which("ccache")
     if ccache is None:
         return {}
@@ -256,7 +235,6 @@ def _ccache_stats(layout: Layout) -> dict[str, int]:
 
 
 def _cache_record(layout: Layout, roles: list[str], enabled: bool, before: dict[str, int]) -> dict:
-    """写进 mix crumb 的缓存记录：开关、目录、本轮命中与当前占用。"""
     record: dict = {"units": roles, "dir": "cache/ccache"}
     if not enabled:
         record["skipped"] = "--no-cache"
@@ -271,10 +249,6 @@ def _cache_record(layout: Layout, roles: list[str], enabled: bool, before: dict[
 
 
 def _prepare_units(layout: Layout, recipe: Recipe) -> dict[str, str]:
-    """prepare 产物按原料的内容指纹：mix 的输入与单元复用判定都取它。
-
-    粒度为单个原料：只改一个单元的源码时，别的单元的指纹不变，构建树与产物继续复用。
-    """
     prepare_dir = crumb_mod.stage_dir(layout, recipe.name, "prepare")
     prepare_crumb = crumb_mod.read_crumb(prepare_dir / crumb_mod.CRUMB_NAME)
     if not prepare_crumb or prepare_crumb.get("status") != "ok":
@@ -299,12 +273,6 @@ def _unit_digest(
     values: dict[str, str],
     chain: toolchain_mod.Toolchain | None,
 ) -> str:
-    """单元的输入指纹。
-
-    只算这个单元自己看得到的东西（配方段、它自己的 prepare 指纹、占位值与工具链版本），
-    不含手套自身的源码：改了构建链实现时不必重编内核。代价是构建链修复对已完成的
-    单元不重新生效，真要重来时删掉 ``units.json`` 或换一个占位值。
-    """
     payload = {
         "role": role,
         "version": recipe.ingredient_version(role),
@@ -330,19 +298,16 @@ def _read_units(stage_dir: Path) -> dict[str, dict]:
 
 
 def _write_units(stage_dir: Path, done: dict[str, dict]) -> None:
-    """原子写入，行尾带换行，与阶段 crumb 保持同一种格式。"""
     crumb_mod.write_crumb(_units_path(stage_dir), done)
 
 
 def _artifacts_kept(stage_dir: Path, records: list) -> bool:
-    """记录的产物还在盘上才算可复用：产物目录可能被人手清过。"""
     if not records:
         return False
     return all((stage_dir / str(item.get("path", ""))).exists() for item in records)
 
 
 def _prune_units(stage_dir: Path, roles: set[str]) -> None:
-    """配方里已经移除的单元：产物与构建树一并清掉，免得旧东西混进镜像。"""
     for parent in (stage_dir / "artifacts", stage_dir / "build"):
         if not parent.is_dir():
             continue
@@ -369,7 +334,6 @@ def _collect_inputs(
 ) -> list[dict]:
     units = _prepare_units(layout, recipe)
     inputs = [*_recipe_inputs(layout, recipe, values)]
-    # 每个原料各记一条：改一个单元只让这一条变，别的单元的复用不受牵连
     inputs += [
         {"path": f"prepare/unit/{role}", "tree": digest} for role, digest in sorted(units.items())
     ]
@@ -481,7 +445,6 @@ def _build_one(
     replaced = placeholder_mod.apply(tree, recipe, values, ui)
     ui.debug(f"占位值已写进 {replaced} 个文件")
 
-    # 内核的 UTS_VERSION 与内核头归档带构建时刻，固定值由 crumb 派生
     env = crumb_mod.kernel_env(recipe.device)
     # 配方声明的工具链目录排在 PATH 前面，内核 Makefile 只看 PATH
     env.update(chain.env())
