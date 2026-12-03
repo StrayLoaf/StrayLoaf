@@ -17,6 +17,10 @@
 /(vendor|system/vendor)/bin/hw/android\.hardware\.audio\.service(\.dby)?	u:object_r:hal_audio_default_exec:s0
 /(vendor|system/vendor)/bin/hw/android\.hardware\.audio\.effect\.service\.dby	u:object_r:hal_audio_default_exec:s0
 
+# Venus 的 Codec2 组件服务。它没有走平台的 HIDL HAL 命名，exec 类型在这里单列，
+# 域定义在 vendor_sepolicy.cil 的 dby_codec2_default。
+/(vendor|system/vendor)/bin/hw/dby\.hardware\.media\.c2-service	u:object_r:dby_codec2_default_exec:s0
+
 # power 参考实现的两个服务（来自 power APEX，装在 /vendor/bin/hw）。
 /(vendor|system/vendor)/bin/hw/android\.hardware\.power-service\.example	u:object_r:hal_power_default_exec:s0
 /(vendor|system/vendor)/bin/hw/android\.hardware\.power\.stats-service\.example	u:object_r:hal_power_stats_default_exec:s0

@@ -92,6 +92,61 @@
 (allow hal_audio_default audioserver (fifo_file (write)))
 (allow hal_audio_default vendor_default_prop (file (read getattr map open)))
 
+; Venus 的 Codec2 组件（v4l2_codec2 的设备化复刻）。服务注册
+; android.hardware.media.c2/IComponentStore/default，组件直接读写 /dev/video*。
+; 平台策略已给 hal_codec2_server 对 hal_codec2_service 的注册与 binder 调用、
+; hal_codec2_hwservice 的注册，以及 hal_allocator_client 对 gralloc 的访问；
+; 这里补域与属性归属、init 过渡，以及 Venus 节点的读写。
+(type dby_codec2_default)
+(typeattributeset domain (dby_codec2_default))
+(typeattributeset halserverdomain (dby_codec2_default))
+(typeattributeset hal_codec2 (dby_codec2_default))
+(typeattributeset hal_codec2_server (dby_codec2_default))
+(typeattributeset hal_allocator_client (dby_codec2_default))
+(roletype object_r dby_codec2_default)
+(type dby_codec2_default_exec)
+(typeattributeset file_type (dby_codec2_default_exec))
+(typeattributeset exec_type (dby_codec2_default_exec))
+(typeattributeset vendor_file_type (dby_codec2_default_exec))
+(roletype object_r dby_codec2_default_exec)
+(typetransition init dby_codec2_default_exec process dby_codec2_default)
+(allow init dby_codec2_default_exec (file (read getattr map execute open)))
+(allow dby_codec2_default dby_codec2_default_exec (file (read getattr map execute open entrypoint)))
+(allow init dby_codec2_default (process (transition siginh rlimitinh)))
+(dontaudit init dby_codec2_default (process (noatsecure)))
+(allow dby_codec2_default video_device (chr_file (open read write getattr ioctl map)))
+
+; gralloc 的 mapper 与 buffer 分配。venus 的解码组件为输出帧建 GraphicBuffer，
+; libui 的 GraphicBufferMapper 先按 4.0、3.0、2.0 顺序查
+; android.hardware.graphics.mapper::IMapper，再向 allocator 查 isDeclared；平台策略把这
+; 组许可打包在 hal_graphics_allocator_client 属性里（与上面 composer 段同一套）。
+; 缺它时三次 find 全被拒，日志退成 Gralloc4/3/2 not supported 与
+; gralloc-mapper is missing，随后 SIGABRT。
+; mapper.minigbm 以同进程 passthrough 加载，分配直接落到 /dev/dma_heap/system-uncached，
+; 那一侧另需 dmabuf_system_heap_device 的读与 ioctl。
+(typeattributeset hal_graphics_allocator_client (dby_codec2_default))
+(allow dby_codec2_default dmabuf_system_heap_device (chr_file (open read write getattr ioctl map)))
+
+; minigbm 的驱动实例在同进程初始化时打开 /dev/dri/renderD128（O_RDWR），拿不到句柄时
+; cros_gralloc_driver 退空，随后每次 importBuffer 都报 Driver is uninitialized。
+; 平台策略只给 hal_graphics_allocator 与 composer 一侧 gpu_device 的读写，客户端属性里
+; 没有这一项，因此要显式补。设备访问另受由策略推导的 device cgroup BPF 过滤约束，
+; 该过滤与 permissive 无关，缺这条时置 Enforcing 之外也不会放行。
+(allow dby_codec2_default gpu_device (chr_file (open read write getattr ioctl map)))
+(allow dby_codec2_default gpu_device (dir (read getattr open search)))
+
+; Codec2 的 buffer pool 用客户端建的 memfd（日志里写作 MessageQueue）交换收发队列，
+; 那片 memfd 落在 appdomain_tmpfs。框架把 fd 过 binder 交给服务时，驱动按接收方的域
+; 重查 fd:use（内核 binder_translate_fd_array 取接收进程的 sid），拒绝后事务整体失败，
+; 客户端看到 registerSender CRITICAL_ERROR 与 queueCSDInputBuffer error 14。
+; mediaserver、mediaextractor、mediatranscoding 拿到的是同一组许可。
+(allow dby_codec2_default appdomain_tmpfs (file (getattr map read write)))
+
+; 服务自己用 memfd_create 建的 MessageQueue 落在 tmpfs。接收方域的 fd 检查与自建文件
+; 的读写是两回事，缺这条时 sender 注册失败（CRITICAL_ERROR），客户端看到
+; queueCSDInputBuffer error 14。
+(allow dby_codec2_default tmpfs (file (getattr ioctl map read write)))
+
 ; 四颗 TFA9874 挂在 /dev/i2c-3 上（地址 0x34..0x37），由音频 HAL 直接读写，
 ; 节点标签在 vendor_file_contexts。与 fastrpc_device 同理：节点由 ueventd 按
 ; vendor_file_contexts 建出，类型要挂进 dev_type 才有 create/setattr。
@@ -721,3 +776,22 @@
 (allow hal_vibrator_default hal_vibrator_default_exec (file (read getattr map execute open entrypoint)))
 (allow hal_vibrator_default input_device (dir (search open read getattr)))
 (allow hal_vibrator_default input_device (chr_file (open read write getattr ioctl map)))
+
+; 开发者选项里的 logpersistd 面板。Settings 的
+; AbstractLogpersistPreferenceController.isAvailable() 按 ro.debuggable 判定，载荷把它置 1
+; （ramdisk 的 adb_debug.prop），面板因此显示；resume 时 LogdSizePreferenceController 与
+; LogPersistPreferenceController 会写 logd.logpersistd 与 persist.logd.logpersistd(.buffer)，
+; 这几条属性在平台 private/property_contexts 里都归入 logpersistd_logging_prop。
+;
+; 平台 private/system_app.te 第 56 行把这份许可写在 userdebug_or_eng() 内
+; （set_prop(system_app, logpersistd_logging_prop)），GSI 是 user 构建，整块编译掉，
+; /system 的 plat_sepolicy.cil 里 logpersistd_logging_prop 只剩一条 roletype。
+; 于是 Settings 一进开发者选项就抛 RuntimeException（failed to set system property
+; "logd.logpersistd"），进程随之终止，界面退回设置首页。
+;
+; 下面按 set_prop 宏的定义补回这份许可（宏展开为 property_service 的 set 与属性文件的
+; getattr/open/read/map），与上面 su 域、bootanim execmem 几处是同一类修补：user 构建
+; 的平台策略缺掉的 userdebug 许可。读出许可顺带消掉 libc 的 "Access denied finding
+; property" 警告，Settings 读到的值也从空串变成真实值。
+(allow system_app logpersistd_logging_prop (property_service (set)))
+(allow system_app logpersistd_logging_prop (file (getattr open read map)))

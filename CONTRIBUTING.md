@@ -3,7 +3,7 @@
 感谢参与这个项目。StrayLoaf 是一套构建工具，按配方为设备产出内核与系统镜像，并把镜像写入
 设备、在设备上执行检查项。无论手头有无设备、熟悉哪一部分，都能找到参与的方式。
 
-更新时间：2026-12-02 02:59 +08:00
+更新时间：2026-12-03 21:04 +08:00
 
 ## 可以参与的工作
 
@@ -49,7 +49,7 @@ git push origin recipe/dby-w09-touch-calibration
 以下事项可在提交前逐项核对，现有提交大多也按这个方式记录：
 
 - 逐条执行与 CI 相同的检查：`ruff check .`、`ruff format --check .`、`pyright`、
-  `shellcheck -x gloves/sandbox.sh`、`shellcheck -s ksh recipe/*/_shared/vendor/*.sh` 与
+  `shellcheck -x gloves/sandbox.sh`、`shellcheck -s ksh recipe/*/*/shared/vendor/*.sh` 与
   `pytest`。缺少宿主机组件的用例自行跳过，其余全部通过。
 - 提交信息采用 `组件: 内容` 格式，正文写明动机与测试方式。
 - 每个提交带有 `Signed-off-by` 行（`git commit -s`）。
@@ -75,8 +75,9 @@ oven: 修正 super 成员的舍入
 ### 配方
 
 - 新设备放在 `recipe/<设备>/` 下，每份配方对应一台设备上的一个系统。
-- 同一设备的多个系统共用的补丁、设备树、清单与配置放在 `_shared/`，配方以 `../_shared/...`
-  引用。
+- 共享材料（补丁、设备树、清单与配置）放在某个系统配方目录下的 `shared/`，例如
+  `recipe/dby-w09/aosp16/shared/`。配方显式写出路径：同目录内写 `shared/...`，跨配方
+  写 `../aosp16/shared/...`。
 - 每台设备不同的数值写成占位值，并在 `inputs.placeholders` 下声明键、占位值与落点文件。
 - 材料条目写明来源与校验值：`hash` 用于单文件，`tree` 用于整目录。
 
@@ -125,7 +126,7 @@ oven: 修正 super 成员的舍入
 - 本项目原创的代码、脚本、文档与配方采用 `GPL-3.0-or-later`，全文见根目录 `LICENSE`。
 - `recipe/` 下的派生文件沿用上游许可证：内核实现补丁与设备树为 `GPL-2.0-only`，
   U-Boot 补丁为 `GPL-2.0-or-later`。
-- `recipe/dby-w09/_shared/hals/ssc/third_party/` 中的 protobuf-c 沿用其 `BSD-2-Clause`，
+- `recipe/dby-w09/aosp16/shared/hals/ssc/third_party/` 中的 protobuf-c 沿用其 `BSD-2-Clause`，
   全文在该目录的 `LICENSE`。
 - 提交时带有 `Signed-off-by`，表示提交者有权按对应许可证提交这段代码，并且来源真实。
 - 引用其他项目的代码或补丁时，注明来源与许可证。

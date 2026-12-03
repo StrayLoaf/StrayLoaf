@@ -4,15 +4,15 @@ device: dby-w09
 system: aosp16
 description: 华为 MatePad 11 2021（SM8250）上的 Android 16 AOSP GSI，ACK 6.18 GKI 内核
 
-# 设备级材料放在 ../_shared/，GSI 配方共用：内核补丁、设备树、Kconfig 片段、
-# 模块清单与命令行属于硬件，换 GSI 时保持不变。路径带 ../ 是配方目录解析规则的
-# 直接结果，不为共享材料另立规则。
+# 共享材料放在 shared/：内核补丁、设备树、Kconfig 片段、模块清单与命令行属于硬件，
+# 换 GSI 时保持不变。每个配方显式写出共享目录的路径：同目录内写 shared/，跨配方
+# 写 ../aosp16/shared/。
 hardware:
   soc: sm8250
   kernel_flavor: gki
   libc: bionic
   bootloader: uboot-2026.10
-  dtb: ../_shared/dts/sm8250-huawei-dby-w09.dts
+  dtb: shared/dts/sm8250-huawei-dby-w09.dts
   partitions:
     bootloader: recovery
     super: 16G
@@ -33,7 +33,8 @@ inputs:
     # 每台设备不同：占位值须在开烤前换成实际值，缺值时 bake 给出提示并询问
     - key: bd-address
       prompt: 蓝牙控制器地址（oeminfo 的 MAC 记录，小端字节序，例如 02 00 00 00 00 01）
-      placeholder: "[01 00 00 00 00 02]"
+      # 占位值不含方括号，数值直接填字节本身；设备树里写作 [f0 35 fc d0 66 30] 的形态
+      placeholder: "01 00 00 00 00 02"
       files:
         - arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dts
   material:
@@ -49,9 +50,9 @@ inputs:
       source: git
       url: https://android.googlesource.com/kernel/common
       ref: android17-6.18
-      # 应用顺序按文件名，与 ../_shared/patches/series 的列出顺序一致；series 保留下来
+      # 应用顺序按文件名，与 shared/patches/series 的列出顺序一致；series 保留下来
       # 作为每条补丁的缘由说明，glob 只挑 *.patch，不会把它当成补丁
-      patches: ../_shared/patches/*.patch
+      patches: shared/patches/*.patch
       build:
         env:
           ARCH: arm64
@@ -61,24 +62,28 @@ inputs:
           # stable 上要先开 RUSTC_BOOTSTRAP
           RUSTC_BOOTSTRAP: "1"
         files:
-          - {from: ../_shared/dts/sm8250-huawei-dby-w09.dts,
+          - {from: shared/dts/sm8250-huawei-dby-w09.dts,
              to: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dts}
-          - {from: ../_shared/dts/sm8250-huawei-dby-w09-min.dts,
+          - {from: shared/dts/sm8250-huawei-dby-w09-min.dts,
              to: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09-min.dts}
-          - {from: ../_shared/dts/sm8250-huawei-dby-w09-nosmmu.dts,
+          - {from: shared/dts/sm8250-huawei-dby-w09-nosmmu.dts,
              to: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09-nosmmu.dts}
-          - {from: ../_shared/dts/sm8250-huawei-dby-w09-probe.dts,
+          - {from: shared/dts/sm8250-huawei-dby-w09-probe.dts,
              to: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09-probe.dts}
         defconfig: gki_defconfig
         # 板级 Kconfig 片段叠在 gki_defconfig 之上，其余符号由 olddefconfig 补齐；
-        # 诊断用的片段（debug、lockup、qcomtee、tzmem-shmbridge）按需临时声明
-        fragments: [../_shared/fragments/board.fragment]
+        # 诊断用的片段（debug、lockup、qcomtee、tzmem-shmbridge）按需临时声明。
+        # trace 片段当前为 venus 调试开着（CONFIG_DYNAMIC_DEBUG 才能看到固件日志），
+        # 交付的正式内核要把它从这一行去掉。
+        fragments: [shared/fragments/board.fragment, shared/fragments/board-trace.fragment]
         # dtbs 不能省：设备树改动不触发 Image 重编，漏掉这一步会沿用上一轮的板级 dtb
         targets: [Image, modules, dtbs]
+        # 内核是全仓最重的一次编译，开启共享 ccache
+        cache: true
         modules:
           # 板级模块清单，闭包由 modules.dep 补齐，平铺到 lib/modules/<版本>/ 后
           # 由 ramdisk 段整体铺入。
-          list: ../_shared/lists/modules.list
+          list: shared/lists/modules.list
         # 自编 ACK 产物需要覆盖 GKI 的符号表才能带 vendor_dlkm；缺失即终止
         kmi: [gki/aarch64/symbols/base]
         outputs:
@@ -87,14 +92,130 @@ inputs:
           # vmlinux 供后续核对符号与体积，不参与打包
           - {from: vmlinux, to: vmlinux}
 
-    # 自编的 HAL：两条途径并存。源码收在本仓库的 ../_shared/hals/ 下（专用件的落点，
+    # 自编的 HAL：两条途径并存。源码收在本仓库的 shared/hals/ 下（专用件的落点，
     # 随设备存放；跨设备共用的第一方源码放入 tools/），build.soong 让 fetch/bake 在 AOSP
     # 树的 ninja 里只编声明的模块；prebuilt 指向已有的产物根，--hal prebuilt 时这两处
     # 声明都不编译，vendor 段的 @artifacts/<角色> 直接换成该目录。
+    # 音频 HAL：AOSP 的 AIDL 参考实现（android.hardware.audio.core IModule/default）
+    # 的设备化复刻，流由它的 ALSA 后端（libtinyalsautils）打开本机声卡。core 与
+    # effect 两族要成对：Framework 的 createPreferredImpl() 要求类型与主版本一致，
+    # 缺一族即拿到空指针，audioserver 死在 onFirstRef()。后九个库是这两个可执行
+    # 文件的 NEEDED 闭包，GSI 的 /system/lib64 对 vendor 命名空间只开放 LLNDK 那一批，
+    # 所以按 vendor 变体各编一份。
+    audio:
+      version: dby-w09
+      source: local
+      path: recipe/dby-w09/aosp16/shared/hals/audio
+      prebuilt: "pantry:hal/audio-hal"
+      build:
+        soong:
+          stage: device/strayloaf/dby-w09/hals/audio
+          modules:
+            - {name: android.hardware.audio.service.dby,
+               to: bin/hw/android.hardware.audio.service.dby}
+            - {name: android.hardware.audio.effect.service.dby,
+               to: bin/hw/android.hardware.audio.effect.service.dby}
+            - {name: android.hardware.bluetooth.audio-impl,
+               to: lib64/android.hardware.bluetooth.audio-impl.so}
+            - {name: libbluetooth_audio_session_aidl,
+               to: lib64/libbluetooth_audio_session_aidl.so}
+            - {name: android.hardware.audio.core-V3-ndk,
+               to: lib64/android.hardware.audio.core-V3-ndk.so}
+            - {name: android.hardware.audio.core.sounddose-V3-ndk,
+               to: lib64/android.hardware.audio.core.sounddose-V3-ndk.so}
+            - {name: android.hardware.audio.effect-V3-ndk,
+               to: lib64/android.hardware.audio.effect-V3-ndk.so}
+            - {name: android.media.audio.eraser.types-V1-ndk,
+               to: lib64/android.media.audio.eraser.types-V1-ndk.so}
+            - {name: libalsautilsv2, to: lib64/libalsautilsv2.so}
+            - {name: libaudio_aidl_conversion_common_ndk,
+               to: lib64/libaudio_aidl_conversion_common_ndk.so}
+            - {name: libaudioaidlcommon, to: lib64/libaudioaidlcommon.so}
+            - {name: libstagefright_foundation, to: lib64/libstagefright_foundation.so}
+
+    # Venus 的 Codec2 组件：AOSP external/v4l2_codec2 的设备化复刻。服务以 HIDL 注册
+    # android.hardware.media.c2/IComponentStore/default，框架在 media.c2.hal.selection
+    # 为 hidl（默认值）时枚举 hwservicemanager 里的 store。组件名保持上游的
+    # c2.v4l2.*，由 /vendor/etc/media_codecs_c2.xml 暴露给播放器。
+    media:
+      version: dby-w09
+      source: local
+      path: recipe/dby-w09/aosp16/shared/hals/video
+      prebuilt: "pantry:hal/media-c2"
+      build:
+        soong:
+          # 放在 vendor/ 下：v4l2_codec2 依赖的 libchrome 只对 //vendor 与少数
+          # external 目录开 visibility，device/ 下的阶段目录链接不到。
+          stage: vendor/strayloaf/dby-w09/hals/video
+          modules:
+            - {name: dby.hardware.media.c2-service,
+               to: bin/hw/dby.hardware.media.c2-service}
+            - {name: libdby_v4l2_codec2_v4l2, to: lib64/libdby_v4l2_codec2_v4l2.so}
+            - {name: libdby_v4l2_codec2_components,
+               to: lib64/libdby_v4l2_codec2_components.so}
+            - {name: libdby_v4l2_codec2_common, to: lib64/libdby_v4l2_codec2_common.so}
+            - {name: libdby_c2plugin_store, to: lib64/libdby_c2plugin_store.so}
+            # 依赖闭包：GSI 的 /system/lib64 对 vendor 命名空间只开放 LLNDK，
+            # 这些库全部要落 /vendor/lib64。清单由产物 NEEDED 与设备现有库的差集生成。
+            - {name: android.hardware.graphics.bufferqueue@1.0,
+               to: lib64/android.hardware.graphics.bufferqueue@1.0.so}
+            - {name: android.hardware.graphics.bufferqueue@2.0,
+               to: lib64/android.hardware.graphics.bufferqueue@2.0.so}
+            - {name: android.hardware.media.c2@1.0,
+               to: lib64/android.hardware.media.c2@1.0.so}
+            - {name: android.hardware.media.c2@1.1,
+               to: lib64/android.hardware.media.c2@1.1.so}
+            - {name: android.hardware.media.c2@1.2,
+               to: lib64/android.hardware.media.c2@1.2.so}
+            - {name: libavservices_minijail, to: lib64/libavservices_minijail.so}
+            - {name: libcap, to: lib64/libcap.so}
+            - {name: libchrome, to: lib64/libchrome.so}
+            - {name: libcodec2, to: lib64/libcodec2.so}
+            - {name: libcodec2_hal_common, to: lib64/libcodec2_hal_common.so}
+            - {name: libcodec2_hidl@1.0, to: lib64/libcodec2_hidl@1.0.so}
+            - {name: libcodec2_hidl@1.1, to: lib64/libcodec2_hidl@1.1.so}
+            - {name: libcodec2_hidl@1.2, to: lib64/libcodec2_hidl@1.2.so}
+            - {name: libcodec2_soft_common, to: lib64/libcodec2_soft_common.so}
+            - {name: libcodec2_vndk, to: lib64/libcodec2_vndk.so}
+            - {name: libevent, to: lib64/libevent.so}
+            - {name: libfmq, to: lib64/libfmq.so}
+            - {name: libion, to: lib64/libion.so}
+            - {name: libminijail, to: lib64/libminijail.so}
+            - {name: libnativewindow, to: lib64/libnativewindow.so}
+            - {name: libsfplugin_ccodec_utils, to: lib64/libsfplugin_ccodec_utils.so}
+            - {name: libstagefright_bufferpool@1.0,
+               to: lib64/libstagefright_bufferpool@1.0.so}
+            - {name: libstagefright_bufferpool@2.0.1,
+               to: lib64/libstagefright_bufferpool@2.0.1.so}
+            - {name: libstagefright_bufferqueue_helper,
+               to: lib64/libstagefright_bufferqueue_helper.so}
+            # 设备上的 GSI 也找不到的八个：bufferpool 1.0/2.0 与 codec2 HIDL 插件属
+            # HAL 侧，c2 AIDL 库在 vendor 命名空间内要自己带一份，否则链接时
+            # 报 library not found。token 1.0、omx 1.0 与 media 1.0 是
+            # libstagefright_bufferqueue_helper 与 c2 HIDL 库的底层依赖。
+            - {name: android.hardware.media.bufferpool@1.0,
+               to: lib64/android.hardware.media.bufferpool@1.0.so}
+            - {name: android.hardware.media.bufferpool@2.0,
+               to: lib64/android.hardware.media.bufferpool@2.0.so}
+            - {name: android.hardware.media.c2-V1-ndk,
+               to: lib64/android.hardware.media.c2-V1-ndk.so}
+            - {name: libcodec2_hidl_plugin, to: lib64/libcodec2_hidl_plugin.so}
+            - {name: android.hardware.media.bufferpool2-V2-ndk,
+               to: lib64/android.hardware.media.bufferpool2-V2-ndk.so}
+            - {name: android.hardware.media.omx@1.0,
+               to: lib64/android.hardware.media.omx@1.0.so}
+            - {name: android.hardware.media@1.0,
+               to: lib64/android.hardware.media@1.0.so}
+            - {name: android.hidl.token@1.0,
+               to: lib64/android.hidl.token@1.0.so}
+            - {name: android.hidl.token@1.0-utils,
+               to: lib64/android.hidl.token@1.0-utils.so}
+            - {name: libstagefright_aidl_bufferpool2,
+               to: lib64/libstagefright_aidl_bufferpool2.so}
     lights:
       version: dby-w09
       source: local
-      path: recipe/dby-w09/_shared/hals/lights
+      path: recipe/dby-w09/aosp16/shared/hals/lights
       prebuilt: "pantry:hal/lights-hal"
       build:
         soong:
@@ -107,7 +228,7 @@ inputs:
     vibrator:
       version: dby-w09
       source: local
-      path: recipe/dby-w09/_shared/hals/vibrator
+      path: recipe/dby-w09/aosp16/shared/hals/vibrator
       prebuilt: "pantry:hal/vibrator-hal"
       build:
         soong:
@@ -120,7 +241,7 @@ inputs:
     health:
       version: dby-w09
       source: local
-      path: recipe/dby-w09/_shared/hals/health-seh
+      path: recipe/dby-w09/aosp16/shared/hals/health-seh
       prebuilt: "pantry:hal/health-hal"
       build:
         soong:
@@ -132,7 +253,7 @@ inputs:
     displayquality:
       version: dby-w09
       source: local
-      path: recipe/dby-w09/_shared/hals/displayquality-se
+      path: recipe/dby-w09/aosp16/shared/hals/displayquality-se
       prebuilt: "pantry:hal/displayquality-hal"
       build:
         soong:
@@ -143,7 +264,7 @@ inputs:
     sensors:
       version: dby-w09
       source: local
-      path: recipe/dby-w09/_shared/hals/ssc
+      path: recipe/dby-w09/aosp16/shared/hals/ssc
       prebuilt: "pantry:hal/sensors-hal"
       build:
         soong:
@@ -157,15 +278,20 @@ inputs:
           modules:
             - {name: android.hardware.sensors-service.dby-w09,
                to: bin/hw/android.hardware.sensors-service.dby-w09}
+          # hexagonrpcd 用 NDK 单独编（上游 linux-msm/hexagonrpc 加补丁），不在
+          # AOSP 树的 soong 图里；source 途径下从树内的预制副本归入 sensors 根，
+          # 与 prebuilt 途径的 pantry 产物保持一致。
+          files:
+            - {from: out/hexagonrpcd-prebuilt/hexagonrpcd, to: bin/hexagonrpcd}
 
-    # 设备侧的框架配置覆盖包（RRO）：源码收在 ../_shared/overlays/，由 aapt2 编资源、
+    # 设备侧的框架配置覆盖包（RRO）：源码收在 shared/overlays/，由 aapt2 编资源、
     # apksigner 用 AOSP 的平台测试密钥签名（与 GSI 的 framework-res 同一份，
     # OverlayManagerService 才认）。两包共用的启用表归自动亮度包，随 files 铺进
     # overlay/config/。--hal prebuilt 时从 pantry 的导入产物拿，两份声明并存。
     display-overlay:
       version: dby-w09
       source: local
-      path: recipe/dby-w09/_shared/overlays/display
+      path: recipe/dby-w09/aosp16/shared/overlays/display
       prebuilt: "pantry:hal/display-overlay"
       build:
         apk:
@@ -175,7 +301,7 @@ inputs:
     device-overlay:
       version: dby-w09
       source: local
-      path: recipe/dby-w09/_shared/overlays/device
+      path: recipe/dby-w09/aosp16/shared/overlays/device
       prebuilt: "pantry:hal/device-overlay"
       build:
         apk:
@@ -307,6 +433,16 @@ inputs:
       target: firmware-adsp/lib/firmware/qcom/sm8250/dby-w09/
       tree: sha256:9ba4807d7699096b3936f5ec2417bf04d44d4cdc2792c14f170b95a702ffc3e2
 
+    # Venus 视频加速器：固件不随 vendor 分区发布，需用 tools/host/qcom/dby-w09/
+    # venus-firmware.py 从 modem 分区的 FAT 镜像取出，成员为 venus.mdt 与 b00..b10、b19。
+    # 独占一棵 target：同一 qcom/sm8250/dby-w09/ 下还有音频校准块的 audio/ 子目录，
+    # 目录指纹按整棵 target 算，两者不能共用一个位置。驱动是 vendor_dlkm 模块，
+    # probe 晚于 /vendor 挂载，固件只经下面的整目录清单铺到 /vendor/firmware。
+    - id: venus
+      from: dir:blobs/venus/vendor/firmware/qcom/sm8250/dby-w09
+      target: firmware-venus/lib/firmware/qcom/sm8250/dby-w09/
+      tree: sha256:2cf40140be37269fdc39532e525cbde52d181699843a8ba9200d51b4c96d9636
+
     # 音频校准块与拓扑表：路径写在音频补丁的 Q6*_FW_* 宏里，四个文件进 audio/ 子目录
     - id: core-custom-topologies
       from: file:blobs/audio/odm/etc/audio/cal-blocks/core_custom_topologies.bin
@@ -332,8 +468,8 @@ inputs:
     # GSI 的 system 镜像：AOSP 模拟器包的 system.img 是裸 ext4，直接当 super 的
     # 成员，也从它拿 vendor 侧要的平台策略与系统私有库。它和 ramdisk-init 用的
     # 那份模拟器包不是同一个：前者是 AOSP 的 aosp_arm64 产物，后者是带 vendor
-    # 分区的可启动系统包。换 GSI 档案后重新执行 fetch --force，下面两条 command
-    # 条目才会重新生成策略文件。
+    # 分区的可启动系统包。改掉这里指向的档案，下面两条 command 条目按定义变化在
+    # 下一轮 fetch 重生成策略文件；同名档案换了内容时用 fetch --force。
     - id: gsi-system
       from: archive:aosp_arm64-exp-CP11.251209.009.A1-14840729-59a822d9.zip
       steps:
@@ -368,8 +504,8 @@ inputs:
     # 策略核对后写出。平台代次之间的差异由 --allow-missing 声明：Android 16 给
     # class system 加了 firmware_load，旧平台没有这一条时删掉对应语句，其余缺失
     # （说明 vendor 策略与镜像不匹配）当场终止
-    # 生成结果是 pantry 里的材料：改了 vendor_sepolicy.cil 或换了 GSI 之后要
-    # fetch --force，否则沿用上一轮的副本。
+    # 生成结果是 pantry 里的材料：改了 vendor_sepolicy.cil 之后，下一轮 fetch 按
+    # 引用的内容重生成，无需 --force。
     - id: platform-policy
       from: file:gsi-system
       steps:
@@ -384,7 +520,7 @@ inputs:
             - --platform
             - "{in}"
             - --vendor
-            - recipe/dby-w09/_shared/selinux/vendor_sepolicy.cil
+            - recipe/dby-w09/aosp16/shared/selinux/vendor_sepolicy.cil
             - --allow-missing
             - "system:firmware_load"
             - --output
@@ -402,7 +538,7 @@ inputs:
             - --image
             - "{in}"
             - --version-file
-            - recipe/dby-w09/_shared/selinux/plat_sepolicy_vers.txt
+            - recipe/dby-w09/aosp16/shared/selinux/plat_sepolicy_vers.txt
             - --output
             - "{out}"
       target: selinux/plat_pub_versioned.cil
@@ -416,20 +552,23 @@ inputs:
 # 正式载荷删掉这一段，并从 boot 切片的 cmdline_files 里去掉 bootconfig-debug。
 ramdisk:
   init: ramdisk-init
-  dirs: ../_shared/ramdisk-dirs.txt
+  dirs: shared/ramdisk-dirs.txt
   modules: kernel
   files:
     # 首阶段的挂载表：首阶段 init 读 ramdisk 根的 /fstab.qcom，vendor 镜像里另有一份
     # 供第二阶段的 mount_all
-    - {from: ../_shared/boot/fstab.qcom, to: fstab.qcom}
-  # 固件覆盖层由 pantry 条目的 target 铺成：单文件进 firmware/，两棵整树各占一个目录，
-  # 按这里的顺序合入。每次 fetch 整目录重建，只在第二阶段请求的固件与脚本放这里，
-  # 首阶段 init 与模块仍留在 ramdisk 根
-  overlay: [firmware, firmware-slpi, firmware-adsp]
+    - {from: shared/boot/fstab.qcom, to: fstab.qcom}
+  # 固件覆盖层由 pantry 条目的 target 铺成：单文件进 firmware/，三棵整树各占一个目录，
+  # 按这里的顺序合入。每次 fetch 整目录重建。
+  #
+  # 模块都在首阶段从 ramdisk 的 /lib/modules 加载，此时 /vendor 还没挂载，各驱动
+  # request_firmware() 只能命中 ramdisk 的 /lib/firmware：venus、SLPI 与 ADSP 的固件
+  # 因此要从这里进镜像，vendor 段再铺一份供 SSR 后的重新请求。
+  overlay: [firmware, firmware-slpi, firmware-adsp, firmware-venus]
   compress: gzip
   debug:
     marker: force_debuggable
-    prop: ../_shared/boot/adb_debug.prop
+    prop: shared/boot/adb_debug.prop
 
 # vendor 层：树的内容、来源根与标签映射由 vendor 段声明，e2fsdroid 把标签写进 ext4。
 # 三份清单只写路径、标签与导入根；权限与属主由 e2fsdroid 按 libcutils 的 fs_config
@@ -451,100 +590,111 @@ vendor:
     display-overlay: "@artifacts/display-overlay"
     device-overlay: "@artifacts/device-overlay"
     lights-root: "@artifacts/lights"
+    media-root: "@artifacts/media"
     vibrator-root: "@artifacts/vibrator"
-    audio-root: "pantry:hal/audio-hal"
+    audio-root: "@artifacts/audio"
   lists:
-    - list: ../_shared/lists/vendor-hal.list
+    - list: shared/lists/vendor-hal.list
       roots: [health-root, displayquality-root, hal-root, sensors-root, display-overlay,
-              device-overlay, bluetooth-root, audio-root, lights-root, vibrator-root]
-    - {list: ../_shared/lists/vendor-system.list, roots: [vendor-system]}
-    - {list: ../_shared/lists/graphics-hal.list, roots: [graphics-root, graphics-turnip]}
+              device-overlay, bluetooth-root, audio-root, lights-root, vibrator-root,
+              media-root]
+    - {list: shared/lists/vendor-system.list, roots: [vendor-system]}
+    - {list: shared/lists/graphics-hal.list, roots: [graphics-root, graphics-turnip]}
 
   # 清单装不下的内容：rc、VINTF 片段、属性与策略文件逐项声明。路径相对本配方目录。
   files:
     # 首阶段的挂载表：ramdisk 根的 /fstab.qcom 给首阶段，这一份给第二阶段的
     # mount_all，两处同源
-    - {from: ../_shared/boot/fstab.qcom, to: etc/fstab.qcom, label: vendor_configs_file}
+    - {from: shared/boot/fstab.qcom, to: etc/fstab.qcom, label: vendor_configs_file}
     # adb 公钥。不带 force_debuggable 的载荷靠它过认证（user 构建的
     # ro.adb.secure=1，ro.debuggable 为 0 时 adbd 对每次连接都要求公钥），
     # rc 在 post-fs-data 把它拷进 /data/misc/adb/adb_keys
     - {from: "~/.android/adbkey.pub", to: etc/adb_keys, label: vendor_configs_file}
     # 第二阶段的挂载触发与 USB 配置
-    - {from: ../_shared/vendor/dby-w09.rc, to: etc/init/dby-w09.rc, label: vendor_configs_file}
-    - {from: ../_shared/vendor/usb-bind.sh, to: etc/dby-usb-bind.sh, label: vendor_configs_file}
+    - {from: shared/vendor/dby-w09.rc, to: etc/init/dby-w09.rc, label: vendor_configs_file}
+    - {from: shared/vendor/usb-bind.sh, to: etc/dby-usb-bind.sh, label: vendor_configs_file}
     # 崩溃证据采集：system_server 起不来而 adb 未通时，靠它把 logd 的 crash 缓冲
     # 转进内核日志
-    - {from: ../_shared/vendor/crashdump.sh, to: etc/dby-crashdump.sh, label: vendor_configs_file}
-    - {from: ../_shared/vendor/displayquality.rc, to: etc/init/displayquality-se.rc, label: vendor_configs_file}
+    - {from: shared/vendor/crashdump.sh, to: etc/dby-crashdump.sh, label: vendor_configs_file}
+    - {from: shared/vendor/displayquality.rc, to: etc/init/displayquality-se.rc, label: vendor_configs_file}
     # ueventd 的 vendor 侧规则：内核给 /dev/fastrpc-* 的默认属主是 root:root 0600，
     # 而 hexagonrpcd 以 system 身份运行，这里改成 system:system 0660
-    - {from: ../_shared/vendor/ueventd.rc, to: etc/ueventd.rc, label: vendor_configs_file}
+    - {from: shared/vendor/ueventd.rc, to: etc/ueventd.rc, label: vendor_configs_file}
     # 设备特性清单。本应由 vendor 分区提供（AOSP 把 handheld_core_hardware.xml
     # 装到 $(TARGET_COPY_OUT_VENDOR)/etc/permissions/），GSI 的 system 分区不带
-    - {from: ../_shared/vendor/permissions/dby-w09-core-hardware.xml, to: etc/permissions/dby-w09-core-hardware.xml, label: vendor_configs_file}
+    - {from: shared/vendor/permissions/dby-w09-core-hardware.xml, to: etc/permissions/dby-w09-core-hardware.xml, label: vendor_configs_file}
     # 显示配置：没有 EDID 时物理 id 只剩 port 0
-    - {from: ../_shared/vendor/displayconfig/display_port_0.xml, to: etc/displayconfig/display_port_0.xml, label: vendor_configs_file}
+    - {from: shared/vendor/displayconfig/display_port_0.xml, to: etc/displayconfig/display_port_0.xml, label: vendor_configs_file}
 
     # vendor 侧属性：init 的 PropertyLoadBootDefaults() 读 /vendor/build.prop
-    - {from: ../_shared/vendor/vendor-build.prop, to: build.prop, label: vendor_file}
+    - {from: shared/vendor/vendor-build.prop, to: build.prop, label: vendor_file}
 
     # 传感器：SDSP 固件通过 hexagonrpcd 看到的配置树
     - {from: "pantry:sns-reg-config", to: etc/hexagonrpc/dby-w09/sensors/sns_reg.conf, label: vendor_configs_file}
-    - {from: ../_shared/vendor/sensors.rc, to: etc/init/sensors-dby-w09.rc, label: vendor_configs_file}
-    - {from: ../_shared/vendor/hexagonrpcd.rc, to: etc/init/hexagonrpcd.rc, label: vendor_configs_file}
-    - {from: ../_shared/vendor/vintf/android.hardware.sensors.xml, to: etc/vintf/manifest/android.hardware.sensors.xml, label: vendor_configs_file}
+    - {from: shared/vendor/sensors.rc, to: etc/init/sensors-dby-w09.rc, label: vendor_configs_file}
+    - {from: shared/vendor/hexagonrpcd.rc, to: etc/init/hexagonrpcd.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.sensors.xml, to: etc/vintf/manifest/android.hardware.sensors.xml, label: vendor_configs_file}
 
     # 音频：rc、VINTF 片段与设备端口策略。策略文件由 HAL 与 AudioPolicyService
     # 共用，路径按 audio_get_audio_policy_config_file() 的查找顺序放在 /vendor/etc 根
-    - {from: ../_shared/vendor/audio.rc, to: etc/init/audio-dby-w09.rc, label: vendor_configs_file}
-    - {from: ../_shared/vendor/audio-effect.rc, to: etc/init/audio-effect-dby-w09.rc, label: vendor_configs_file}
-    - {from: ../_shared/vendor/vintf/android.hardware.audio.core.xml, to: etc/vintf/manifest/android.hardware.audio.core.xml, label: vendor_configs_file}
-    - {from: ../_shared/vendor/vintf/android.hardware.audio.effect.xml, to: etc/vintf/manifest/android.hardware.audio.effect.xml, label: vendor_configs_file}
-    - {from: ../_shared/vendor/audio_policy_configuration.xml, to: etc/audio_policy_configuration.xml, label: vendor_configs_file}
+    - {from: shared/vendor/audio.rc, to: etc/init/audio-dby-w09.rc, label: vendor_configs_file}
+    - {from: shared/vendor/audio-effect.rc, to: etc/init/audio-effect-dby-w09.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.audio.core.xml, to: etc/vintf/manifest/android.hardware.audio.core.xml, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.audio.effect.xml, to: etc/vintf/manifest/android.hardware.audio.effect.xml, label: vendor_configs_file}
+    - {from: shared/vendor/audio_policy_configuration.xml, to: etc/audio_policy_configuration.xml, label: vendor_configs_file}
     # 音效 HAL 的配置需要存在，否则 EffectMain 直接退出；框架侧找的是
     # audio_effects_sec.xml 这个名字，读不到就在第一次 startOutput 里 abort
-    - {from: ../_shared/vendor/audio_effects_config.xml, to: etc/audio_effects_config.xml, label: vendor_configs_file}
-    - {from: ../_shared/vendor/audio_effects_sec.xml, to: etc/audio_effects_sec.xml, label: vendor_configs_file}
+    - {from: shared/vendor/audio_effects_config.xml, to: etc/audio_effects_config.xml, label: vendor_configs_file}
+    - {from: shared/vendor/audio_effects_sec.xml, to: etc/audio_effects_sec.xml, label: vendor_configs_file}
+
+    # Venus 的 Codec2 组件。rc 与 VINTF 片段随本仓库提供；组件清单放 /vendor/etc
+    # 根，框架按 media_codecs_c2.xml 这个名字在 /vendor/etc 下查找。seccomp 策略
+    # 是服务启动时 minijail 读的那一份，缺文件时服务直接 LOG(FATAL) 退出。
+    - {from: shared/hals/video/service/dby-codec2.rc, to: etc/init/dby-codec2.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.media.c2.xml, to: etc/vintf/manifest/android.hardware.media.c2.xml, label: vendor_configs_file}
+    - {from: shared/vendor/media_codecs_c2.xml, to: etc/media_codecs_c2.xml, label: vendor_configs_file}
+    - {from: shared/hals/video/service/seccomp_policy/dby-codec2.policy, to: etc/seccomp_policy/dby-codec2.policy, label: vendor_configs_file}
 
     # 无线：wifi HAL 的 rc 随清单从模拟器镜像解出，wpa_supplicant 的 rc 由本项目提供
-    - {from: ../_shared/vendor/wifi.rc, to: etc/init/wifi.rc, label: vendor_configs_file}
+    - {from: shared/vendor/wifi.rc, to: etc/init/wifi.rc, label: vendor_configs_file}
 
     # power：参考实现只以 APEX 形式发布，APEX 自带的 rc 指向
     # /apex/com.android.hardware.power/bin/hw，这里换成 /vendor/bin/hw，服务名不变
-    - {from: ../_shared/vendor/power.rc, to: etc/init/power.rc, label: vendor_configs_file}
-    - {from: ../_shared/vendor/vintf/android.hardware.power.xml, to: etc/vintf/manifest/android.hardware.power.xml, label: vendor_configs_file}
-    - {from: ../_shared/vendor/vintf/android.hardware.power.stats.xml, to: etc/vintf/manifest/android.hardware.power.stats.xml, label: vendor_configs_file}
+    - {from: shared/vendor/power.rc, to: etc/init/power.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.power.xml, to: etc/vintf/manifest/android.hardware.power.xml, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.power.stats.xml, to: etc/vintf/manifest/android.hardware.power.stats.xml, label: vendor_configs_file}
     # 指示灯与震动：rc 与 VINTF 片段由本项目提供，二进制和 AIDL 库在 vendor-hal.list
-    - {from: ../_shared/vendor/lights.rc, to: etc/init/lights-default.rc, label: vendor_configs_file}
-    - {from: ../_shared/vendor/vibrator.rc, to: etc/init/vibrator-default.rc, label: vendor_configs_file}
-    - {from: ../_shared/vendor/vintf/android.hardware.light.xml, to: etc/vintf/manifest/android.hardware.light.xml, label: vendor_configs_file}
-    - {from: ../_shared/vendor/vintf/android.hardware.vibrator.xml, to: etc/vintf/manifest/android.hardware.vibrator.xml, label: vendor_configs_file}
+    - {from: shared/vendor/lights.rc, to: etc/init/lights-default.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vibrator.rc, to: etc/init/vibrator-default.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.light.xml, to: etc/vintf/manifest/android.hardware.light.xml, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.vibrator.xml, to: etc/vintf/manifest/android.hardware.vibrator.xml, label: vendor_configs_file}
 
     # VINTF 设备清单。libvintf 只在这份文件存在时才去合并 etc/vintf/manifest/ 下的片段，
     # 缺它时 servicemanager 报 NULL VINTF MANIFEST
-    - {from: ../_shared/vendor/vendor-manifest.xml, to: etc/vintf/manifest.xml, label: vendor_configs_file}
+    - {from: shared/vendor/vendor-manifest.xml, to: etc/vintf/manifest.xml, label: vendor_configs_file}
     # 设备兼容矩阵。引导后 verifyBuildAtBoot() 缺这份文件时返回 -19，弹「There's an
     # internal problem with your device」
-    - {from: ../_shared/vendor/vintf/compatibility_matrix.xml, to: etc/vintf/compatibility_matrix.xml, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/compatibility_matrix.xml, to: etc/vintf/compatibility_matrix.xml, label: vendor_configs_file}
 
     # vendor 侧 SELinux 策略输入：首阶段挂好 /vendor 之后，SetupSelinux() 在设备内
     # 编译策略，这几份文件就是它的输入，缺一份都过不去
-    - {from: ../_shared/selinux/plat_sepolicy_vers.txt, to: etc/selinux/plat_sepolicy_vers.txt, label: vendor_configs_file}
-    - {from: ../_shared/selinux/genfs_labels_version.txt, to: etc/selinux/genfs_labels_version.txt, label: vendor_configs_file}
-    - {from: ../_shared/selinux/vendor_file_contexts, to: etc/selinux/vendor_file_contexts, label: vendor_configs_file}
-    - {from: ../_shared/selinux/vendor_service_contexts, to: etc/selinux/vendor_service_contexts, label: vendor_configs_file}
+    - {from: shared/selinux/plat_sepolicy_vers.txt, to: etc/selinux/plat_sepolicy_vers.txt, label: vendor_configs_file}
+    - {from: shared/selinux/genfs_labels_version.txt, to: etc/selinux/genfs_labels_version.txt, label: vendor_configs_file}
+    - {from: shared/selinux/vendor_file_contexts, to: etc/selinux/vendor_file_contexts, label: vendor_configs_file}
+    - {from: shared/selinux/vendor_service_contexts, to: etc/selinux/vendor_service_contexts, label: vendor_configs_file}
     - {from: "pantry:selinux/vendor_sepolicy.cil", to: etc/selinux/vendor_sepolicy.cil, label: vendor_configs_file}
     - {from: "pantry:selinux/plat_pub_versioned.cil", to: etc/selinux/plat_pub_versioned.cil, label: vendor_configs_file}
 
   # 内核固件：首阶段 ramdisk 里的 /lib/firmware 在切换根之后不可见，第二阶段仍可能
-  # 请求的固件（触摸 AFE、蓝牙 NVM、DSP 与音频校准块）再铺一份到 /vendor/firmware，
+  # 请求的固件（触摸 AFE、蓝牙 NVM、DSP、venus 与音频校准块）再铺一份到 /vendor/firmware，
   # 内核命令行用 firmware_class.path 指到这里。只在首阶段 probe 时请一次的（GPU 与
-  # ath11k）留在 ramdisk，不重复占镜像空间。标签用 vendor 策略里自建的
+  # ath11k）留在 ramdisk，不重复占镜像空间。venus 只走这条路：驱动是 vendor_dlkm
+  # 模块，probe 时 /vendor 已挂载，ramdisk 里不需要副本。标签用 vendor 策略里自建的
   # vendor_firmware_file：平台策略没有固件类型，而 kernel 域对 vendor_file 没有读许可
   trees:
     - {from: ["pantry:firmware/lib/firmware", "pantry:firmware-adsp/lib/firmware",
-               "pantry:firmware-slpi/lib/firmware"],
-       to: firmware, list: ../_shared/lists/firmware-vendor.list,
+               "pantry:firmware-slpi/lib/firmware", "pantry:firmware-venus/lib/firmware"],
+       to: firmware, list: shared/lists/firmware-vendor.list,
        label: vendor_firmware_file}
 
   # 整目录里只挑一部分文件：SSC 的配置只认 *.json，功放只认 tfa9874_*_configs.xml，
@@ -564,7 +714,7 @@ slices:
   # 阶段一：U-Boot 一次装入内核、板级设备树与 ramdisk
   - name: fit
     format: fit
-    its: ../_shared/boot/fit.its
+    its: shared/boot/fit.its
     data:
       # incbin 名与 fit.its 里的写法一一对应，gzip 级别 1 换速度
       - {name: Image.gz, from: "@artifacts@/kernel/Image", gzip: true}
@@ -583,7 +733,7 @@ slices:
     # boot 镜像没有 bootconfig 段，这里只写内核命令行；androidboot.* 与
     # verifiedbootstate 归 vendor_boot 的 bootconfig
     cmdline_files:
-      - ../_shared/boot/cmdline
+      - shared/boot/cmdline
   - name: vendor_boot
     format: vendor_boot
     header_version: 4
@@ -597,8 +747,8 @@ slices:
     ramdisk: "@ramdisk:lz4"
     # bootconfig-debug 随 ramdisk.debug 一起启用，正式载荷两份都删
     vendor_bootconfig:
-      - ../_shared/boot/bootconfig
-      - ../_shared/boot/bootconfig-debug
+      - shared/boot/bootconfig
+      - shared/boot/bootconfig-debug
 
   # 阶段三：vendor 分区。内容由 vendor 段铺成一棵树，标签随内容一起写进 ext4；
   # 首阶段挂好之后 init 不再依赖 system 侧的 restorecon
@@ -618,7 +768,13 @@ slices:
     format: super
     members:
       - {partition: system, group: main, source: "file:gsi/system.img"}
-      - {partition: vendor, group: main, source: "@slice:vendor"}
+      # 容量写死：按内容推算的尺寸随 vendor 每次改动浮动，super 的成员布局跟着变，
+      # super:metadata 的 128 KiB 局部写会因布局不一致而终止。256 MiB 对当前 109 MiB
+      # 的 vendor 镜像留出足够余量，布局在后续轮次里保持不变。
+      # readonly: false 让 lpmake 写 none 属性：dm 设备可写，进系统后按 DBY-W09 文档
+      # 手动 blockdev --setrw 再 remount 成 rw，adb root 后能推送文件。这项只用于
+      # 开发期，发布载荷前删除；system 保持 readonly，与发布形态一致
+      - {partition: vendor, group: main, source: "@slice:vendor", size: 256M, readonly: false}
 
 # 下发：写 super 经 EDL，送 FIT 经 U-Boot 的 fastboot，两者要求设备停在不同的模式，
 # 因此分成两节，一次只执行一节（gloves serve --channel）。一轮 vendor 改动只需要
@@ -628,9 +784,16 @@ serve:
   # Firehose programmer，按 pantry/dby-w09/、材料目录、仓库根的顺序查找
   loader: Huawei865870_devprg.elf
   edl:
+    # 元数据先行：成员属性与 extent 布局以本地产物为准。写入前比较设备上的布局，
+    # 成员尺寸变化（例如换 GSI）时工具终止并提示整片写入 super。128 KiB 的写入
+    # 代价很小，每轮都写，设备元数据与本地产物保持一致
+    - {flash: super, partition: "super:metadata"}
     # 局部写：只覆盖 super 内 vendor 的 extent，元数据与 system 保持原样。写入后整段
     # 回读比对，回读来自设备而不是工具自报
     - {flash: vendor, partition: "super:vendor"}
+    # 进入 EDL 时 misc 里往往存着 bootonce-bootloader 一类 BCB，复位后引导器会照着它
+    # 去加载别的镜像，停在 recovery 或者弹回 fastboot。整区抹掉，BCB 由系统重新写入
+    - {erase: misc}
     - {reboot: system}
   fastboot:
     # U-Boot 的 fastboot 后端只能写物理分区，因此先写暂存分区，再按 32 MiB 分段读回
@@ -638,8 +801,8 @@ serve:
     - {boot: fit, addr: "0xa6000000", staging: staging, staging_size: "255M",
        # 内核命令行与 bootconfig 条目都经 U-Boot 的 bootargs 传下去；bootconfig-debug
        # 与 ramdisk.debug 成对出现，删调试段时这里一起去掉
-       cmdline: ../_shared/boot/cmdline,
-       bootconfig: [../_shared/boot/bootconfig, ../_shared/boot/bootconfig-debug]}
+       cmdline: shared/boot/cmdline,
+       bootconfig: [shared/boot/bootconfig, shared/boot/bootconfig-debug]}
 
 # 试吃：adb 通道逐项核对，单项失败不打断后续检查
 taste:
@@ -653,3 +816,14 @@ taste:
     - {name: vendor-mounted, run: "mount | grep ' /vendor '", expect_contains: "/vendor", timeout: 30}
     # system_server 的 BatteryService 要等这个服务注册
     - {name: hal-health, run: "service list | grep IHealth/default", expect_nonempty: true, timeout: 30}
+    # venus 是 vendor_dlkm 模块，节点比 HAL 晚一些；解码器与编码器各一个，名字是
+    # qcom-venus-decoder 与 qcom-venus-encoder。这一项与下一项都要 adbd 以 root
+    # 运行（adb root）：shell 域对 vendor_sysfs_video4linux_file 与
+    # vendor_firmware_file 都没有读许可，直接读会得到 Permission denied。
+    - {name: venus-device, run: "grep -i -l venus /sys/class/video4linux/video*/name", expect_nonempty: true, timeout: 60}
+    # 固件只在 /vendor/firmware：驱动 probe 时按 firmware-name 取同一目录的分片。
+    # 输出取字节数，确认这是固件表而不是空文件。
+    - {name: venus-firmware, run: "stat -c %s /vendor/firmware/qcom/sm8250/dby-w09/venus.mdt", expect_nonempty: true}
+    # Codec2 store 以 HIDL 注册，同一个进程同时应答 1.0、1.1、1.2；lshal 的 pid
+    # 列能看出它来自 dby.hardware.media.c2-service，而不是平台自带的 software store
+    - {name: media-c2-store, run: "lshal | grep 'android.hardware.media.c2@1.2::IComponentStore/default'", expect_nonempty: true, timeout: 30}

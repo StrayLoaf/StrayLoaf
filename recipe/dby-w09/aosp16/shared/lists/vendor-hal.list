@@ -122,7 +122,11 @@ lib64/libclang_rt.ubsan_standalone-aarch64-android.so	vendor_file
 lib64/libeffects.so	vendor_file
 lib64/libeffectsconfig.so	vendor_file
 lib64/libflatbuffers-cpp.so	vendor_file
-lib64/libfmq.so	vendor_file
+# libfmq 从 media 单元读：模拟器 vendor 分区那份没有
+# android::hardware::details::logDebug/logWarning，树内编的 bufferpool 2.0.1 与
+# codec2 HIDL 库引用这两个符号，链接时报 cannot locate symbol。树版的符号是模拟器
+# 那份的超集，音频与蓝牙一类的使用者不受影响。
+lib64/libfmq.so	vendor_file	media-root
 lib64/libhidlmemory.so	vendor_file
 lib64/libmedia_helper.so	vendor_file
 lib64/libmediautils_vendor.so	vendor_file
@@ -214,6 +218,52 @@ lib64/libalsautilsv2.so	vendor_file	audio-root
 lib64/libaudio_aidl_conversion_common_ndk.so	vendor_file	audio-root
 lib64/libaudioaidlcommon.so	vendor_file	audio-root
 lib64/libstagefright_foundation.so	vendor_file	audio-root
+# Venus 的 Codec2 组件（v4l2_codec2 的设备化复刻，``media-root`` 根）。服务注册
+# HIDL 的 IComponentStore/default，组件 c2.v4l2.avc.decoder 与 c2.v4l2.hevc.decoder
+# 由 /vendor/etc/media_codecs_c2.xml 暴露；rc、VINTF 片段、组件清单与 seccomp
+# 策略由配方目录提供，不进这份清单。库按服务二进制与各 .so 的 NEEDED 闭包补齐：
+# GSI 的 /system/lib64 对 vendor 命名空间只开放 LLNDK，其余依赖必须落在这棵根下。
+bin/hw/dby.hardware.media.c2-service	dby_codec2_default_exec	media-root
+lib64/libdby_c2plugin_store.so	vendor_file	media-root
+lib64/libdby_v4l2_codec2_common.so	vendor_file	media-root
+lib64/libdby_v4l2_codec2_components.so	vendor_file	media-root
+lib64/libdby_v4l2_codec2_v4l2.so	vendor_file	media-root
+# 依赖闭包（产物 NEEDED 与设备 /vendor/lib64 的差集）：LLNDK 之外的部分全部落这棵根。
+lib64/android.hardware.graphics.bufferqueue@1.0.so	vendor_file	media-root
+lib64/android.hardware.graphics.bufferqueue@2.0.so	vendor_file	media-root
+lib64/android.hardware.media.c2@1.0.so	vendor_file	media-root
+lib64/android.hardware.media.c2@1.1.so	vendor_file	media-root
+lib64/android.hardware.media.c2@1.2.so	vendor_file	media-root
+lib64/android.hidl.token@1.0.so	vendor_file	media-root
+lib64/android.hidl.token@1.0-utils.so	vendor_file	media-root
+lib64/libavservices_minijail.so	vendor_file	media-root
+lib64/libcap.so	vendor_file	media-root
+lib64/libchrome.so	vendor_file	media-root
+lib64/libcodec2.so	vendor_file	media-root
+lib64/libcodec2_hal_common.so	vendor_file	media-root
+lib64/libcodec2_hidl@1.0.so	vendor_file	media-root
+lib64/libcodec2_hidl@1.1.so	vendor_file	media-root
+lib64/libcodec2_hidl@1.2.so	vendor_file	media-root
+lib64/libcodec2_soft_common.so	vendor_file	media-root
+lib64/libcodec2_vndk.so	vendor_file	media-root
+lib64/libevent.so	vendor_file	media-root
+lib64/libion.so	vendor_file	media-root
+lib64/libminijail.so	vendor_file	media-root
+lib64/libnativewindow.so	vendor_file	media-root
+lib64/libsfplugin_ccodec_utils.so	vendor_file	media-root
+lib64/libstagefright_aidl_bufferpool2.so	vendor_file	media-root
+lib64/libstagefright_bufferpool@1.0.so	vendor_file	media-root
+lib64/libstagefright_bufferpool@2.0.1.so	vendor_file	media-root
+lib64/libstagefright_bufferqueue_helper.so	vendor_file	media-root
+# GSI 也不在 vendor 命名空间里提供的几份：bufferpool 1.0/2.0 与 codec2 HIDL 插件
+# 属 HAL 侧，c2 AIDL 库要自己带一份，否则动态链接器报 library not found。
+lib64/android.hardware.media.bufferpool@1.0.so	vendor_file	media-root
+lib64/android.hardware.media.bufferpool@2.0.so	vendor_file	media-root
+lib64/android.hardware.media.bufferpool2-V2-ndk.so	vendor_file	media-root
+lib64/android.hardware.media.c2-V1-ndk.so	vendor_file	media-root
+lib64/android.hardware.media.omx@1.0.so	vendor_file	media-root
+lib64/android.hardware.media@1.0.so	vendor_file	media-root
+lib64/libcodec2_hidl_plugin.so	vendor_file	media-root
 # 蓝牙：GSI 不带 IBluetoothHci/default 的实现，内核的 hci0 已由 hci_qca 拉起。
 # AOSP 的 AIDL 参考实现经 mgmt netlink 找控制器、再绑 HCI user channel，由
 # ``bluetooth-root`` 根提供。rc 与 VINTF 片段也在这棵根下，目录结构与装到

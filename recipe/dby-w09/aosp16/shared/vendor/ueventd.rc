@@ -33,3 +33,9 @@
 /sys/class/leds/multicolor:status	trigger	0660	system	system
 /sys/class/leds/multicolor:status	delay_on	0660	system	system
 /sys/class/leds/multicolor:status	delay_off	0660	system	system
+
+# Venus 的 /dev/video* 节点。内核建为 root:root 0600，Codec2 服务以 media 身份
+# 打开解码器（video1）与编码器（video0）。节点标签是 video_device，SELinux 侧
+# 另在 vendor_sepolicy.cil 里给 mediacodec 域放行。
+/dev/video0	0660	media	media
+/dev/video1	0660	media	media

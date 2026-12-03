@@ -42,5 +42,5 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pyright
       - run: shellcheck -x gloves/sandbox.sh
-      - run: shellcheck -s ksh recipe/*/_shared/vendor/*.sh
+      - run: shellcheck -s ksh recipe/*/*/shared/vendor/*.sh
       - run: uv run pytest -q

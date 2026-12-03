@@ -549,6 +549,15 @@
 };
 
 /*
+ * 充电外围总线：FSA9685（0x25）、RT9759（0x65）与 USB redriver（0x1c）
+ * 都挂在 QUPv3 SE15 上。原厂由 hwpower 驱动管理，这里先只启用控制器，
+ * 让用户空间可以用 i2c-dev 直接读写器件寄存器做诊断。
+ */
+&i2c15 {
+	status = "okay";
+};
+
+/*
  * 蓝牙：QCA6391 挂在 QUPv3 wrap0 SE6（uart6）上，四线流控，
  * 主机侧使能脚为 tlmm gpio21，电源时序由 qca6390-pmu 节点管理。
  */
@@ -1395,6 +1404,17 @@
 	};
 
 	/*
+	 * VBUS 在板上经 1/16 分压后接到 PM8150B 的 USB_IN 引脚。读这个通道
+	 * 可以直接判定电脑侧 VBUS 是否到达 PM8150B，与 SMB5 的 USBIN_PLUGIN
+	 * 位对照，用于区分“主机没有供电”与“供电被 FSA9685 挡住”。
+	 */
+	usb_in_v_div_16@8 {
+		reg = <ADC5_USB_IN_V_16>;
+		qcom,pre-scaling = <1 16>;
+		label = "usb_in_v_div_16";
+	};
+
+	/*
 	 * 电芯 NTC 接在 BAT_THERM 引脚，板上固定 30k 上拉；原厂 vadc 用
 	 * lut_index 1 的电压-温度表换算，那张表在电池驱动里。
 	 */
@@ -1833,6 +1853,20 @@
 		pinctrl-names = "default", "sleep";
 		pinctrl-0 = <&cam_mclk1_default>;
 		pinctrl-1 = <&cam_mclk1_sleep>;
+	};
+};
+
+/*
+ * FSA9685 的 switch_gpio。原厂驱动在 probe 时把 GPIO 175 配置为
+ * output-high，Linux 没有对应的 FSA9685 驱动，用 gpio-hog 在 TLMM
+ * probe 时同步这份初始状态。
+ */
+&tlmm {
+	fsa9685-switch-hog {
+		gpio-hog;
+		gpios = <175 GPIO_ACTIVE_HIGH>;
+		output-high;
+		line-name = "fsa9685-switch";
 	};
 };
 

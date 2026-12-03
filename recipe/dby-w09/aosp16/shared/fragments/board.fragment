@@ -159,6 +159,25 @@ CONFIG_SM_GPUCC_8250=m
 CONFIG_REGULATOR_QCOM_REFGEN=m
 CONFIG_NVMEM_QCOM_QFPROM=m
 
+# 视频编解码：Venus Iris2 的 V4L2 驱动。
+#
+# MEDIA_SUPPORT 在 gki_defconfig 里保持 n，VIDEO_DEV 随之为 n，venus 根本不出现；
+# 板级要自己打开整条 media 链。V4L_MEM2MEM_DRIVERS 已由 GKI 打开，venus 依赖的
+# VIDEOBUF2_DMA_CONTIG、V4L2_MEM2MEM_DEV、QCOM_MDT_LOADER 与 QCOM_SCM 由它的 Kconfig
+# select 带入，不在这里重复。
+#
+# venus 写成 =m：固件在 /vendor/firmware，probe 要晚于 /vendor 挂载，与 vendor_dlkm
+# 的模块加载时机一致；写在镜像里也省去首阶段 ramdisk 的固件副本。
+#
+# VIDEOCC 是 venus 的 power-domains 与 core 时钟提供者（sm8250.dtsi 的
+# MVS0C_GDSC、MVS0_GDSC 与 VIDEO_CC_MVS0C_CLK），显示用的 dispcc 不提供视频块
+# 的时钟与电源域，两者各一份。缺它时 venus 停在 -EPROBE_DEFER。
+CONFIG_MEDIA_SUPPORT=y
+CONFIG_MEDIA_PLATFORM_SUPPORT=y
+CONFIG_VIDEO_DEV=y
+CONFIG_VIDEO_QCOM_VENUS=m
+CONFIG_SM_VIDEOCC_8250=m
+
 # DMA-BUF 堆。gki_defconfig 只打开 DMABUF_HEAPS 框架，两个后端都没开，
 # /dev/dma_heap 下没有任何节点。minigbm 的 cros_gralloc 在 allocate() 里按名字
 # "system" 建 metadata reserved region（cros_gralloc_driver::create_reserved_region()

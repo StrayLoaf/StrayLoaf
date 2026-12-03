@@ -24,7 +24,7 @@ inputs:
     # 每台设备不同：占位值须在开烤前换成实际值，缺值时 bake 给出提示并询问
     - key: bd-address
       prompt: 蓝牙控制器地址（oeminfo 的 MAC 记录，小端字节序，例如 02 00 00 00 00 01）
-      placeholder: "[01 00 00 00 00 02]"
+      placeholder: "01 00 00 00 00 02"
       files:
         - arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dts
   material:
@@ -51,6 +51,8 @@ inputs:
           - {from: board-2.bin, to: firmware/ath11k/QCA6390/hw2.0/board-2.bin}
         defconfig: dby-w09_defconfig
         targets: [Image, dtbs, modules]
+        # 内核是全仓最重的一次编译，开启共享 ccache
+        cache: true
         install:
           modules: true
           tree:

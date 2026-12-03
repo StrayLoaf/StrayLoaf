@@ -2290,7 +2290,7 @@ new file mode 100644
 index 000000000..35c4d0039
 --- /dev/null
 +++ b/drivers/input/touchscreen/novatek-n9z-fw.c
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,301 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Novatek N9Z 系列固件解析与下载。

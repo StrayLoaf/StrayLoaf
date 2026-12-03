@@ -14,8 +14,10 @@
 # 设备树源文件不经补丁，放在 dts/ 下，由构建脚本复制进源码树。
 
 # clang 22 起 -Wunused-but-set-global 对 ORC 段落未启用时的 long_size 报错，
-# 与 CONFIG_WERROR=y 相撞导致主机工具 scripts/sorttable 编译失败。
-0001-sorttable-silence-unused-but-set-global.patch
+# 与 CONFIG_WERROR=y 相撞导致主机工具 scripts/sorttable 编译失败。ACK 6.18 的源码
+# 后来自己改成 __maybe_unused，这一条补丁不再需要，原文件移到
+# Archived/patches/dby-w09-aosp16/。
+# 0001-sorttable-silence-unused-but-set-global.patch
 # 板级设备树引用了 mainline 后续版本才有的 psci、gpu_zap_shader、q6core 标签，
 # ACK 6.18 的 sm8250.dtsi 先补上标签，不改动节点内容。
 0002-dts-sm8250-add-board-labels.patch
@@ -111,3 +113,26 @@
 # 上述配置，缺了热敏系数时读数偏高，框架据此判过温关机。写入之后 FG 自己算的
 # 温度与 VADC 一致，可用来对照。
 0025-power-supply-battery-temp-from-vadc.patch
+# Venus 固件的 EOS 缓冲区地址判据。本机固件 VIDEO.VPU.1.0-00096 与 1.0.87 及更早
+# 版本同行为：解码结束时 EOS 缓冲区地址必须为 NULL，传入 0xdeadb000 会让固件访问
+# IOVA 0，SMMU 报翻译异常，随后固件终止、会话错误恢复失败并复位整机。上游阈值
+# 由 1.0.87 放宽到 1.0.96，判据仍限定 IRIS2，SC7280 的版本串仍按 1.0.0 处理。
+0026-media-venus-extend-eos-quirk-to-firmware-1.0.96.patch
+# Venus 的 OPP 性能域取自资源表。ACK 6.18 把 opp_pmdomain 的域个数写死成 1，
+# sm8250 只挂 mx，漏了 mmcx；固件在缺少 MM 电源域性能投票的状态下能响应 HFI 命令
+# （probe 与 STREAMON 都成功），但收到输入缓冲区后原样归还、不产出任何帧与事件，
+# 表现为解码器完全不工作。补丁按资源表取个数，给 sm8250 补上 mmcx，并给 opp-table
+# 的每一档补上第二个 required-opps，个数与性能域一致；只补性能域不补 required-opps
+# 时 OPP 核心在下标越界处返回 -EINVAL，venus 停在 probe 失败。
+0027-media-venus-add-mmcx-power-domain.patch
+# 发给固件的输出队列上限回到 32。venus 把 VB2_MAX_FRAME 直接当作 HFI 的缓冲区
+# 路数，ACK 6.18 把它从 32 提到 64，固件算出 num_output2_min = 64，scratch 的分
+# 法也随之变化。改回 32 让配置与 7.3.4 一致，也少占内存；实测 720p H.264 的
+# SPS/PPS 解析失败与路数无关，改成 32 后固件仍报 RES_EMPTY_CHECK 6801 与 PPS
+# error type 255，该项另查。
+0028-media-venus-restore-32-output-bufs.patch
+# 调试：排空完成的会话在 STREAMOFF(OUTPUT) 时向固件发哪一种 flush。本机固件的
+# VP9 解码器在收到 EOS 之后再处理 FLUSH_ALL 会在 vpx_decoder.c:5646 断言，随后
+# 核心进入系统错误；H.264 与 HEVC 在同一条路径上收尾干净。参数 stop_flush 取
+# 0 不发、1 发 FLUSH_ALL（默认）、2 发 FLUSH_OUTPUT，用来分辨断言由哪条命令触发。
+0029-media-venus-parametrize-stop-output-flush.patch

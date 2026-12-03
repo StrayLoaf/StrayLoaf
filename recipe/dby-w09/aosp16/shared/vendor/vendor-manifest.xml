@@ -52,7 +52,7 @@
     <!-- 设备的 sepolicy 版本。设备清单与框架矩阵的兼容性判据之一是「框架矩阵支持设备清单
          声明的 sepolicy 版本」（HalManifest.cpp 里 type=device 的分支）；缺这一段时版本按
          0.0 解析，判据必然失败、引导后弹「There's an internal problem with your device」。
-         数值与 recipe/dby-w09/_shared/selinux/plat_sepolicy_vers.txt 的 202504 一致。 -->
+         数值与 recipe/dby-w09/aosp16/shared/selinux/plat_sepolicy_vers.txt 的 202504 一致。 -->
     <sepolicy>
         <version>202504</version>
     </sepolicy>

@@ -67,6 +67,8 @@
 #include <health-impl/Health.h>
 #include <health/utils.h>
 
+#include <cstdarg>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -113,6 +115,19 @@ void* onCreate(void*) {
     return nullptr;
 }
 
+// 诊断期间的 kmsg 输出：logd 在 HAL 卡死或 system_server 重启时可能拿不到，
+// 关键路径同时写 /dev/kmsg，便于用 dmesg 直接观察回调与事务的走向。平台策略
+// 已允许 hal_health_server 写 kmsg_device（hal_health.te），无需额外授权。
+void kmsg(android::base::LogSeverity severity, const char* fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    android::base::KernelLogger(android::base::MAIN, severity, "health-seh", __FILE__, __LINE__,
+                                buf);
+}
+
 void onDestroy(void*) {}
 
 // 回调方向的类只用来写接口头，不会收到事务。
@@ -151,7 +166,10 @@ void pushSehHealthInfo(const HealthInfo& info) {
         std::lock_guard<std::mutex> lock(gSehMutex);
         callback = gSehCallback;
     }
-    if (callback == nullptr) return;
+    if (callback == nullptr) {
+        kmsg(android::base::WARNING, "push: gSehCallback 为空，跳过上报");
+        return;
+    }
 
     ndk::ScopedAParcel in;
     binder_status_t status = AIBinder_prepareTransaction(callback.get(), in.getR());
@@ -189,19 +207,34 @@ void pushSehHealthInfo(const HealthInfo& info) {
 
     ndk::ScopedAParcel out;
     status = AIBinder_transact(callback.get(), kSehCallbackUpdate, in.getR(), out.getR(), 0);
-    if (status != STATUS_OK) LOG(ERROR) << "ISehHealth: 上传 SehHealthInfo 失败 " << status;
+    if (status != STATUS_OK) {
+        LOG(ERROR) << "ISehHealth: 上传 SehHealthInfo 失败 " << status;
+        kmsg(android::base::ERROR, "push: transact=%d usb_online=%d status=%d level=%d", status,
+             info.chargerUsbOnline ? 1 : 0, static_cast<int>(info.batteryStatus),
+             info.batteryLevel);
+    } else {
+        kmsg(android::base::INFO, "push: transact=0 usb_online=%d status=%d level=%d cur=%d",
+             info.chargerUsbOnline ? 1 : 0, static_cast<int>(info.batteryStatus),
+             info.batteryLevel, info.batteryCurrentMicroamps);
+    }
 }
 
 // 现读一份 HealthInfo 上报：登记回调与收到 update 事务时都要用，不能依赖轮询
 // 线程是否执行过一轮。
 void pushCurrentHealthInfo() {
-    if (gSehHealth == nullptr) return;
+    if (gSehHealth == nullptr) {
+        kmsg(android::base::WARNING, "pushCurrent: gSehHealth 为空");
+        return;
+    }
     HealthInfo info;
     ndk::ScopedAStatus status = gSehHealth->getHealthInfo(&info);
     if (!status.isOk()) {
         LOG(ERROR) << "ISehHealth: 拿 HealthInfo 失败 " << status.getDescription();
+        kmsg(android::base::ERROR, "pushCurrent: getHealthInfo 失败");
         return;
     }
+    kmsg(android::base::INFO, "pushCurrent: 取到 HealthInfo level=%d usb_online=%d",
+         info.batteryLevel, info.chargerUsbOnline ? 1 : 0);
     pushSehHealthInfo(info);
 }
 
@@ -216,16 +249,22 @@ binder_status_t onTransact(AIBinder* /*binder*/, transaction_code_t code, const 
                 LOG(ERROR) << "ISehHealth: 读回调 binder 失败 " << status;
                 return status;
             }
+            void* callback_ptr = nullptr;
+            void* current_ptr = nullptr;
             {
                 std::lock_guard<std::mutex> lock(gSehMutex);
+                callback_ptr = callback.get();
                 if (code == kSehRegisterCallback) {
                     gSehCallback = callback;
                 } else if (gSehCallback.get() == callback.get()) {
                     gSehCallback = nullptr;
                 }
+                current_ptr = gSehCallback.get();
             }
             LOG(INFO) << "ISehHealth: 事务 " << code << " 处理完毕，回调现在是 "
                       << callback.get();
+            kmsg(android::base::INFO, "onTransact code=%u 入参=%p gSehCallback=%p", code,
+                 callback_ptr, current_ptr);
             if (code == kSehRegisterCallback) pushCurrentHealthInfo();
             break;
         }
@@ -266,6 +305,9 @@ class SehHealth : public Health {
     using Health::Health;
 
     void OnHealthInfoChanged(const HealthInfo& info) override {
+        kmsg(android::base::INFO, "OnHealthInfoChanged: level=%d status=%d usb_online=%d",
+             info.batteryLevel, static_cast<int>(info.batteryStatus),
+             info.chargerUsbOnline ? 1 : 0);
         Health::OnHealthInfoChanged(info);
         pushSehHealthInfo(info);
     }

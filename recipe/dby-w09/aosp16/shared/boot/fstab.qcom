@@ -16,9 +16,10 @@
 system /system ext4 ro,barrier=1 wait,logical,first_stage_mount
 
 # vendor 层的内容由 vendor 段组装成 ext4 镜像，写进 super 的 vendor 逻辑分区。
-# vendor 逻辑分区。首阶段挂好它之后，切换根时执行的 SetupSelinux() 才能读到
-# /vendor/etc/selinux。vendor 在 super 里用 none 属性，dm 设备可写，adb root 后
-# mount -o remount,rw /vendor 才能推送文件；system 保持 readonly。
+# 首阶段挂好它之后，切换根时执行的 SetupSelinux() 才能读到 /vendor/etc/selinux。
+# 这份表按 ro 挂载：fs_mgr 的 __mount() 在挂载后会用 BLKROSET 把底层 dm 设备设成
+# 只读，remount 成 rw 要先清掉这个标志。开发期的做法与发布前必须移除的项见
+# docs/DBY-W09/AOSP16-QPR2.md。system 保持 readonly。
 vendor /vendor ext4 ro,barrier=1 wait,logical,first_stage_mount
 
 # metadata 与 userdata 沿用原厂的物理分区。metadata 挂不上时用 nofail 放行，

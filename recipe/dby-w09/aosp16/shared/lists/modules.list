@@ -103,6 +103,15 @@ drm_gpuvm
 gpu-sched
 ubwc_config
 
+# 视频编解码：videocc 提供 video-codec 节点的两个 GDSC 与 core 时钟，
+# 排在 venus 之前注册。venus 拆成 core、dec、enc 三个 .ko，依赖由 modules.dep
+# 补齐，这里三个都登记：解码只用 dec，编码与它在同一份固件会话模型上。
+# 固件在 /vendor/firmware，模块加载晚于 /vendor 挂载，probe 时才请求。
+videocc-sm8250
+venus-core
+venus-dec
+venus-enc
+
 # 存储：UFS 的时钟、复位与电源域来自 GCC，CXO 父时钟来自 RPMHCC，PHY 是
 # 独立的 QMP 驱动。设备树的提供者关系不在 modules.dep 里，只能靠清单顺序
 # 保证提供者先 probe，因此这里按依赖方向排列。
