@@ -18,7 +18,7 @@ from gloves.ui import Ui
 from oven import prebuilt, soong
 
 AOSP = Path(os.environ.get("STRAYLOAF_AOSP_TREE", "/mnt/aosp"))
-SOURCE = Path(__file__).parents[1] / "recipe/dby-w09/_shared/hals/lights"
+SOURCE = Path(__file__).parents[1] / "recipe/dby-w09/aosp16/shared/hals/lights"
 
 HEAD = """schema: 1
 device: demo
@@ -66,6 +66,29 @@ def test_缺少_soong_build_时终止(tmp_path: Path) -> None:
         soong._soong_build(tmp_path)
 
 
+def test_变量文件里的落点决定_out_形式(tmp_path: Path) -> None:
+    """--out 与落点一相对一绝对时 soong 在 filepath.Rel 上 panic，形式必须跟着文件走。"""
+    path = tmp_path / soong.SOONG_VARIABLES
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '{"CompatibilityTestcases": {"csuite": {"OutDir": "/mnt/aosp/out/csuite"}}}',
+        encoding="utf-8",
+    )
+    assert soong._out_is_absolute(tmp_path)
+    path.write_text(
+        '{"CompatibilityTestcases": {"csuite": {"OutDir": "out/csuite"}}}',
+        encoding="utf-8",
+    )
+    assert not soong._out_is_absolute(tmp_path)
+    path.write_text("{}", encoding="utf-8")
+    assert soong._out_is_absolute(tmp_path)
+
+
+def test_缺少变量文件时终止(tmp_path: Path) -> None:
+    with pytest.raises(GlovesError, match="变量文件"):
+        soong._out_is_absolute(tmp_path)
+
+
 STAGE = "device/strayloaf/dby-w09/hals/lights"
 MODULE = "android.hardware.lights-service.dby"
 
@@ -110,6 +133,206 @@ def test_树内公共模块在整棵树里找(tmp_path: Path) -> None:
     fake_tree(tmp_path, [("hardware/interfaces/light/aidl", name)], suffix=".so")
     found, missing = soong._find_targets(tmp_path, {name: "lib64/x.so"}, STAGE, set())
     assert set(found) == {name} and not missing
+
+
+def fake_shard(root: Path, targets: list[str]) -> None:
+    """写一个只含构建目标的分片，目标路径相对树根。"""
+    shard = root / "out/soong/build.aosp_arm64.0.ninja"
+    shard.parent.mkdir(parents=True, exist_ok=True)
+    shard.write_text("".join(f"build {t}: CXX x\n" for t in targets), encoding="utf-8")
+
+
+def variant_target(module: str, variant: str, suffix: str = ".so") -> str:
+    """按 soong 的目录布局拼出一个模块变体的构建目标。"""
+    path = f"frameworks/av/media/module/{module}"
+    return f"out/soong/.intermediates/{path}/{module}/{variant}/{module}{suffix}"
+
+
+def test_落点位数决定挑哪个变体(tmp_path: Path) -> None:
+    """lib64 里放 32 位库时，动态链接器会以「32-bit instead of 64-bit」拒绝加载。"""
+    module = "libstagefright_foundation"
+    fake_shard(
+        tmp_path,
+        [
+            variant_target(module, "android_arm_armv8-a_shared_cfi"),
+            variant_target(module, "android_arm64_armv8-a_shared_cfi"),
+            variant_target(module, "android_vendor_arm_armv8-a_shared_cfi"),
+            variant_target(module, "android_vendor_arm64_armv8-a_shared_cfi"),
+            variant_target(module, "android_vendor_arm64_armv8-a_shared_fuzzer"),
+            variant_target(module, "android_vendor_arm64_armv8-a_shared_cfi_apex10000"),
+        ],
+    )
+    found, missing = soong._find_targets(tmp_path, {module: "lib64/x.so"}, None, set())
+    assert not missing
+    assert found[module].endswith(f"/android_vendor_arm64_armv8-a_shared_cfi/{module}.so")
+
+    found, missing = soong._find_targets(tmp_path, {module: "lib/x.so"}, None, set())
+    assert not missing
+    assert found[module].endswith(f"/android_vendor_arm_armv8-a_shared_cfi/{module}.so")
+
+
+def test_目标排在截断之后仍能挑到(tmp_path: Path) -> None:
+    """分片里同名变体一多，按行截断会让正确的目标根本进不了候选。"""
+    module = "libstagefright_foundation"
+    decoys = [variant_target(module, f"android_arm_armv8-a_shared_cfi{i}") for i in range(24)]
+    correct = variant_target(module, "android_vendor_arm64_armv8-a_shared_cfi")
+    fake_shard(tmp_path, [*decoys, correct])
+    found, missing = soong._find_targets(tmp_path, {module: "lib64/x.so"}, None, set())
+    assert not missing
+    assert found[module].endswith(f"/android_vendor_arm64_armv8-a_shared_cfi/{module}.so")
+
+
+def write_variables(root: Path, out_dir: str) -> None:
+    """写一份只含落点的 soong 变量文件，决定整树分析用哪种路径形式。"""
+    path = root / soong.SOONG_VARIABLES
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        '{"CompatibilityTestcases": {"csuite": {"OutDir": "' + out_dir + '"}}}',
+        encoding="utf-8",
+    )
+
+
+def test_绝对图里的目标带树根前缀(tmp_path: Path) -> None:
+    """绝对 --out 时图里的目标是绝对路径，相对目标会被 ninja 报 unknown target。"""
+    name = "android.hardware.audio.service.dby"
+    write_variables(tmp_path, "/mnt/aosp/out/host/linux-x86/csuite/android-csuite/testcases")
+    relative = f"out/soong/.intermediates/{STAGE}/{name}/android_vendor_arm64_armv8-a/{name}"
+    fake_shard(tmp_path, [relative])
+    found, missing = soong._find_targets(tmp_path, {name: "bin/hw/x"}, None, set())
+    assert not missing
+    assert found[name] == f"{tmp_path}/{relative}"
+
+
+def test_相对图里的目标去掉树根前缀(tmp_path: Path) -> None:
+    """相对 --out 时图里写相对路径，带树根前缀的目标同样要归一到相对形式。"""
+    name = "android.hardware.audio.service.dby"
+    write_variables(tmp_path, "out/host/linux-x86/csuite/android-csuite/testcases")
+    relative = f"out/soong/.intermediates/{STAGE}/{name}/android_vendor_arm64_armv8-a/{name}"
+    fake_shard(tmp_path, [f"{tmp_path}/{relative}"])
+    found, missing = soong._find_targets(tmp_path, {name: "bin/hw/x"}, None, set())
+    assert not missing
+    assert found[name] == relative
+
+
+def test_报错里的缺件一次全取出() -> None:
+    """ninja 一次能报出多条缺件，逐条补会让整批依赖重编好几遍。"""
+    output = (
+        "ninja: error: '/mnt/aosp/out/host/linux-x86/bin/aconfig', needed by 'a', "
+        "missing and no known rule to make it\n"
+        "ninja: error: '/mnt/aosp/out/host/linux-x86/bin/rustc_wrapper', needed by 'b', "
+        "missing and no known rule to make it\n"
+        "ninja: error: '/mnt/aosp/out/host/linux-x86/bin/aconfig', needed by 'c', "
+        "missing and no known rule to make it\n"
+    )
+    assert soong._missing_tools(output) == [
+        "/mnt/aosp/out/host/linux-x86/bin/aconfig",
+        "/mnt/aosp/out/host/linux-x86/bin/rustc_wrapper",
+    ]
+    assert soong._missing_tools("ninja: error: unknown target 'x'") == []
+
+
+def test_装_host_工具时补可执行位(tmp_path: Path) -> None:
+    """copyfile 不保留权限位，缺了它 ninja 会报「权限不够」。"""
+    origin = tmp_path / "out/soong/.intermediates/x/tool"
+    origin.parent.mkdir(parents=True)
+    origin.write_text("#!/bin/sh\n", encoding="utf-8")
+    soong._install_tool(tmp_path, "out/soong/.intermediates/x/tool", "out/host/linux-x86/bin/tool")
+    destination = tmp_path / "out/host/linux-x86/bin/tool"
+    assert destination.read_text(encoding="utf-8") == "#!/bin/sh\n"
+    assert destination.stat().st_mode & 0o111
+    soong._install_tool(tmp_path, "out/host/linux-x86/bin/tool", "out/host/linux-x86/bin/tool")
+
+
+def test_折行的_build_语句也能找到_host_工具(tmp_path: Path) -> None:
+    """soong 把带输出的规则写成 ``build $`` 加一行目标，按行首搜就漏掉了。"""
+    shard = tmp_path / "out/soong/build.aosp_arm64.0.ninja"
+    shard.parent.mkdir(parents=True)
+    target = (
+        f"{tmp_path}/out/soong/.intermediates/build/soong/scripts/rustc_wrapper"
+        "/linux_glibc_x86_64/rustc_wrapper"
+    )
+    shard.write_text(
+        "build $\n"
+        f"        {target}: $\n"
+        "        g.android.CpExecutable build/soong/scripts/rustc_wrapper.sh\n",
+        encoding="utf-8",
+    )
+    assert soong._tool_spec(tmp_path, "rustc_wrapper") == ("fragment", target)
+
+
+def test_bootstrap_里的_host_工具能找到(tmp_path: Path) -> None:
+    """bootstrap 的规则写成 ``build <树根>/bin/<工具>:``，子串比较不能转义空格。"""
+    tree = tmp_path / "aosp"
+    tree.mkdir()
+    boot = tree / soong.BOOT_NINJA
+    boot.parent.mkdir(parents=True)
+    (boot.parent / "build.aosp_arm64.ninja").write_text("# 空的主图\n", encoding="utf-8")
+    boot.write_text(
+        f"build {tree}/out/host/linux-x86/bin/dep_fixer: g.bootstrap.cp "
+        f"{tree}/out/host/linux-x86/bin/go/dep_fixer/pkg/dep_fixer\n",
+        encoding="utf-8",
+    )
+    assert soong._tool_spec(tree, "dep_fixer") == (
+        "bootstrap",
+        f"{tree}/out/host/linux-x86/bin/dep_fixer",
+    )
+
+
+JAR = "out/soong/.intermediates/system/tools/xsdc/xsdc/linux_glibc_common/combined/xsdc.jar"
+
+
+def test_java_工具按_jar_装进_bin_与_framework(tmp_path: Path) -> None:
+    """java_binary_host 在跳过 kati 时没有安装规则，启动脚本与 jar 要按 soong 的落点自己摆。"""
+    jar = tmp_path / JAR
+    jar.parent.mkdir(parents=True)
+    jar.write_bytes(b"jar")
+    wrapper = tmp_path / "build/soong/scripts/jar-wrapper.sh"
+    wrapper.parent.mkdir(parents=True)
+    wrapper.write_text("#!/bin/bash\nexec java -jar $0.jar\n", encoding="utf-8")
+
+    soong._install_jar_tool(tmp_path, JAR, "xsdc")
+    binary = tmp_path / soong.HOST_BIN / "xsdc"
+    assert binary.stat().st_mode & 0o111
+    assert binary.read_text(encoding="utf-8").startswith("#!/bin/bash")
+    framework = tmp_path / "out/host/linux-x86/framework/xsdc.jar"
+    assert framework.read_bytes() == b"jar"
+
+
+def test_java_工具的规则按_jarbin_返回(tmp_path: Path) -> None:
+    """java_binary_host 只产出 combined 下的 jar，没有 bin/ 安装规则。"""
+    tree = tmp_path / "aosp"
+    shard = tree / "out/soong/build.aosp_arm64.0.ninja"
+    shard.parent.mkdir(parents=True)
+    (shard.parent / "build.aosp_arm64.ninja").write_text("# 空的主图\n", encoding="utf-8")
+    jar = f"{tree}/{JAR}"
+    shard.write_text(
+        f"build $\n        {jar}: $\n        g.java.combineJar\n",
+        encoding="utf-8",
+    )
+    assert soong._tool_spec(tree, "xsdc") == ("jarbin", jar)
+
+
+def test_host_库按缺失清单找规则(tmp_path: Path) -> None:
+    """跳过 kati 时工具的 RUNPATH 目录里没有依赖库，靠 ldd 与分片规则补齐。"""
+    shard = tmp_path / "out/soong/build.aosp_arm64.0.ninja"
+    shard.parent.mkdir(parents=True)
+    (shard.parent / "build.aosp_arm64.ninja").write_text("# 空的主图\n", encoding="utf-8")
+    lib = "libprotobuf-cpp-full.so"
+    target = (
+        f"{tmp_path}/out/soong/.intermediates/external/protobuf/"
+        f"libprotobuf-cpp-full/linux_glibc_x86_64_shared/{lib}"
+    )
+    shard.write_text(f"build {target}: CXX x\n", encoding="utf-8")
+    assert soong._lib_spec(tmp_path, lib) == target
+    assert soong._lib_spec(tmp_path, "libnothere.so") is None
+
+
+def test_脚本文本不算动态依赖(tmp_path: Path) -> None:
+    """rustc_wrapper 一类是 shell 脚本，ldd 不适用。"""
+    script = tmp_path / "wrapper.sh"
+    script.write_text("#!/bin/bash\nexit 0\n", encoding="utf-8")
+    script.chmod(0o755)
+    assert soong._missing_libs(script) == []
 
 
 def test_模块清单补齐并剔除失效条目(tmp_path: Path) -> None:

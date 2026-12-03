@@ -569,3 +569,40 @@ inputs:
     )
     assert fetch(tmp_path) == 1
     assert "缺少成员" in capsys.readouterr().err
+
+
+def test_local_来源就地读取(tmp_path: Path) -> None:
+    """local 源码留在配方目录，ingredient 下不再出现副本。"""
+    source = tmp_path / "recipe/demo/mainline/hal"
+    write(source, "main.c", "int main;\n")
+    recipe(
+        tmp_path,
+        """hardware: {kernel_flavor: mainline, libc: glibc}
+inputs:
+  ingredient:
+    hal:
+      version: "1.0"
+      source: local
+      path: recipe/demo/mainline/hal
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 0
+    assert not (tmp_path / "ingredient/hal/1.0").exists()
+
+
+def test_local_来源缺失时终止(tmp_path: Path, capsys) -> None:
+    recipe(
+        tmp_path,
+        """hardware: {kernel_flavor: mainline, libc: glibc}
+inputs:
+  ingredient:
+    hal:
+      version: "1.0"
+      source: local
+      path: recipe/demo/mainline/hal
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 1
+    assert "local 来源缺失" in capsys.readouterr().err

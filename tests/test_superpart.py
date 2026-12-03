@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 from support import require
 
-from gloves import superpart
+from gloves import channel, superpart
+from gloves.ui import Ui
 
 MIB = 1 << 20
 
@@ -26,6 +27,8 @@ PRINTGPT = (
     "userdata:            Offset 0x0000000500000000, Length 0x0000000400000000, "
     "Flags 0x0, UUID x, Type 0x3, Active False\n"
 )
+
+PRINTGPT_AT_ZERO = PRINTGPT.replace("Offset 0x0000000100000000", "Offset 0x0000000000000000")
 
 LPDUMP = """Slot 0:
 Metadata version: 10.0
@@ -116,12 +119,27 @@ def test_起点未对齐时终止() -> None:
     assert "不是 4096 的整数倍" in str(info.value)
 
 
-def build_super(root: Path, vendor_bytes: bytes) -> Path:
+def test_布局差异按成员列出() -> None:
+    before = superpart.layout_map(LPDUMP)
+    after = superpart.layout_map(LPDUMP.replace("10240", "20480"))
+    assert set(before) == {"system", "vendor"}
+    assert superpart.layout_diff(before, after) == "vendor: 设备 0..4095@10240，本地 0..4095@20480"
+    assert superpart.layout_diff(before, before) == ""
+
+
+def build_super(
+    root: Path,
+    vendor_bytes: bytes,
+    *,
+    name: str = "super.img",
+    vendor_size: int = 2 * MIB,
+    vendor_attrs: str = "readonly",
+) -> Path:
     system = root / "system.img"
     vendor = root / "vendor.img"
     system.write_bytes(b"\x11" * (4 * MIB))
     vendor.write_bytes(vendor_bytes)
-    out = root / "super.img"
+    out = root / name
     subprocess.run(
         [
             "lpmake",
@@ -138,7 +156,7 @@ def build_super(root: Path, vendor_bytes: bytes) -> Path:
             "--partition",
             "system:readonly:4194304:main",
             "--partition",
-            "vendor:readonly:2097152:main",
+            f"vendor:{vendor_attrs}:{vendor_size}:main",
             "--image",
             f"system={system}",
             "--image",
@@ -152,12 +170,69 @@ def build_super(root: Path, vendor_bytes: bytes) -> Path:
     return out
 
 
+class FakeEdl(channel.Edl):
+    """假 EDL：设备上的 super 开头一段放在内存里，读写按 4096 字节扇区换算。
+
+    只隔离设备读写，元数据仍由真实的 lpmake 生成、lpdump 解析。
+    """
+
+    def __init__(self, gpt: str, device: bytes) -> None:
+        super().__init__(Ui("never"), Path("unused-loader"))
+        self.gpt = gpt
+        self.device = bytearray(device)
+
+    def printgpt(self) -> str:
+        return self.gpt
+
+    def read(self, lba: int, sectors: int, out: Path, *, lun: int = 0) -> None:
+        assert lun == 0
+        start = lba * superpart.LBA
+        out.write_bytes(bytes(self.device[start : start + sectors * superpart.LBA]))
+
+    def write(self, lba: int, image: Path, *, lun: int = 0) -> None:
+        assert lun == 0
+        start = lba * superpart.LBA
+        data = image.read_bytes()
+        self.device[start : start + len(data)] = data
+
+
+def test_元数据局部写覆盖两个槽(tmp_path: Path) -> None:
+    require("lpmake", "lpdump")
+    device_img = build_super(tmp_path, b"\x22" * (2 * MIB), name="device.img")
+    local_img = build_super(tmp_path, b"\x33" * (2 * MIB), name="local.img", vendor_attrs="none")
+    size = superpart.METADATA_BYTES
+    edl = FakeEdl(PRINTGPT_AT_ZERO, device_img.read_bytes()[:size])
+
+    superpart.write_super_metadata(edl, local_img, Ui("never"), tmp=tmp_path / ".tmp")
+
+    assert bytes(edl.device[:size]) == local_img.read_bytes()[:size]
+    assert superpart.METADATA_BYTES == 132 * 1024
+
+
+def test_元数据局部写在布局不同时终止(tmp_path: Path) -> None:
+    require("lpmake", "lpdump")
+    device_img = build_super(tmp_path, b"\x22" * (2 * MIB), name="device.img")
+    local_img = build_super(
+        tmp_path,
+        b"\x33" * (4 * MIB),
+        name="local.img",
+        vendor_size=4 * MIB,
+        vendor_attrs="none",
+    )
+    size = superpart.METADATA_BYTES
+    edl = FakeEdl(PRINTGPT_AT_ZERO, device_img.read_bytes()[:size])
+
+    with pytest.raises(Exception) as info:
+        superpart.write_super_metadata(edl, local_img, Ui("never"), tmp=tmp_path / ".tmp")
+    assert "改用整片写入 super" in str(info.value)
+    assert bytes(edl.device[:size]) == device_img.read_bytes()[:size]
+
+
 def test_真实_super_的_extent_对应镜像内容(tmp_path: Path) -> None:
     require("lpmake", "lpdump")
     marker = bytes(range(256)) * (2 * MIB // 256)
     super_img = build_super(tmp_path, marker)
 
-    # 设备上 edl rs 读回的就是 super 开头这 80 KiB，这里直接从镜像读同一段
     meta = tmp_path / "super-meta.bin"
     meta.write_bytes(super_img.read_bytes()[: superpart.META_SECTORS * superpart.LBA])
     dump = subprocess.run(["lpdump", str(meta)], check=True, capture_output=True, text=True).stdout

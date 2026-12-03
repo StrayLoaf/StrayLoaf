@@ -324,6 +324,28 @@ def test_bake_复用_mix_记录的_rootfs_指纹(tmp_path: Path, monkeypatch) ->
         bake_inputs.collect(layout, recipe, crumb, {}, Ui(color="never", quiet=True))
 
 
+def test_mix_的_vendor_记录进入打包输入(tmp_path: Path) -> None:
+    """只改 vendor 段（rc、属性或策略）时 artifacts 不变，指纹要跟着 vendor 记录走。"""
+    make_tree(tmp_path)
+    layout = Layout.discover(str(tmp_path))
+    recipe = load_recipe(layout, "demo/mainline")
+    ui = Ui(color="never", quiet=True)
+    base = {"status": "ok", "output": {"tree": "mix-output"}}
+
+    first = bake_inputs.collect(
+        layout, recipe, {**base, "vendor": {"tree": "v1", "labels": "l1"}}, {}, ui
+    )
+    second = bake_inputs.collect(
+        layout, recipe, {**base, "vendor": {"tree": "v1", "labels": "l2"}}, {}, ui
+    )
+    first_digest = {entry["path"]: entry.get("sha256") for entry in first}["mix/vendor"]
+    second_digest = {entry["path"]: entry.get("sha256") for entry in second}["mix/vendor"]
+    assert first_digest != second_digest
+
+    plain = bake_inputs.collect(layout, recipe, base, {}, ui)
+    assert all(entry["path"] != "mix/vendor" for entry in plain)
+
+
 def test_pack_组装不重读_payload(tmp_path: Path, monkeypatch) -> None:
     """逐片哈希已在 bake 阶段算过，组装时只核对尺寸。"""
     make_tree(tmp_path)

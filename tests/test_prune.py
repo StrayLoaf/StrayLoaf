@@ -124,3 +124,21 @@ def test_缺_crumb_的目录保留并告警(tmp_path: Path, capsys) -> None:
     assert prune(tmp_path, "--keep", "1") == 0
     assert "handmade" in names(tmp_path)
     assert "handmade" in capsys.readouterr().err
+
+
+def test_cache_开关清空编译缓存(tmp_path: Path, capsys) -> None:
+    """--cache 是编译缓存的回收入口：只清缓存本体，伪装目录留着。"""
+    cache = tmp_path / "cache/ccache"
+    (cache / "a").mkdir(parents=True)
+    (cache / "a/object").write_bytes(b"x" * 100)
+    (tmp_path / "cache/ccache-bin").mkdir()
+    make_loaf(tmp_path, "demo/mainline", "aaa", 1)
+
+    assert prune(tmp_path, "--cache", "--dry-run") == 0
+    assert cache.is_dir()
+    assert "将清空编译缓存" in capsys.readouterr().out
+
+    assert prune(tmp_path, "--cache") == 0
+    assert not cache.exists()
+    assert (tmp_path / "cache/ccache-bin").is_dir()
+    assert "清空编译缓存" in capsys.readouterr().out

@@ -572,3 +572,76 @@ with open(source, "rb") as first, open(extra, "rb") as second, open(target, "wb"
     )
     assert fetch(tmp_path) == 0
     assert (tmp_path / "pantry/demo/made.bin").read_text(encoding="utf-8") == "payload\ntemplate\n"
+
+
+def test_command_引用文件改动后重建条目(tmp_path: Path, capsys) -> None:
+    """改 tools/ 下的脚本输入之后，下一次 fetch 不带 --force 也要重建。"""
+    require("python3")
+    write(tmp_path, "mats/template.bin", "template\n")
+    write(tmp_path, "tools/extra.txt", "one\n")
+    write(
+        tmp_path,
+        "tools/make.py",
+        """import sys
+
+source, target, extra = sys.argv[1:4]
+with open(source, "rb") as first, open(extra, "rb") as second, open(target, "wb") as out:
+    out.write(first.read() + second.read())
+""",
+    )
+    recipe(
+        tmp_path,
+        """    - id: made.bin
+      from: file:template.bin
+      steps:
+        - op: command
+          run: [python3, tools/make.py]
+          args: ["{in}", "{out}", tools/extra.txt]
+""",
+        material="  material:\n    files: mats\n",
+    )
+    assert fetch(tmp_path) == 0
+    target = tmp_path / "pantry/demo/made.bin"
+    assert target.read_text(encoding="utf-8") == "template\none\n"
+    assert (tmp_path / "pantry/demo/.state/made.bin.json").is_file()
+
+    capsys.readouterr()
+    assert fetch(tmp_path) == 0
+    assert "就绪" in capsys.readouterr().out
+
+    write(tmp_path, "tools/extra.txt", "two\n")
+    assert fetch(tmp_path) == 0
+    assert target.read_text(encoding="utf-8") == "template\ntwo\n"
+
+
+def test_command_引用条目改动后重建下游(tmp_path: Path) -> None:
+    """``from: file:<条目>`` 换掉来源材料，引用它的命令条目随定义变化重建。"""
+    require("python3")
+    write(tmp_path, "mats/one.bin", "one\n")
+    write(tmp_path, "mats/two.bin", "two\n")
+    write(
+        tmp_path,
+        "tools/copy.py",
+        """import sys
+
+source, target = sys.argv[1:3]
+with open(source, "rb") as first, open(target, "wb") as out:
+    out.write(first.read())
+""",
+    )
+    body = """    - id: source.bin
+      from: file:{name}
+    - id: copy.bin
+      from: file:source.bin
+      steps:
+        - op: command
+          run: [python3, tools/copy.py]
+          args: ["{{in}}", "{{out}}"]
+"""
+    recipe(tmp_path, body.format(name="one.bin"), material="  material:\n    files: mats\n")
+    assert fetch(tmp_path) == 0
+    assert (tmp_path / "pantry/demo/copy.bin").read_text(encoding="utf-8") == "one\n"
+
+    recipe(tmp_path, body.format(name="two.bin"), material="  material:\n    files: mats\n")
+    assert fetch(tmp_path) == 0
+    assert (tmp_path / "pantry/demo/copy.bin").read_text(encoding="utf-8") == "two\n"

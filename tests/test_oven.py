@@ -72,6 +72,52 @@ def bake(root: Path, *extra: str) -> int:
     return main([*argv, *extra])
 
 
+def fetch(root: Path) -> int:
+    return main(["-r", str(root), "--color", "never", "fetch", "testdev/mainline"])
+
+
+PANTRY_RECIPE = """schema: 1
+device: testdev
+system: mainline
+hardware:
+  kernel_flavor: mainline
+  libc: glibc
+inputs:
+  ingredient: {}
+  pantry:
+    - id: copy.bin
+      from: file:board.bin
+      steps:
+        - op: command
+          run: [python3, tools/emit.py]
+          args: ["{in}", "{out}", tools/marker.txt]
+      target: copy.bin
+slices:
+  - name: fit
+    format: fit
+    its: fit.its
+"""
+
+EMIT = """import sys
+
+source, target, marker = sys.argv[1:4]
+with open(source, "rb") as first, open(marker, "rb") as second, open(target, "wb") as out:
+    out.write(first.read() + second.read())
+"""
+
+
+def make_pantry(root: Path, recorded: bool) -> None:
+    """造一份已有 pantry 产物的仓库；``recorded`` 决定是否先走一轮 fetch。"""
+    write(root, "pantry/testdev/board.bin", "board\n")
+    write(root, "tools/marker.txt", "one\n")
+    write(root, "tools/emit.py", EMIT)
+    write(root, "recipe/testdev/mainline/recipe.yaml", PANTRY_RECIPE)
+    if recorded:
+        assert fetch(root) == 0
+    else:
+        write(root, "pantry/testdev/copy.bin", "board\none\n")
+
+
 def stage_crumb(root: Path) -> dict:
     path = root / "out" / "oven" / "testdev" / "mainline" / "prepare" / "crumb.json"
     return json.loads(path.read_text(encoding="utf-8"))
@@ -87,7 +133,7 @@ def test_prepare_应用补丁并写阶段_crumb(tmp_path: Path, capsys) -> None:
     crumb = stage_crumb(tmp_path)
     assert crumb["stage"] == "prepare"
     assert crumb["status"] == "ok"
-    assert crumb["output"]["tree"]
+    assert crumb["output"]["units"]["kernel"]
     assert any(item["path"].startswith("patch/") for item in crumb["inputs"])
     assert any(item["path"] == "ingredient/kernel/1.0" for item in crumb["inputs"])
     assert "应用补丁" in capsys.readouterr().out
@@ -146,6 +192,25 @@ def test_pantry_哈希不符时终止(tmp_path: Path, capsys) -> None:
     assert "哈希不符" in capsys.readouterr().err
 
 
+def test_pantry_缺少指纹记录时提示先执行_fetch(tmp_path: Path, capsys) -> None:
+    """盘上产物早于步骤指纹，开烤之前就停下来，不拿旧产物继续。"""
+    make_pantry(tmp_path, recorded=False)
+    assert bake(tmp_path) == 1
+    assert "尚无步骤指纹记录，先执行 gloves fetch" in capsys.readouterr().err
+
+
+def test_pantry_引用输入变化时提示先执行_fetch(tmp_path: Path, capsys) -> None:
+    """改了命令步骤引用的文件，prepare 终止；重跑 fetch 之后照常开烤。"""
+    make_pantry(tmp_path, recorded=True)
+    write(tmp_path, "tools/marker.txt", "two\n")
+    assert bake(tmp_path) == 1
+    assert "引用输入已变，先执行 gloves fetch" in capsys.readouterr().err
+
+    assert fetch(tmp_path) == 0
+    assert (tmp_path / "pantry/testdev/copy.bin").read_text(encoding="utf-8") == "board\ntwo\n"
+    assert bake(tmp_path) == 0
+
+
 def test_拒绝设备代号充当配方全名(tmp_path: Path, capsys) -> None:
     make_tree(tmp_path)
     code = main(["-r", str(tmp_path), "--color", "never", "bake", "testdev"])
@@ -196,6 +261,22 @@ def test_可复现时间戳与_uuid_稳定(tmp_path: Path, monkeypatch) -> None:
     assert first[19] in "89ab"  # variant 位
 
 
+def test_内核构建环境固定(tmp_path: Path, monkeypatch) -> None:
+    """UTS_VERSION 的四个来源都取自环境，内核环境必须把它们固定下来。"""
+    monkeypatch.delenv("KBUILD_BUILD_TIMESTAMP", raising=False)
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    env = crumb_mod.kernel_env("dby-w09", {"ARCH": "arm64"})
+    assert env["KBUILD_BUILD_TIMESTAMP"] == "2023-11-14 22:13:20 UTC"
+    assert env["KBUILD_BUILD_VERSION"] == crumb_mod.KERNEL_BUILD_VERSION
+    assert env["KBUILD_BUILD_USER"] == crumb_mod.KERNEL_BUILD_USER
+    assert env["KBUILD_BUILD_HOST"] == "dby-w09"
+    assert env["SOURCE_DATE_EPOCH"] == "1700000000"
+    assert env["ARCH"] == "arm64"
+
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    assert crumb_mod.kernel_env("dby-w09")["KBUILD_BUILD_TIMESTAMP"] == ("1970-01-01 00:00:00 UTC")
+
+
 def test_源码指纹跟着实现变化(tmp_path: Path, monkeypatch) -> None:
     """改了阶段实现而没升版本号，工具快照也要变，--resume 才不会被旧产物骗过。"""
     root = tmp_path
@@ -219,3 +300,48 @@ def test_源码指纹跟着实现变化(tmp_path: Path, monkeypatch) -> None:
     before = crumb_mod.source_digest()
     (root / "__pycache__" / "cli.pyc").write_bytes(b"different")
     assert crumb_mod.source_digest() == before
+
+
+LOCAL_RECIPE = """schema: 1
+device: testdev
+system: mainline
+hardware:
+  kernel_flavor: mainline
+  libc: glibc
+inputs:
+  ingredient:
+    hal:
+      version: "1.0"
+      source: local
+      path: recipe/testdev/mainline/hal
+slices:
+  - name: fit
+    format: fit
+    its: fit.its
+"""
+
+
+def test_local_源码改动后重新展开(tmp_path: Path, capsys) -> None:
+    """local 源码就地读：配方目录那一份改动直接进指纹，不会被 ingredient 旧副本盖住。"""
+    write(tmp_path, "recipe/testdev/mainline/recipe.yaml", LOCAL_RECIPE)
+    write(tmp_path, "recipe/testdev/mainline/hal/main.c", "a\n")
+    assert bake(tmp_path) == 0
+    first = stage_crumb(tmp_path)
+
+    expanded = tmp_path / "out/oven/testdev/mainline/prepare/src/hal/1.0/main.c"
+    assert expanded.read_text(encoding="utf-8") == "a\n"
+    assert not (tmp_path / "ingredient/hal/1.0").exists()
+    assert any(item["path"] == "local/hal" for item in first["inputs"])
+    capsys.readouterr()
+
+    write(tmp_path, "recipe/testdev/mainline/hal/main.c", "b\n")
+    assert bake(tmp_path, "--resume") == 0
+    assert expanded.read_text(encoding="utf-8") == "b\n"
+    assert stage_crumb(tmp_path)["inputs_digest"] != first["inputs_digest"]
+    assert "复用" not in capsys.readouterr().out
+
+
+def test_local_源码缺失时终止(tmp_path: Path, capsys) -> None:
+    write(tmp_path, "recipe/testdev/mainline/recipe.yaml", LOCAL_RECIPE)
+    assert bake(tmp_path) == 1
+    assert "local 源码缺失" in capsys.readouterr().err

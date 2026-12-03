@@ -19,7 +19,7 @@ from gloves.recipe import load_recipe
 from oven import apk
 
 AOSP = Path(os.environ.get("STRAYLOAF_AOSP_TREE", "/mnt/aosp"))
-SOURCE = Path(__file__).parents[1] / "recipe/dby-w09/_shared/overlays/display"
+SOURCE = Path(__file__).parents[1] / "recipe/dby-w09/aosp16/shared/overlays/display"
 
 HEAD = """schema: 1
 device: demo

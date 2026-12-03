@@ -5,14 +5,25 @@ from __future__ import annotations
 
 import gzip
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
 from support import require
 
+from gloves import place
 from gloves.cli import main
+from gloves.errors import GlovesError
+from gloves.layout import Layout
+from gloves.ui import Ui
+from oven import mix
 
 MAKEFILE = "hello: hello.c\n\t$(CC) -o hello hello.c\n"
+TWO_STEP_MAKEFILE = (
+    "hello: hello.o\n\t$(CC) -o hello hello.o\nhello.o: hello.c\n\t$(CC) -c -o hello.o hello.c\n"
+)
 HELLO_C = """#include <stdio.h>
 
 int main(void) {
@@ -54,6 +65,37 @@ slices:
 """
 
 
+STAMP_MAKEFILE = (
+    "stamp.txt:\n"
+    "\t@printf '%s %s %s@%s\\n' \"$(KBUILD_BUILD_TIMESTAMP)\" "
+    '"$(KBUILD_BUILD_VERSION)" "$(KBUILD_BUILD_USER)" "$(KBUILD_BUILD_HOST)" > $@\n'
+)
+
+STAMP_RECIPE = """schema: 1
+device: testdev
+system: mainline
+hardware:
+  kernel_flavor: gki
+  libc: glibc
+inputs:
+  ingredient:
+    tool:
+      version: "1.0"
+      source: git
+      ref: v1
+      build:
+        targets: [stamp.txt]
+        outputs:
+          - from: stamp.txt
+            to: stamp.txt
+  pantry: []
+slices:
+  - name: fit
+    format: fit
+    its: fit.its
+"""
+
+
 def write(root: Path, relative: str, content: str) -> Path:
     path = root / relative
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -61,8 +103,8 @@ def write(root: Path, relative: str, content: str) -> Path:
     return path
 
 
-def make_tree(root: Path, source: str = HELLO_C) -> Path:
-    write(root, "ingredient/tool/1.0/Makefile", MAKEFILE)
+def make_tree(root: Path, source: str = HELLO_C, makefile: str = MAKEFILE) -> Path:
+    write(root, "ingredient/tool/1.0/Makefile", makefile)
     write(root, "ingredient/tool/1.0/hello.c", source)
     write(root, "pantry/testdev/marker.txt", "from pantry\n")
     write(root, "recipe/testdev/mainline/recipe.yaml", RECIPE)
@@ -187,6 +229,149 @@ def test_片段合并要求内核树自带脚本(tmp_path: Path, capsys) -> None
     assert "merge_config.sh" in err
 
 
+def add_unit(root: Path, name: str, makefile: str) -> None:
+    """在配方里加一个单元：产物名与目标名跟单元同名，用例之间互不影响。"""
+    write(root, f"ingredient/{name}/1.0/Makefile", makefile)
+    write(root, f"ingredient/{name}/1.0/{name}.c", HELLO_C)
+    text = (root / "recipe/testdev/mainline/recipe.yaml").read_text(encoding="utf-8")
+    block = (
+        f"    {name}:\n"
+        '      version: "1.0"\n'
+        "      source: git\n"
+        "      ref: v1\n"
+        "      build:\n"
+        f"        targets: [{name}]\n"
+        "        outputs:\n"
+        f"          - from: {name}\n"
+        f"            to: {name}\n"
+    )
+    write(
+        root,
+        "recipe/testdev/mainline/recipe.yaml",
+        text.replace("  pantry: []", block + "  pantry: []"),
+    )
+
+
+def test_单元失败后_resume_跳过已完成的单元(tmp_path: Path, capsys) -> None:
+    """一个单元失败时，前面做完的单元不能跟着重来（内核一次全编是十几分钟）。"""
+    make_tree(tmp_path)
+    add_unit(
+        tmp_path,
+        "extra",
+        "extra: extra.c\n"
+        "\t@if [ ! -f done.flag ]; then touch done.flag; echo boom >&2; exit 1; fi\n"
+        "\t$(CC) -o extra extra.c\n",
+    )
+
+    assert bake(tmp_path) == 1
+    hello = tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool/hello"
+    assert hello.is_file()
+    before = hello.stat().st_mtime_ns
+    capsys.readouterr()
+
+    assert bake(tmp_path, "--resume") == 0
+    out = capsys.readouterr().out
+    assert "mix: 复用 ingredient/tool（单元输入未变化）" in out
+    assert "mix: 编译 ingredient/extra" in out
+    assert hello.stat().st_mtime_ns == before
+    assert (tmp_path / "out/oven/testdev/mainline/mix/artifacts/extra/extra").is_file()
+
+
+def test_单个单元源码变化只重编该单元(tmp_path: Path, capsys) -> None:
+    """prepare 的指纹按原料分开：改一个单元的源码不该把别的单元一起重编。"""
+    make_tree(tmp_path)
+    add_unit(tmp_path, "extra", "extra: extra.c\n\t$(CC) -o extra extra.c\n")
+    assert bake(tmp_path) == 0
+    hello = tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool/hello"
+    before = hello.stat().st_mtime_ns
+    capsys.readouterr()
+
+    write(
+        tmp_path,
+        "ingredient/extra/1.0/extra.c",
+        HELLO_C.replace("hello from mix", "hello again"),
+    )
+    assert bake(tmp_path, "--resume") == 0
+    out = capsys.readouterr().out
+    assert "mix: 复用 ingredient/tool（单元输入未变化）" in out
+    assert "mix: 编译 ingredient/extra" in out
+    assert hello.stat().st_mtime_ns == before
+    extra = tmp_path / "out/oven/testdev/mainline/mix/artifacts/extra/extra"
+    result = subprocess.run([str(extra)], capture_output=True, text=True, check=True)
+    assert result.stdout == "hello again\n"
+
+
+def test_编译缓存按单元共用一份(tmp_path: Path) -> None:
+    """ccache 以伪装目录运行：链接名就是编译器名，各单元与配方共用一份缓存。"""
+    tool_bin = tmp_path / "bin"
+    tool_bin.mkdir()
+    ccache = tool_bin / "ccache"
+    ccache.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    ccache.chmod(0o755)
+    layout = Layout(tmp_path)
+    env = {"PATH": str(tool_bin), "CCACHE_MAXSIZE": "1G"}
+
+    got = mix._ccache_env(layout, "aarch64-linux-gnu-", env, Ui("never"))
+    bin_dir = layout.cache / "ccache-bin"
+    assert got["PATH"].split(os.pathsep)[0] == str(bin_dir)
+    assert got["CCACHE_DIR"] == str(layout.cache / "ccache")
+    conf = (layout.cache / "ccache/ccache.conf").read_text(encoding="utf-8")
+    assert "max_size = 20G" in conf
+    assert "compression = true" in conf
+    assert got.get("CCACHE_MAXSIZE") == "1G"
+    assert "CCACHE_COMPRESS" not in got
+    for name in ("cc", "clang", "aarch64-linux-gnu-gcc"):
+        link = bin_dir / name
+        assert link.is_symlink()
+        assert link.resolve() == ccache.resolve()
+
+    (layout.cache / "ccache/ccache.conf").write_text("max_size = 1G\n", encoding="utf-8")
+    again = mix._ccache_env(layout, "aarch64-linux-gnu-", env, Ui("never"))
+    assert again["PATH"] == got["PATH"]
+    assert (layout.cache / "ccache/ccache.conf").read_text(encoding="utf-8") == "max_size = 1G\n"
+
+
+def test_声明编译缓存但宿主没有_ccache_时终止(tmp_path: Path) -> None:
+    """build.cache 是声明出来的：宿主装不上就不是「悄悄不缓存」，而是配置错误。"""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    with pytest.raises(GlovesError, match="ccache"):
+        mix._ccache_env(Layout(tmp_path), "", {"PATH": str(empty)}, Ui("never"))
+
+
+def test_配方声明后才用编译缓存(tmp_path: Path, capsys) -> None:
+    """build.cache 缺省不开；开启时 crumb 里记开关、目录与命中数。"""
+    require("cp", "make", "cc", "ccache")
+    make_tree(tmp_path, makefile=TWO_STEP_MAKEFILE)
+    assert bake(tmp_path) == 0
+    assert not (tmp_path / "cache").exists()
+    assert "cache" not in mix_crumb(tmp_path)
+    capsys.readouterr()
+
+    text = (tmp_path / "recipe/testdev/mainline/recipe.yaml").read_text(encoding="utf-8")
+    text = text.replace("        targets: [hello]", "        cache: true\n        targets: [hello]")
+    write(tmp_path, "recipe/testdev/mainline/recipe.yaml", text)
+    write(
+        tmp_path,
+        "ingredient/tool/1.0/hello.c",
+        HELLO_C.replace("hello from mix", "hello with cache"),
+    )
+    assert bake(tmp_path, "--resume") == 0
+    assert (tmp_path / "cache/ccache-bin/clang").is_symlink()
+    crumb = mix_crumb(tmp_path)
+    assert crumb["cache"]["units"] == ["tool"]
+    assert crumb["cache"]["dir"] == "cache/ccache"
+    assert crumb["cache"]["misses"] >= 1
+    assert "编译缓存 命中" in capsys.readouterr().out
+
+    shutil.rmtree(tmp_path / "out/oven/testdev/mainline/mix/build/tool")
+    assert bake(tmp_path) == 0
+    assert mix_crumb(tmp_path)["cache"]["hits"] >= 1
+
+    assert bake(tmp_path, "--no-cache") == 0
+    assert mix_crumb(tmp_path)["cache"]["skipped"] == "--no-cache"
+
+
 def test_模块清单缺失时终止(tmp_path: Path, capsys) -> None:
     """模块清单按配方目录解析，缺失时在编译开始前就拦住。"""
     make_tree(tmp_path)
@@ -219,3 +404,30 @@ def test_外部工具缺失时留痕并给单行提示(tmp_path: Path, capsys) -
     crumb = mix_crumb(tmp_path)
     assert crumb["status"] == "failed"
     assert "not-a-real-make-tool" in crumb["error"]
+
+
+def test_内核构建环境固定_uts_版本串(tmp_path: Path, monkeypatch) -> None:
+    """UTS_VERSION 取自 KBUILD_BUILD_*，这些变量必须由 mix 固定，否则每次重编都换一份字节。"""
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    monkeypatch.delenv("KBUILD_BUILD_TIMESTAMP", raising=False)
+    write(tmp_path, "ingredient/tool/1.0/Makefile", STAMP_MAKEFILE)
+    write(tmp_path, "recipe/testdev/mainline/recipe.yaml", STAMP_RECIPE)
+    assert bake(tmp_path) == 0
+
+    stamp = tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool/stamp.txt"
+    assert stamp.read_text(encoding="utf-8").strip() == (
+        "1970-01-01 00:00:00 UTC 1 strayloaf@testdev"
+    )
+
+
+def test_复用构建树时覆盖只读文件(tmp_path: Path) -> None:
+    """复用的构建树里 git 的 pack 是 0444，cp 不带 -f 时第二次铺设会 EACCES。"""
+    source = tmp_path / "src"
+    (source / "objects").mkdir(parents=True)
+    pack = source / "objects/pack.pack"
+    pack.write_bytes(b"pack")
+    pack.chmod(0o444)
+    target = tmp_path / "dst"
+    place.place_tree(source, target)
+    place.place_tree(source, target)
+    assert (target / "objects/pack.pack").read_bytes() == b"pack"

@@ -139,6 +139,17 @@ def test_成员尺寸已指定时按声明拼镜像(tmp_path: Path, capsys) -> N
     assert "Maximum size: 12582912 bytes" in info
 
 
+def test_成员声明可写时属性为_none(tmp_path: Path, capsys) -> None:
+    make_tree(tmp_path, vendor_extra=", size: 4M, readonly: false")
+    assert bake(tmp_path) == 0, capsys.readouterr().err
+
+    info = lpdump(only_loaf(tmp_path) / "super" / "payload.img")
+    assert "Attributes: none" in info
+    assert "Attributes: readonly" in info
+    members = bake_crumb(tmp_path)["super"]["members"]
+    assert [member["readonly"] for member in members] == [True, False]
+
+
 def test_未声明_super_尺寸时由成员推算(tmp_path: Path, capsys) -> None:
     make_tree(tmp_path)
     assert bake(tmp_path) == 0, capsys.readouterr().err

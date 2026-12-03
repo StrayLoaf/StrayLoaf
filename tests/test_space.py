@@ -193,6 +193,20 @@ def test_空间足够时输出预计与可用(tmp_path: Path, monkeypatch, capsy
     assert "GiB" in out
 
 
+def test_编译缓存计入空间报告(tmp_path: Path, monkeypatch, capsys) -> None:
+    """缓存在 workspace 里，开烤前能看到它占多少、上限多少。"""
+    layout, recipe = setup(tmp_path)
+    fixed(monkeypatch, reflink=True)
+    (tmp_path / "cache/ccache").mkdir(parents=True)
+    (tmp_path / "cache/ccache/ccache.conf").write_text("max_size = 2G\n", encoding="utf-8")
+    write(tmp_path, "cache/ccache/object", 1 << 20)
+
+    space.preflight(layout, recipe, STAGES, Ui(color="never"))
+    out = capsys.readouterr().out
+    assert "缓存: ccache" in out
+    assert "2.0 GiB" in out
+
+
 def test_开烤前终止时阶段目录未创建(tmp_path: Path, monkeypatch, capsys) -> None:
     require("git", "cp")
     setup(tmp_path)

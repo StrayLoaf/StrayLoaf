@@ -58,10 +58,10 @@ def setup(root: Path, body: str, payloads: dict[str, bytes] | None = None) -> Pa
     return make_loaf(root, RECIPE, payloads or {"fit": b"fit-data", "vendor": b"\0" * 8192})
 
 
-def plan_for(root: Path, channel: str | None = None) -> serve_mod.Plan:
+def plan_for(root: Path, channel: str | None = None, *overrides: str) -> serve_mod.Plan:
     layout = Layout.discover(str(root))
     loaf = find_loaf(layout, "dby-w09-aosp16")
-    recipe = load_recipe(layout, RECIPE)
+    recipe = serve_mod.overridden(load_recipe(layout, RECIPE), serve_mod.parse_overrides(overrides))
     name = serve_mod.select(recipe, channel)
     return serve_mod.build(layout, recipe, loaf, name)
 
@@ -88,6 +88,20 @@ def test_整分区写入不需要_lpdump(tmp_path: Path) -> None:
     setup(tmp_path, EDL_BODY.replace('"super:vendor"', "super"))
     plan = plan_for(tmp_path)
     assert plan.tools == ("edl",)
+
+
+def test_edl_支持抹除分区(tmp_path: Path) -> None:
+    body = EDL_BODY.replace("- {reboot: system}", "- {erase: misc}\n    - {reboot: system}")
+    setup(tmp_path, body)
+    plan = plan_for(tmp_path)
+    assert [step["action"] for step in plan.steps] == ["flash", "erase", "reboot"]
+    assert plan.steps[1] == {"action": "erase", "partition": "misc"}
+
+
+def test_抹除只能指向物理分区(tmp_path: Path, capsys) -> None:
+    setup(tmp_path, EDL_BODY.replace("{reboot: system}", '{erase: "super:vendor"}'))
+    assert serve(tmp_path) == 1
+    assert "物理分区" in capsys.readouterr().err
 
 
 def test_多通道时要求指定_channel(tmp_path: Path, capsys) -> None:
@@ -172,6 +186,88 @@ def test_payload_被篡改时拒绝下发(tmp_path: Path, capsys) -> None:
     assert "未触碰设备" in err
 
 
+def test_覆写把局部写换成整片写入(tmp_path: Path) -> None:
+    setup(
+        tmp_path,
+        EDL_BODY,
+        {"fit": b"fit-data", "vendor": b"\0" * 8192, "super": b"\0" * 16384},
+    )
+    card = tmp_path / "recipe/dby-w09/aosp16/recipe.yaml"
+    before = card.read_text(encoding="utf-8")
+    plan = plan_for(tmp_path, "edl", "edl.0={flash: super, partition: super}")
+    flash, reboot = plan.steps
+    assert flash["action"] == "flash"
+    assert flash["partition"] == "super"
+    assert "logical" not in flash
+    assert plan.tools == ("edl",)
+    assert reboot == {"action": "reboot", "target": "system"}
+    assert card.read_text(encoding="utf-8") == before
+
+
+def test_覆写单个字段(tmp_path: Path) -> None:
+    setup(tmp_path, FASTBOOT_BODY)
+    plan = plan_for(tmp_path, "fastboot", "fastboot.0.staging_size=128M")
+    step = plan.steps[0]
+    assert step["staging_size"] == 128 << 20
+    assert step["addr"] == 0xA6000000
+    assert step["action"] == "boot"
+
+
+def test_覆写序号等于长度时追加(tmp_path: Path) -> None:
+    setup(
+        tmp_path,
+        EDL_BODY,
+        {"fit": b"fit-data", "vendor": b"\0" * 8192, "super": b"\0" * 16384},
+    )
+    plan = plan_for(tmp_path, "edl", "edl.2={flash: super, partition: super}")
+    assert len(plan.steps) == 3
+    assert plan.steps[-1]["partition"] == "super"
+
+
+def test_覆写路径拼错时终止(tmp_path: Path, capsys) -> None:
+    setup(tmp_path, EDL_BODY)
+    assert serve(tmp_path, "--override", "edl.0.partiton=super") == 1
+    assert "不存在" in capsys.readouterr().err
+
+    assert serve(tmp_path, "--override", "adl.0=super") == 1
+    assert "不存在" in capsys.readouterr().err
+
+
+def test_覆写序号越界时终止(tmp_path: Path, capsys) -> None:
+    setup(tmp_path, EDL_BODY)
+    assert serve(tmp_path, "--override", "edl.9={reboot: system}") == 1
+    assert "越界" in capsys.readouterr().err
+
+
+def test_覆写序号不是整数时终止(tmp_path: Path, capsys) -> None:
+    setup(tmp_path, EDL_BODY)
+    assert serve(tmp_path, "--override", "edl.first={reboot: system}") == 1
+    assert "需要列表序号" in capsys.readouterr().err
+
+
+def test_覆写写法不对时退出码为_2(tmp_path: Path, capsys) -> None:
+    setup(tmp_path, EDL_BODY)
+    assert serve(tmp_path, "--override", "edl.0") == 2
+    assert "<路径>=<值>" in capsys.readouterr().err
+
+    assert serve(tmp_path, "--override", "edl.0={flash: super") == 2
+    assert "合法 YAML" in capsys.readouterr().err
+
+
+def test_覆写后的计划写进_dry_run(tmp_path: Path, capsys) -> None:
+    setup(
+        tmp_path,
+        EDL_BODY,
+        {"fit": b"fit-data", "vendor": b"\0" * 8192, "super": b"\0" * 16384},
+    )
+    args = ("--dry-run", "--override", "edl.0={flash: super, partition: super}")
+    assert serve(tmp_path, *args) == 0
+    out = capsys.readouterr().out
+    assert "覆写 serve.edl.0" in out
+    assert "→ super " in out
+    assert "super:vendor" not in out
+
+
 def test_启动步骤按_32_mib_分段(tmp_path: Path) -> None:
     fit = tmp_path / "fit.bin"
     fit.write_bytes(b"")
@@ -194,6 +290,13 @@ def test_地址写法解析() -> None:
     assert uboot.parse_addr("4096") == 4096
     with pytest.raises(RecipeError):
         uboot.parse_addr("0xZZ")
+
+
+def test_块号按十六进制解析() -> None:
+    assert uboot.parse_block("435900") == 0x435900
+    assert uboot.parse_block("0x10") == 0x10
+    with pytest.raises(RecipeError):
+        uboot.parse_block("xyz")
 
 
 def test_命令行合并去掉注释与空行(tmp_path: Path) -> None:

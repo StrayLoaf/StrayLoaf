@@ -108,6 +108,16 @@ def test_avb_只适用于可烧写镜像的切片(tmp_path: Path, capsys) -> Non
     assert "avb 只适用于" in capsys.readouterr().err
 
 
+def test_super_成员的_readonly_只收布尔值(tmp_path: Path, capsys) -> None:
+    recipe(
+        tmp_path,
+        "slices:\n  - {name: super, format: super,"
+        ' members: [{partition: system, source: s, readonly: "no"}]}\n',
+    )
+    assert bake(tmp_path) == 1
+    assert "readonly 须为布尔值" in capsys.readouterr().err
+
+
 def test_avb_的_尺寸写法错误时终止(tmp_path: Path, capsys) -> None:
     recipe(
         tmp_path,
