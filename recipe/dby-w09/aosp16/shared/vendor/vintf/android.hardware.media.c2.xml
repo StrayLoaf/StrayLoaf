@@ -1,0 +1,13 @@
+<manifest version="1.0" type="device">
+    <!-- HIDL 形态的 Codec2 store。框架在 media.c2.hal.selection 默认为 hidl 时
+         枚举 hwservicemanager 里的 IComponentStore 实例，本服务注册为 default。 -->
+    <hal format="hidl">
+        <name>android.hardware.media.c2</name>
+        <transport>hwbinder</transport>
+        <version>1.2</version>
+        <interface>
+            <name>IComponentStore</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>
