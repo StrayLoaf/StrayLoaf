@@ -1,0 +1,8 @@
+# Venus 的 Codec2 组件库（c2.v4l2.*）。服务以 media 身份运行，需要 /dev/video*
+# 的读写权限；节点属主由 vendor 的 ueventd.rc 改成 media:media 0660。
+service dby-codec2 /vendor/bin/hw/dby.hardware.media.c2-service
+    class hal
+    user media
+    group mediadrm drmrpc
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh

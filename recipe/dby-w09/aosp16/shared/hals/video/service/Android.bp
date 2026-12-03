@@ -1,0 +1,51 @@
+package {
+    // See: http://go/android-license-faq
+    // A large-scale-change added 'default_applicable_licenses' to import
+    // all of the 'license_kinds' from "dby_v4l2_codec2_license"
+    // to get the below license kinds:
+    //   SPDX-license-identifier-BSD
+    default_applicable_licenses: ["dby_v4l2_codec2_license"],
+}
+
+// 服务二进制。上游用 multilib both 同时出 32 与 64 位两份，本机只有 arm64，
+// 编译目标固定为 64 位。rc、VINTF 片段与 seccomp 策略都由配方从 shared/vendor
+// 与 seccomp_policy/ 铺进 vendor，不经 soong 安装。
+cc_defaults {
+    name: "dby_v4l2_codec2_service_kind",
+
+    defaults: [
+        "hidl_defaults",
+        "libcodec2-hidl-defaults",
+    ],
+    vendor: true,
+    relative_install_path: "hw",
+
+    srcs: [
+        "service.cpp",
+    ],
+
+    shared_libs: [
+        "libavservices_minijail",
+        "libchrome",
+        "libcutils",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+    ],
+
+    cflags: [
+        "-DV4L2_CODEC2_SERVICE_V4L2_STORE",
+    ],
+}
+
+cc_binary {
+    name: "dby.hardware.media.c2-service",
+
+    defaults: [
+        "dby_v4l2_codec2_service_kind",
+    ],
+
+    shared_libs: [
+        "libdby_v4l2_codec2_v4l2",
+    ],
+}
