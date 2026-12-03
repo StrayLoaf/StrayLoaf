@@ -54,8 +54,6 @@ class Member:
     image_bytes: int
     margin: int
     size: int
-    # readonly 对应 liblp 元数据的分区属性：为 False 时写成 none，dm 设备因此可写。
-    # 缺省保持 readonly，与 Android 的发布形态一致。
     readonly: bool = True
 
     def record(self, source: str, sha256: str) -> dict:

@@ -69,8 +69,6 @@ def build(
     for group, size in layout_info.groups.items():
         argv += ["--group", f"{group}:{size}"]
     for member in layout_info.members:
-        # lpmake 只接受 readonly 与 none 两种属性：none 对应可写的 dm 设备，
-        # 开发期间用它在设备上 remount rw 推送文件
         attributes = "readonly" if member.readonly else "none"
         argv += ["--partition", f"{member.partition}:{attributes}:{member.size}:{member.group}"]
     for member in layout_info.members:
