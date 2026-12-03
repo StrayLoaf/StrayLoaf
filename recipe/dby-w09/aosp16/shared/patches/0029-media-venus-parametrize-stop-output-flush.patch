@@ -1,0 +1,39 @@
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+index 27cb024..4338d74 100644
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -1228,6 +1228,15 @@ static void vdec_cancel_dst_buffers(struct venus_inst *inst)
+ 		v4l2_m2m_buf_done(buf, VB2_BUF_STATE_ERROR);
+ }
+ 
++/*
++ * 调试开关：排空完成的会话在 STREAMOFF(OUTPUT) 时向固件发哪一种 flush。
++ * 0 完全不发，1 发 FLUSH_ALL（上游行为），2 发 FLUSH_OUTPUT。
++ * 本机固件的 VP9 解码器在排空之后处理 FLUSH_ALL 会断言，用它定位触发点。
++ */
++static unsigned int stop_flush = 1;
++module_param(stop_flush, uint, 0644);
++MODULE_PARM_DESC(stop_flush, "flush on stop_output after drain: 0 none, 1 all, 2 output");
++
+ static int vdec_stop_capture(struct venus_inst *inst)
+ {
+ 	int ret = 0;
+@@ -1262,11 +1271,17 @@ static int vdec_stop_output(struct venus_inst *inst)
+ 	switch (inst->codec_state) {
+ 	case VENUS_DEC_STATE_DECODING:
+ 	case VENUS_DEC_STATE_DRAIN:
+-	case VENUS_DEC_STATE_STOPPED:
+ 	case VENUS_DEC_STATE_DRC:
+ 		ret = hfi_session_flush(inst, HFI_FLUSH_ALL, true);
+ 		inst->codec_state = VENUS_DEC_STATE_SEEK;
+ 		break;
++	case VENUS_DEC_STATE_STOPPED:
++		if (stop_flush == 1)
++			ret = hfi_session_flush(inst, HFI_FLUSH_ALL, true);
++		else if (stop_flush == 2)
++			ret = hfi_session_flush(inst, HFI_FLUSH_OUTPUT, true);
++		inst->codec_state = VENUS_DEC_STATE_SEEK;
++		break;
+ 	case VENUS_DEC_STATE_INIT:
+ 	case VENUS_DEC_STATE_CAPTURE_SETUP:
+ 		ret = hfi_session_flush(inst, HFI_FLUSH_ALL, true);

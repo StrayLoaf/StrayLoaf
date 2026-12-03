@@ -1,0 +1,38 @@
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -22,6 +22,16 @@
+ #include "vdec.h"
+ #include "pm_helpers.h"
+ 
++/*
++ * 发给固件的输出队列上限。venus 把 VB2_MAX_FRAME 当作“一个队列能放多少片”，直接
++ * 写进 HFI_PROPERTY_PARAM_BUFFER_COUNT_ACTUAL，固件据此在内部 scratch 里按路数
++ * 分配表区与共位 MV 缓冲。ACK 6.18 把 VB2_MAX_FRAME 从 32 提到 64（7.3.4 仍为
++ * 32），上报 64 时固件算出 num_output2_min = 64，scratch 的分法随之变化。
++ * 这里改回 32，保持与 7.3.4 相同的配置与内部缓冲占用；实测 H.264 720p、1080p
++ * 与 HEVC 720p 在 32 路下与软件解码逐帧一致，见 DevDocs/AOSP16/venus-notes.md。
++ */
++#define VDEC_MAX_BUFS 32
++
+ /*
+  * Three resons to keep MPLANE formats (despite that the number of planes
+  * currently is one):
+@@ -1062,7 +1072,7 @@ static int vdec_start_capture(struct venus_inst *inst)
+ 		return ret;
+ 
+ 	ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
+-					VB2_MAX_FRAME, VB2_MAX_FRAME);
++					VDEC_MAX_BUFS, VDEC_MAX_BUFS);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -1162,7 +1172,7 @@ static int vdec_start_output(struct venus_inst *inst)
+ 		return ret;
+ 
+ 	ret = venus_helper_set_num_bufs(inst, inst->num_input_bufs,
+-					VB2_MAX_FRAME, VB2_MAX_FRAME);
++					VDEC_MAX_BUFS, VDEC_MAX_BUFS);
+ 	if (ret)
+ 		return ret;
+ 

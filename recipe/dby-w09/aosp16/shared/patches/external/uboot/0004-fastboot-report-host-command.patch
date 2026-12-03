@@ -1,0 +1,91 @@
+--- a/drivers/fastboot/fb_command.c
++++ b/drivers/fastboot/fb_command.c
+@@ -131,6 +131,23 @@
+ };
+ 
+ /**
++ * host_command_seen - 主机是否发过 fastboot 命令
++ *
++ * 只在命令分发入口置位，供命令侧的启动菜单判断"主机已经接管"。
++ */
++static bool host_command_seen;
++
++bool fastboot_host_seen(void)
++{
++	return host_command_seen;
++}
++
++void fastboot_host_seen_clear(void)
++{
++	host_command_seen = false;
++}
++
++/**
+  * fastboot_handle_command - Handle fastboot command
+  *
+  * @cmd_string: Pointer to command string
+@@ -143,6 +160,7 @@
+ 	int i;
+ 	char *cmd_parameter;
+ 
++	host_command_seen = true;
+ 	cmd_parameter = cmd_string;
+ 	strsep(&cmd_parameter, ":");
+ 
+--- a/include/fastboot.h
++++ b/include/fastboot.h
+@@ -157,6 +157,21 @@
+ int fastboot_handle_command(char *cmd_string, char *response);
+ 
+ /**
++ * fastboot_host_seen() - 主机是否发过 fastboot 命令
++ *
++ * 命令分发入口在每次收到主机命令时置位。命令侧的启动菜单用它判断主机
++ * 是否已经接管，接管后就不再倒计时自动启动。
++ *
++ * Return: true 表示本轮已收到过主机命令
++ */
++bool fastboot_host_seen(void);
++
++/**
++ * fastboot_host_seen_clear() - 清除主机命令标记
++ */
++void fastboot_host_seen_clear(void);
++
++/**
+  * fastboot_data_remaining() - return bytes remaining in current transfer
+  *
+  * Return: Number of bytes left in the current download
+@@ -195,4 +210,32 @@
+ void fastboot_multiresponse(int cmd, char *response);
+ 
+ void fastboot_acmd_complete(void);
++
++/*
++ * 等待 fastboot 主机命令期间显示的启动菜单（cmd/fastboot_menu.c）。
++ * fastboot_menu_wait() 返回选中项的序号，或下面两个特殊值。
++ */
++#define FASTBOOT_MENU_HOST	(-1)	/* 主机发来命令，转入 fastboot 服务 */
++#define FASTBOOT_MENU_EXIT	(-2)	/* 退出菜单，返回 U-Boot 控制台 */
++
++struct udevice;
++
++/**
++ * fastboot_menu_wait() - 显示菜单并等待按键或主机命令
++ *
++ * @udc:   USB gadget 控制器，每轮由本函数轮询其中断
++ * @delay: 倒计时秒数，0 与负数表示只显示菜单、不自动启动
++ *
++ * Return: 选中的菜单项序号，或 FASTBOOT_MENU_HOST / FASTBOOT_MENU_EXIT
++ */
++int fastboot_menu_wait(struct udevice *udc, int delay);
++
++/**
++ * fastboot_menu_run() - 执行指定菜单项的命令
++ *
++ * @index: 菜单项序号
++ *
++ * Return: run_command() 的返回值，或 FASTBOOT_MENU_EXIT 表示该项是退出菜单
++ */
++int fastboot_menu_run(int index);
+ #endif /* _FASTBOOT_H_ */

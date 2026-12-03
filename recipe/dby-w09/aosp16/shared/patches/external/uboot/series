@@ -1,0 +1,10 @@
+# U-Boot 板级补丁序列，自上而下依次应用。
+#
+# 0001 至 0003 是 LoA 时期在实机上验证过的驱动改动：PMIC GPIO 的 pinctrl 默认
+# 状态与 bias 支持、button-kbd 的初始状态。0004 与 0005 是本项目的 fastboot
+# 启动菜单：主机命令计数入口，以及 fastboot -m 的等待窗口。
+0001-button-gpio-reapply-pinctrl.patch
+0002-qcom-pmic-gpio-support-bias.patch
+0003-button-kbd-initial-state.patch
+0004-fastboot-report-host-command.patch
+0005-fastboot-add-bootmenu-wait.patch

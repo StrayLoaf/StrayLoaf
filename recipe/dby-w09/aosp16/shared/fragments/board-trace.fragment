@@ -1,0 +1,31 @@
+# 启动耗时诊断片段：打开函数追踪，用来测量启动期各阶段的内部耗时。
+#
+# GKI 的 gki_defconfig 只开 CONFIG_FTRACE 与事件追踪，函数追踪是关的，
+# 因此看不到「某个模块的 init 里到底卡在哪一行」。打开之后可以用内核命令行
+#
+#   ftrace=function_graph ftrace_graph_filter=<函数名>,<函数名> trace_buf_size=16384K
+#
+# 在启动最开始就把图追踪限定到待查函数及其子调用，重启一次拿到调用树，每层
+# 花括号里是耗时；启动完成后 cat /sys/kernel/tracing/trace 取回全文。
+#
+# 代价：DYNAMIC_FTRACE 给每个函数入口加一条 nop（arm64 的
+# -fpatchable-function-entry），不启用追踪时 current_tracer 仍是 nop，对启动
+# 时间的影响在百分之一量级；启用图追踪时只追踪过滤列表内的子树。
+#
+# 与 board-debug.fragment 一样按需临时声明，交付的正式内核不合并本片段。
+CONFIG_FUNCTION_TRACER=y
+CONFIG_DYNAMIC_FTRACE=y
+CONFIG_FUNCTION_GRAPH_TRACER=y
+# 函数性能统计：不启用图追踪时也能在 trace_stat 里按函数看调用次数与耗时
+CONFIG_FUNCTION_PROFILER=y
+# 快照：抓完不清理缓冲区，读取期间不再被后续日志覆盖
+CONFIG_TRACER_SNAPSHOT=y
+
+# dev_dbg 在 GKI 里编译成空操作。打开动态调试后可用 dyndbg= 或
+# <模块名>.dyndbg=+p 在命令行里临时打开某个子系统的调试输出，
+# 不必为了几行 dev_dbg 另编一版内核。
+CONFIG_DYNAMIC_DEBUG=y
+
+# 块层 I/O 追踪：blktrace 依赖它。启动期 UFS 的读写与模块加载相互竞争，
+# 用它核对某个阶段的 I/O 是否真在等待。
+CONFIG_BLK_DEV_IO_TRACE=y

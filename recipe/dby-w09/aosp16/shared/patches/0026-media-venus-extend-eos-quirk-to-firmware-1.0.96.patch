@@ -1,0 +1,27 @@
+diff --git a/drivers/media/platform/qcom/venus/vdec.c b/drivers/media/platform/qcom/venus/vdec.c
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -568,12 +568,18 @@ vdec_decoder_cmd(struct file *file, void *fh, struct v4l2_decoder_cmd *cmd)
+ 		fdata.buffer_type = HFI_BUFFER_INPUT;
+ 		fdata.flags |= HFI_BUFFERFLAG_EOS;
+ 
+-		/* Send NULL EOS addr for only IRIS2 (SM8250),for firmware <= 1.0.87.
+-		 * SC7280 also reports "1.0.<hash>" parsed as 1.0.0; restricting to IRIS2
+-		 * avoids misapplying this quirk and breaking VP9 decode on SC7280.
+-		 */
++		/*
++		 * DBY-W09 的原厂固件版本为 VIDEO.VPU.1.0-00096，EOS 缓冲区地址的
++		 * 行为与 1.0.87 及更早的版本相同：地址需要为 NULL。传入
++		 * 0xdeadb000 时固件发起 IOVA 0 的访问，SMMU 报翻译异常，随后固件
++		 * 以 FA = 0x0、cause = 0x6 终止，会话错误恢复失败并复位整机。上游
++		 * 的 NULL 地址判据因此放宽到 1.0.96。
++		 *
++		 * 判据仍限定 IRIS2：SC7280 报的 "1.0.<hash>" 解析为 1.0.0，放宽
++		 * 之后会把 quirk 套到它身上，VP9 解码随之失败。
++		 */
+ 
+-		if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 87))
++		if (IS_IRIS2(inst->core) && is_fw_rev_or_older(inst->core, 1, 0, 96))
+ 			fdata.device_addr = 0;
+ 		else
+ 			fdata.device_addr = 0xdeadb000;
