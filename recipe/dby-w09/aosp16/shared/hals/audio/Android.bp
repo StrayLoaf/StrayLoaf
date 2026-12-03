@@ -1,0 +1,184 @@
+// DBY-W09 的音频 HAL（android.hardware.audio.core IModule/default）。
+//
+// 源码是 AOSP 的 hardware/interfaces/audio/aidl/default 的复刻，设备化改动写在
+// 各自文件头部的 [AoLoA] 注释里。这份文件在构建时被 scripts/build-audio-hal.sh
+// 复制进 AOSP 树的 device/loaf/audio-hal/，由 soong 编译；模块名因此加了 dby
+// 前缀，避免与树里同名的参考实现模块冲突。
+//
+// 只用冻结的接口版本 V3：GSI（Android 16，CP11.251209.009.A1）的 audioserver
+// 链接的是 android.hardware.audio.core-V3-ndk.so，V4 的 createMmapBuffer 在那边
+// 不存在。
+
+cc_defaults {
+    name: "dbyaudio_service_defaults",
+    vendor: true,
+    cflags: [
+        "-DBACKEND_NDK",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wthread-safety",
+    ],
+    header_libs: [
+        "libaudio_system_headers",
+        "libxsdc-utils",
+    ],
+    generated_headers: [
+        "audio_policy_capengine_configuration_aidl_default",
+        "audio_policy_configuration_aidl_default",
+        "audio_policy_engine_configuration_aidl_default",
+    ],
+    shared_libs: [
+        "android.hardware.audio.core-V3-ndk",
+        "android.hardware.audio.core.sounddose-V3-ndk",
+        "android.hardware.bluetooth.audio-V5-ndk",
+        // 蓝牙音频 provider 库：libbluetooth_audio_session_aidl 调它的
+        // createIBluetoothAudioProviderFactory。vendor 分区没有这份 .so，
+        // build-audio-hal.sh 与本模块一起编出来装进 vendor/lib64。
+        "android.hardware.bluetooth.audio-impl",
+        "android.hardware.common-V2-ndk",
+        "android.hardware.common.fmq-V1-ndk",
+        "android.media.audio.common.types-V4-ndk",
+        "libalsautilsv2",
+        "libaudio_aidl_conversion_common_ndk",
+        "libaudioaidlcommon",
+        "libaudioutils",
+        "libbase",
+        "libbinder_ndk",
+        // android.hardware.bluetooth.audio-impl 的 aidl_session 层，提供
+        // BluetoothAudioSession.h 与 BluetoothAudioSessionControl.h；.so 由
+        // vendor 分区的私件提供（vendor-hal.list）。上游 default 也链这一支。
+        "libbluetooth_audio_session_aidl",
+        "libcutils",
+        "libfmq",
+        "liblog",
+        "libmedia_helper",
+        "libmediautils_vendor",
+        "libnbaio_mono",
+        "libstagefright_foundation",
+        "libtinyalsav2",
+        "libtinyxml2",
+        "libutils",
+        "libxml2",
+    ],
+}
+
+cc_binary {
+    name: "android.hardware.audio.service.dby",
+    defaults: ["dbyaudio_service_defaults"],
+    relative_install_path: "hw",
+    generated_sources: [
+        "audio_policy_capengine_configuration_aidl_default",
+        "audio_policy_configuration_aidl_default",
+        "audio_policy_engine_configuration_aidl_default",
+    ],
+    srcs: [
+        "main.cpp",
+        "AidlConversionXsdc.cpp",
+        "AudioPolicyConfigXmlConverter.cpp",
+        "Bluetooth.cpp",
+        "CapEngineConfigXmlConverter.cpp",
+        "Config.cpp",
+        "Configuration.cpp",
+        "EngineConfigXmlConverter.cpp",
+        "Module.cpp",
+        "ModulePrimary.cpp",
+        "SoundDose.cpp",
+        "Stream.cpp",
+        "Telephony.cpp",
+        "XsdcConversion.cpp",
+        "alsa/Mixer.cpp",
+        "alsa/ModuleAlsa.cpp",
+        "alsa/Route.cpp",
+        "alsa/SmartPa.cpp",
+        "alsa/StreamAlsa.cpp",
+        "alsa/Utils.cpp",
+        "bluetooth/DevicePortProxy.cpp",
+        "bluetooth/ModuleBluetooth.cpp",
+        "bluetooth/StreamBluetooth.cpp",
+        "deprecated/StreamSwitcher.cpp",
+        "primary/PrimaryMixer.cpp",
+        "primary/StreamPrimary.cpp",
+        "r_submix/ModuleRemoteSubmix.cpp",
+        "r_submix/SubmixRoute.cpp",
+        "r_submix/StreamRemoteSubmix.cpp",
+        "stub/ApeHeader.cpp",
+        "stub/DriverStubImpl.cpp",
+        "stub/ModuleStub.cpp",
+        "stub/StreamMmapStub.cpp",
+        "stub/StreamOffloadStub.cpp",
+        "stub/StreamStub.cpp",
+        "usb/ModuleUsb.cpp",
+        "usb/StreamUsb.cpp",
+        "usb/UsbAlsaMixerControl.cpp",
+    ],
+    // 不要把 alsa、primary 加进来：这两层各有一个 Utils.h，进了 -I 之后上游的
+    // `#include <Utils.h>`（common/include 的公共工具）会解析到 alsa/Utils.h，
+    // hasMmapFlag 一类的公共函数就找不到了。同层的头文件用带目录的写法引用。
+    local_include_dirs: [
+        "include",
+    ],
+}
+
+// 音效 HAL（android.hardware.audio.effect IFactory/default）。
+//
+// AudioFlinger 的 FactoryHal::createPreferredImpl() 要求 core 与 effect 两族 HAL
+// 的类型与主版本一致：只有 AIDL core 而没有 AIDL effect 时它返回空指针，
+// audioserver 在 onFirstRef() 里解引用，每 5 秒一次 SIGSEGV。因此这一条与上面的
+// core 一起编、一起装。
+//
+// 源码同样取自 hardware/interfaces/audio/aidl/default（android-16.0.0_r4），
+// 改动只有 EffectMain.cpp 的配置路径：上游在 APEX 里问 AApexInfo，本机是 vendor
+// 二进制、链不上 libapexsupport，改成按 audio_find_readable_configuration_file()
+// 的搜索顺序在 /vendor/etc 下找 audio_effects_config.xml。
+// 本机没有音效库，配置文件里两个列表都是空的，注册的 IFactory 查不到任何效果。
+cc_defaults {
+    name: "dbyaudio_effect_defaults",
+    vendor: true,
+    cflags: [
+        "-DBACKEND_NDK",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Wthread-safety",
+    ],
+    header_libs: [
+        "libaudioaidl_headers",
+        "libaudio_system_headers",
+        "libsystem_headers",
+    ],
+    shared_libs: [
+        "android.hardware.audio.effect-V3-ndk",
+        "android.hardware.common-V2-ndk",
+        "android.hardware.common.fmq-V1-ndk",
+        "android.media.audio.common.types-V4-ndk",
+        "libaudio_aidl_conversion_common_ndk",
+        "libaudioaidlcommon",
+        "libaudioutils",
+        "libbase",
+        "libbinder_ndk",
+        "libcutils",
+        "libfmq",
+        "liblog",
+        "libmedia_helper",
+        "libtinyxml2",
+        "libutils",
+    ],
+}
+
+cc_binary {
+    name: "android.hardware.audio.effect.service.dby",
+    defaults: ["dbyaudio_effect_defaults"],
+    relative_install_path: "hw",
+    srcs: [
+        "EffectConfig.cpp",
+        "EffectContext.cpp",
+        "EffectFactory.cpp",
+        "EffectImpl.cpp",
+        "EffectMain.cpp",
+        "EffectThread.cpp",
+    ],
+    local_include_dirs: [
+        "include",
+    ],
+}
