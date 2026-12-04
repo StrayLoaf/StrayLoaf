@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">触摸测试</string>
+    <string name="record">开始记录</string>
+    <string name="stop">停止记录</string>
+    <string name="clear">清空统计</string>
+    <string name="quit">退出</string>
+</resources>
