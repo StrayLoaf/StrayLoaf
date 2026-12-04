@@ -11,11 +11,11 @@ from .errors import GlovesError
 
 def tree_argv(source: Path, target: Path) -> list[str]:
     # 末尾的 /. 让 cp 合并目录内容到目标，不生成同名子目录
-    return ["cp", "-a", "--reflink=auto", "--sparse=always", f"{source}/.", str(target)]
+    return ["cp", "-a", "-f", "--reflink=auto", "--sparse=always", f"{source}/.", str(target)]
 
 
 def file_argv(source: Path, target: Path) -> list[str]:
-    return ["cp", "-a", "--reflink=auto", "--sparse=always", str(source), str(target)]
+    return ["cp", "-a", "-f", "--reflink=auto", "--sparse=always", str(source), str(target)]
 
 
 def place_tree(source: Path, target: Path) -> None:
