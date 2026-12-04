@@ -1,0 +1,13 @@
+[Unit]
+Description=StrayLoaf ambient light color temperature service
+Documentation=file:///usr/local/libexec/loaf-alsd
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/loaf-alsd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

@@ -1,0 +1,167 @@
+#!/usr/bin/python3
+"""StrayLoaf 附件状态通知服务。
+
+监听两项状态并在变化时通过桌面通知提示：
+- BlueZ 中键盘与触控笔的 Connected 属性；
+- MT5727 `tx_status` 中的 hall_keyboard 与 hall_pen。
+
+启动时读取一次基线，只在状态变化时发通知，避免登录时集中弹出。
+服务随图形会话启动，需要会话总线与通知服务。
+"""
+
+import logging
+import os
+import re
+
+from gi.repository import Gio, GLib
+
+logger = logging.getLogger("loaf-tablet-notify")
+
+APP_NAME = "loaf-tablet-notify"
+ICON_NAME = "bluetooth-active"
+TX_STATUS_PATH = (
+    "/sys/devices/platform/soc@0/9c0000.geniqup/98c000.i2c/i2c-3/3-002b/tx_status"
+)
+# BlueZ 对象路径中的设备地址与显示名称。
+DEVICE_NAMES = {
+    "dev_F4_87_C5_69_6B_BF": "键盘",
+    "dev_70_61_EE_E6_9A_43": "触控笔",
+}
+# tx_status 中的霍尔字段与显示名称。
+HALL_FIELDS = {
+    "hall_keyboard": "键盘",
+    "hall_pen": "触控笔",
+}
+HALL_RE = re.compile(r"^(hall_keyboard|hall_pen):\s*([01])$", re.MULTILINE)
+
+
+def read_hall():
+    """读取吸附状态，返回 {字段: 布尔}。
+
+    文件缺失或字段缺失时直接抛出异常，由 systemd 重启服务，避免带着
+    错误的基线上报通知。
+    """
+    with open(TX_STATUS_PATH, encoding="utf-8") as file:
+        text = file.read()
+    values = {name: value == "1" for name, value in HALL_RE.findall(text)}
+    missing = set(HALL_FIELDS) - set(values)
+    if missing:
+        raise RuntimeError(f"tx_status 缺少字段：{sorted(missing)}")
+    return values
+
+
+class Notifier:
+    """维护状态基线并发送桌面通知。"""
+
+    def __init__(self, system):
+        self.system = system
+        self.session = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.connected = self.read_connected()
+        self.halls = read_hall()
+
+    def read_connected(self):
+        """读取当前已连接的附件设备。"""
+        reply = self.system.call_sync(
+            "org.bluez",
+            "/",
+            "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+            None,
+            GLib.VariantType.new("(a{oa{sa{sv}}})"),
+            Gio.DBusCallFlags.NONE,
+            2000,
+            None,
+        )
+        objects = reply.unpack()[0]
+        connected = {}
+        for path, interfaces in objects.items():
+            device = os.path.basename(path)
+            if device not in DEVICE_NAMES:
+                continue
+            properties = interfaces.get("org.bluez.Device1", {})
+            connected[path] = bool(properties.get("Connected", False))
+        return connected
+
+    def notify(self, title, body=""):
+        """通过桌面会话的通知服务发送提示。"""
+        try:
+            self.session.call_sync(
+                "org.freedesktop.Notifications",
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+                "Notify",
+                GLib.Variant(
+                    "(susssasa{sv}i)",
+                    (APP_NAME, 0, ICON_NAME, title, body, [], {}, -1),
+                ),
+                None,
+                Gio.DBusCallFlags.NONE,
+                2000,
+                None,
+            )
+            logger.info("通知：%s", title)
+        except GLib.Error:
+            logger.exception("发送通知失败：%s", title)
+
+    def on_properties_changed(
+        self, _connection, _sender, path, _interface, _signal, parameters
+    ):
+        """处理 BlueZ 的 Device1 属性变化。"""
+        interface, changed, _invalidated = parameters.unpack()
+        if interface != "org.bluez.Device1" or "Connected" not in changed:
+            return
+        name = DEVICE_NAMES.get(os.path.basename(path))
+        if name is None:
+            return
+        connected = bool(changed["Connected"])
+        if self.connected.get(path) == connected:
+            return
+        self.connected[path] = connected
+        suffix = "已连接" if connected else "已断开"
+        self.notify(f"{name}{suffix}")
+
+    def poll_hall(self):
+        """轮询吸附状态，返回 True 让 GLib 保留定时器。"""
+        current = read_hall()
+        for field, name in HALL_FIELDS.items():
+            if current[field] == self.halls[field]:
+                continue
+            suffix = "已吸附" if current[field] else "已取下"
+            self.notify(f"{name}{suffix}")
+        self.halls = current
+        return True
+
+
+def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="loaf-tablet-notify: %(levelname)s %(message)s",
+    )
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        logger.error("缺少 WAYLAND_DISPLAY，无法在图形会话外运行")
+        return 1
+
+    system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    notifier = Notifier(system)
+    # GLib 的 object_path 参数是精确匹配，订阅全部路径后在回调中按设备过滤。
+    system.signal_subscribe(
+        "org.bluez",
+        "org.freedesktop.DBus.Properties",
+        "PropertiesChanged",
+        None,
+        "org.bluez.Device1",
+        Gio.DBusSignalFlags.NONE,
+        notifier.on_properties_changed,
+    )
+    GLib.timeout_add_seconds(1, notifier.poll_hall)
+    logger.info(
+        "开始监听：已连接 %s，吸附 %s",
+        sorted(notifier.connected),
+        notifier.halls,
+    )
+    GLib.MainLoop().run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

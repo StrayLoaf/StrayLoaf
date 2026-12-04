@@ -1,0 +1,86 @@
+#!/bin/sh
+# StrayLoaf 平板设置命令行入口，供桌面快捷方式与脚本调用。
+set -eu
+
+usage() {
+	cat >&2 <<'EOF'
+用法:
+  loaf-tabletctl state
+  loaf-tabletctl auto-rotate on|off
+  loaf-tabletctl auto-brightness on|off
+  loaf-tabletctl rotate normal|left|right|inverted
+  loaf-tabletctl key-bindings
+  loaf-tabletctl set-key-bindings <json>
+  loaf-tabletctl lid-settings
+  loaf-tabletctl set-lid-settings <json>
+  loaf-tabletctl keyboard-settings
+  loaf-tabletctl set-keyboard-settings <json>
+EOF
+	exit 2
+}
+
+call() {
+	method=$1
+	shift
+	gdbus call --session --dest org.loaf.Tablet \
+		--object-path /org/loaf/Tablet --method "org.loaf.Tablet1.$method" "$@"
+}
+
+[ "$#" -ge 1 ] || usage
+command=$1
+shift
+
+case "$command" in
+state)
+	call GetState
+	;;
+auto-rotate)
+	[ "${1:-}" = on ] || [ "${1:-}" = off ] || usage
+	if [ "$1" = on ]; then
+		enabled=true
+	else
+		enabled=false
+	fi
+	call SetAutoRotate "$enabled"
+	;;
+auto-brightness)
+	[ "${1:-}" = on ] || [ "${1:-}" = off ] || usage
+	if [ "$1" = on ]; then
+		enabled=true
+	else
+		enabled=false
+	fi
+	call SetAutoBrightness "$enabled"
+	;;
+rotate)
+	case "${1:-}" in
+	normal | left | right | inverted) ;;
+	*) usage ;;
+	esac
+	call Rotate "$1"
+	;;
+key-bindings)
+	call GetKeyBindings
+	;;
+set-key-bindings)
+	[ "$#" -ge 1 ] || usage
+	call SetKeyBindings "$1"
+	;;
+lid-settings)
+	call GetLidSettings
+	;;
+set-lid-settings)
+	[ "$#" -ge 1 ] || usage
+	call SetLidSettings "$1"
+	;;
+keyboard-settings)
+	call GetKeyboardSettings
+	;;
+set-keyboard-settings)
+	[ "$#" -ge 1 ] || usage
+	call SetKeyboardSettings "$1"
+	;;
+*)
+	usage
+	;;
+esac

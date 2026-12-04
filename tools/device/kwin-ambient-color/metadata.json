@@ -1,0 +1,16 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "StrayLoaf"
+            }
+        ],
+        "Category": "Appearance",
+        "Description": "Adapt the display white point to the ambient color temperature",
+        "Description[zh_CN]": "按环境光色温调整屏幕白点",
+        "EnabledByDefault": false,
+        "License": "GPL",
+        "Name": "Ambient Color",
+        "Name[zh_CN]": "环境色温"
+    }
+}

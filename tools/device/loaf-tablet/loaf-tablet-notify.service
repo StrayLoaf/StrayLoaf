@@ -1,0 +1,14 @@
+[Unit]
+Description=StrayLoaf tablet attachment notifications
+Documentation=file:///usr/local/libexec/loaf-tablet-notify
+After=plasma-workspace.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/libexec/loaf-tablet-notify
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

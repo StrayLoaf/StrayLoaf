@@ -1,0 +1,14 @@
+[Unit]
+Description=StrayLoaf tablet settings backend
+Documentation=file:///usr/local/libexec/loaf-tabletd
+After=plasma-workspace.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/libexec/loaf-tabletd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

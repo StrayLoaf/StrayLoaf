@@ -1,0 +1,845 @@
+#!/usr/bin/python3
+"""StrayLoaf 平板设置后端。
+
+Plasma 6.8 的 KWin 已经通过 iio-sensor-proxy 实现自动旋转与自动亮度，
+KScreen 的 kscreen-doctor 提供对应设置项（autoRotatePolicy 与
+autoBrightness 未写入帮助，但已由解析器实现）。本服务不重复实现传感器
+逻辑，只把 KScreen 的命令行接口封装成会话级 D-Bus 服务，供平板设置前端
+与后续的键盘模式、触屏模式功能共用。
+
+虚拟键盘联动也在这里实现：KWin 6.8 的虚拟键盘是否自动弹出只由
+`org.kde.kwin.VirtualKeyboard` 的 `mode` 决定，与平板模式无关，因此本
+服务按物理键盘是否存在直接写该属性。
+
+电源键组合动作存放在 /var/lib/loaf/powerkey.conf，由 root 的
+dby-powerkeyd 读取并执行。文件由安装脚本创建为当前用户所有，前端通过
+本服务读写，避免引入 polkit 授权。
+
+服务名 org.loaf.Tablet，对象路径 /org/loaf/Tablet，接口 org.loaf.Tablet1。
+"""
+
+import json
+import logging
+import os
+import re
+import subprocess
+import time
+
+import gi
+from gi.repository import Gio, GLib
+
+gi.require_version("GUdev", "1.0")
+from gi.repository import GUdev
+
+logger = logging.getLogger("loaf-tabletd")
+
+SERVICE_NAME = "org.loaf.Tablet"
+OBJECT_PATH = "/org/loaf/Tablet"
+INTERFACE_NAME = "org.loaf.Tablet1"
+KEYBINDINGS_PATH = "/var/lib/loaf/powerkey.conf"
+# 平板设置中的预设动作。GetKeyBindings 一并返回，前端按此识别预设，
+# 避免命令文本在多处各自维护后失去对应关系。
+PRESET_KEY_BINDINGS = {
+    "screenshot": "spectacle -b -f",
+    "powerMenu": (
+        "qdbus6 org.kde.LogoutPrompt /LogoutPrompt "
+        "org.kde.LogoutPrompt.promptAll"
+    ),
+}
+# 配置文件缺失时的默认绑定，与 dby-powerkeyd 的内置默认值一致。
+DEFAULT_KEY_BINDINGS = {
+    "comboVolumeDown": PRESET_KEY_BINDINGS["screenshot"],
+    "comboVolumeUp": "",
+}
+
+INTROSPECTION_XML = """
+<node>
+  <interface name="org.loaf.Tablet1">
+    <method name="GetState">
+      <arg name="state" type="s" direction="out"/>
+    </method>
+    <method name="SetAutoRotate">
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <method name="SetAutoBrightness">
+      <arg name="enabled" type="b" direction="in"/>
+    </method>
+    <method name="Rotate">
+      <arg name="orientation" type="s" direction="in"/>
+    </method>
+    <method name="GetKeyBindings">
+      <arg name="bindings" type="s" direction="out"/>
+    </method>
+    <method name="SetKeyBindings">
+      <arg name="bindings" type="s" direction="in"/>
+    </method>
+    <method name="GetLidSettings">
+      <arg name="settings" type="s" direction="out"/>
+    </method>
+    <method name="SetLidSettings">
+      <arg name="settings" type="s" direction="in"/>
+    </method>
+    <method name="GetWifiMac">
+      <arg name="settings" type="s" direction="out"/>
+    </method>
+    <method name="SetWifiMac">
+      <arg name="settings" type="s" direction="in"/>
+    </method>
+    <method name="GetKeyboardSettings">
+      <arg name="settings" type="s" direction="out"/>
+    </method>
+    <method name="SetKeyboardSettings">
+      <arg name="settings" type="s" direction="in"/>
+    </method>
+  </interface>
+</node>
+"""
+
+# 合盖处理由 root 的 loaf-lid 服务读取该文件执行，本服务只负责读写。
+LID_SETTINGS_PATH = "/var/lib/loaf/lid.conf"
+# 当前屏幕旋转，供音频等需要跟随显示方向的服务读取。
+ORIENTATION_PATH = "/var/lib/loaf/display-orientation"
+ORIENTATION_POLL_SECONDS = 2
+LID_ACTIONS = ("suspend", "screen_off", "ignore")
+DEFAULT_LID_SETTINGS = {"action": "suspend", "delayMinutes": 5}
+MAX_LID_DELAY_MINUTES = 60
+
+# Wi-Fi 地址策略，由 root 的 loaf-wifi-mac 服务在文件变化时应用。
+WIFI_MAC_PATH = "/var/lib/loaf/wifi-mac.conf"
+WIFI_INTERFACE = "wlan0"
+WIFI_MAC_MODES = ("dynamic", "fixed")
+DEFAULT_WIFI_MAC = {"mode": "dynamic", "address": ""}
+MAC_ADDRESS_RE = re.compile(r"^[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}$")
+
+# 虚拟键盘联动。KWin 的 InputMethod::VirtualKeyboardVisibility 只有三档：
+# Never 关闭自动弹出，NonMouseInput 在触摸或数位板聚焦输入框时弹出，
+# AnyInput 始终弹出。KWin 6.8 判定是否弹出时不看平板模式，因此本服务
+# 按物理键盘是否存在直接写 mode。
+KEYBOARD_SETTINGS_PATH = "/var/lib/loaf/keyboard.conf"
+DEFAULT_KEYBOARD_SETTINGS = {"linkage": True}
+VIRTUAL_KEYBOARD_SERVICE = "org.kde.KWin"
+VIRTUAL_KEYBOARD_PATH = "/VirtualKeyboard"
+VIRTUAL_KEYBOARD_INTERFACE = "org.kde.kwin.VirtualKeyboard"
+VIRTUAL_KEYBOARD_MODE_NEVER = 0
+VIRTUAL_KEYBOARD_MODE_TOUCH = 1
+KEYBOARD_POLL_SECONDS = 2
+KEYBOARD_UEVENT_DELAY_MS = 300
+# mt5727 的 sysfs 状态文件，hall_keyboard 为磁吸键盘霍尔。
+HALL_STATUS_PATH = (
+    "/sys/devices/platform/soc@0/9c0000.geniqup/98c000.i2c/i2c-3/3-002b/tx_status"
+)
+HALL_KEYBOARD_RE = re.compile(r"^hall_keyboard:\s*([01])$", re.MULTILINE)
+# 物理键盘所在的 udev 总线。uinput 自建设备（如 StrayLoaf Volume Keys）没有
+# ID_BUS，蓝牙数位笔有 ID_BUS 但没有 ID_INPUT_KEYBOARD，两者都不会命中。
+PHYSICAL_KEYBOARD_BUSES = ("usb", "bluetooth")
+
+# KScreen 的 Rotation 枚举，见 kscreen/output.h。
+ROTATION_NAMES = {
+    1: "normal",
+    2: "left",
+    4: "inverted",
+    8: "right",
+}
+# kscreen-doctor 的旋转取值与 KScreen 枚举名称不同。
+ROTATION_ACTIONS = {
+    "normal": "none",
+    "left": "left",
+    "inverted": "inverted",
+    "right": "right",
+}
+# iio-sensor-proxy 的方向名称对应显示需要旋转到的方位。横屏与竖屏已实测，
+# 其余方向沿用同一命名对应关系。
+SENSOR_ROTATIONS = {
+    "normal": "normal",
+    "left-up": "left",
+    "right-up": "right",
+    "bottom-up": "inverted",
+}
+# KScreen AutoRotatePolicy 枚举，1 在 KScreen 配置中写作 inTabletMode。
+POLICY_NAMES = {
+    "never": "never",
+    "inTabletMode": "automatic",
+    "always": "always",
+}
+
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+FIELD_RE = re.compile(r"^\s*([A-Za-z][A-Za-z ]*?):\s*(.+?)\s*$", re.MULTILINE)
+
+
+class TabletError(RuntimeError):
+    """kscreen-doctor 调用或状态解析失败。"""
+
+
+def run_kscreen(arguments):
+    """执行 kscreen-doctor 并返回标准输出，失败时抛出异常。"""
+    environment = dict(os.environ)
+    # 输出解析依赖英文字段名；C.UTF-8 同时满足 Qt 对 UTF-8 locale 的要求。
+    environment["LC_ALL"] = "C.UTF-8"
+    environment["LANG"] = "C.UTF-8"
+    try:
+        result = subprocess.run(
+            ["kscreen-doctor", *arguments],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise TabletError(f"kscreen-doctor 执行失败：{error}") from error
+    if result.returncode != 0:
+        message = result.stderr.strip() or result.stdout.strip()
+        raise TabletError(f"kscreen-doctor 返回 {result.returncode}：{message}")
+    return result.stdout
+
+
+def parse_output_status(text):
+    """从 kscreen-doctor -o 的输出中取出主输出状态。
+
+    设备只有一个启用的内置面板；多输出时取第一个已启用且已连接的输出。
+    """
+    text = ANSI_ESCAPE.sub("", text)
+    for block in re.split(r"^Output:\s*", text, flags=re.MULTILINE)[1:]:
+        header = block.splitlines()[0] if block.splitlines() else ""
+        tokens = header.split()
+        if len(tokens) < 2:
+            continue
+        if not re.search(r"^\s*enabled\s*$", block, re.MULTILINE):
+            continue
+        if not re.search(r"^\s*connected\s*$", block, re.MULTILINE):
+            continue
+        fields = {match.group(1): match.group(2) for match in FIELD_RE.finditer(block)}
+        try:
+            rotation = ROTATION_NAMES[int(fields["Rotation"])]
+        except (KeyError, ValueError) as error:
+            raise TabletError(f"无法解析输出旋转：{fields!r}") from error
+        policy = POLICY_NAMES.get(fields.get("Auto Rotate Policy", ""), "unknown")
+        brightness_text = fields.get("Automatic brightness")
+        if brightness_text is None:
+            auto_brightness = None
+        elif "enabled" in brightness_text:
+            auto_brightness = True
+        elif "disabled" in brightness_text:
+            auto_brightness = False
+        else:
+            auto_brightness = None
+        scale = None
+        if "Scale" in fields:
+            try:
+                scale = float(fields["Scale"])
+            except ValueError:
+                pass
+        return {
+            "output": tokens[1],
+            "rotation": rotation,
+            "autoRotate": policy,
+            "autoBrightness": auto_brightness,
+            "scale": scale,
+        }
+    raise TabletError("没有找到已启用且已连接的输出")
+
+
+def get_state():
+    """读取当前显示状态，返回可直接序列化为 JSON 的字典。"""
+    return parse_output_status(run_kscreen(["-o"]))
+
+
+def read_sensor_orientation():
+    """读取 iio-sensor-proxy 的加速度计方向。"""
+    connection = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    reply = connection.call_sync(
+        "net.hadess.SensorProxy",
+        "/net/hadess/SensorProxy",
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        GLib.Variant("(ss)", ("net.hadess.SensorProxy", "AccelerometerOrientation")),
+        GLib.VariantType.new("(v)"),
+        Gio.DBusCallFlags.NONE,
+        2000,
+        None,
+    )
+    return reply.unpack()[0]
+
+
+def set_auto_rotate(enabled):
+    """切换自动旋转策略。
+
+    开启后 KWin 只会在方向变化事件到达时重新应用旋转；为了让当前姿态立即
+    生效，这里读取一次传感器方向并直接应用。传感器不可用时保留现有方向，
+    后续物理转动仍会由 KWin 处理。
+    """
+    state = get_state()
+    output = state["output"]
+    policy = "always" if enabled else "never"
+    run_kscreen([f"output.{output}.autoRotatePolicy.{policy}"])
+    if not enabled:
+        return
+    # 策略切换后 KWin 才会认领加速度计，稍等属性刷新。
+    time.sleep(0.4)
+    try:
+        orientation = read_sensor_orientation()
+    except GLib.Error:
+        logger.warning("读取加速度计方向失败，保留当前方向", exc_info=True)
+        return
+    rotation = SENSOR_ROTATIONS.get(orientation)
+    if rotation is None:
+        logger.warning("未知的加速度计方向 %s，保留当前方向", orientation)
+        return
+    logger.info("加速度计方向 %s，对应旋转 %s", orientation, rotation)
+    state = get_state()
+    if state["rotation"] != rotation:
+        run_kscreen([f"output.{output}.rotation.{ROTATION_ACTIONS[rotation]}"])
+
+
+def rotate(orientation):
+    """按指定方向旋转，并关闭自动旋转。"""
+    if orientation not in ROTATION_ACTIONS:
+        raise TabletError(f"未知方向 {orientation}")
+    state = get_state()
+    output = state["output"]
+    run_kscreen([f"output.{output}.autoRotatePolicy.never"])
+    run_kscreen([f"output.{output}.rotation.{ROTATION_ACTIONS[orientation]}"])
+
+
+def publish_orientation(rotation, previous):
+    """把当前屏幕旋转写入文件，供需要跟随显示方向的服务读取。"""
+    if rotation == previous:
+        return previous
+    temporary_path = f"{ORIENTATION_PATH}.tmp"
+    try:
+        with open(temporary_path, "w", encoding="utf-8") as file:
+            file.write(f"{rotation}\n")
+        os.chmod(temporary_path, 0o644)
+        os.replace(temporary_path, ORIENTATION_PATH)
+    except OSError as error:
+        raise TabletError(f"写入 {ORIENTATION_PATH} 失败：{error}") from error
+    logger.info("屏幕旋转 %s", rotation)
+    return rotation
+
+
+def poll_orientation(state):
+    """定时读取屏幕旋转并发布，返回 True 以保持 GLib 定时器。"""
+    try:
+        state["rotation"] = publish_orientation(
+            get_state()["rotation"], state["rotation"]
+        )
+    except TabletError:
+        logger.warning("读取屏幕旋转失败", exc_info=True)
+    return True
+
+
+def set_auto_brightness(enabled):
+    """切换自动亮度。"""
+    state = get_state()
+    if state["autoBrightness"] is None:
+        raise TabletError("当前输出不支持自动亮度")
+    action = "enable" if enabled else "disable"
+    run_kscreen([f"output.{state['output']}.autoBrightness.{action}"])
+
+
+def read_key_bindings():
+    """读取组合键配置。
+
+    配置文件缺失时返回默认绑定（电源+音量下截屏），与守护进程的内置
+    默认值一致；文件存在时按文件内容返回，空值表示不响应。
+    """
+    bindings = {"comboVolumeDown": "", "comboVolumeUp": ""}
+    try:
+        with open(KEYBINDINGS_PATH, encoding="utf-8") as file:
+            for line in file:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                if key == "combo_volume_down":
+                    bindings["comboVolumeDown"] = value.strip()
+                elif key == "combo_volume_up":
+                    bindings["comboVolumeUp"] = value.strip()
+    except FileNotFoundError:
+        return dict(DEFAULT_KEY_BINDINGS)
+    return bindings
+
+
+def get_key_bindings():
+    """返回当前绑定与预设命令，供前端识别预设动作。"""
+    bindings = read_key_bindings()
+    bindings["presets"] = dict(PRESET_KEY_BINDINGS)
+    return bindings
+
+
+def write_key_bindings(text):
+    """校验并保存组合键配置。
+
+    目录由安装脚本交给当前用户所有；格式是 key=value，命令原样保存，
+    由守护进程以会话用户的 shell 执行。先写临时文件再原子替换，守护
+    进程在组合键手势中不会读到截断或只写了一半的配置。
+    """
+    try:
+        bindings = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise TabletError(f"组合键配置不是有效 JSON：{error}") from error
+    if not isinstance(bindings, dict):
+        raise TabletError("组合键配置需要是 JSON 对象")
+
+    values = {}
+    for config_key, field in (
+        ("combo_volume_down", "comboVolumeDown"),
+        ("combo_volume_up", "comboVolumeUp"),
+    ):
+        value = bindings.get(field, "")
+        if not isinstance(value, str):
+            raise TabletError(f"{field} 需要是字符串")
+        if len(value) > 1000:
+            raise TabletError(f"{field} 超过 1000 字符")
+        if "\n" in value or "\r" in value:
+            raise TabletError(f"{field} 不能包含换行")
+        values[config_key] = value
+
+    content = "# 电源键组合动作，由平板设置写入。空值表示不响应。\n"
+    content += f"combo_volume_down={values['combo_volume_down']}\n"
+    content += f"combo_volume_up={values['combo_volume_up']}\n"
+    temporary_path = f"{KEYBINDINGS_PATH}.tmp"
+    try:
+        with open(temporary_path, "w", encoding="utf-8") as file:
+            file.write(content)
+        os.chmod(temporary_path, 0o644)
+        os.replace(temporary_path, KEYBINDINGS_PATH)
+    except OSError as error:
+        raise TabletError(f"写入 {KEYBINDINGS_PATH} 失败：{error}") from error
+
+
+def read_lid_settings():
+    """读取合盖配置，缺失或无效时返回默认值。"""
+    settings = dict(DEFAULT_LID_SETTINGS)
+    try:
+        with open(LID_SETTINGS_PATH, encoding="utf-8") as file:
+            for line in file:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip()
+                if key == "action" and value in LID_ACTIONS:
+                    settings["action"] = value
+                elif key == "delay_minutes":
+                    try:
+                        delay = int(value)
+                    except ValueError:
+                        continue
+                    settings["delayMinutes"] = max(
+                        0, min(delay, MAX_LID_DELAY_MINUTES)
+                    )
+    except FileNotFoundError:
+        pass
+    return settings
+
+
+def write_lid_settings(text):
+    """校验并保存合盖配置。
+
+    文件由 root 的 loaf-lid 服务在每次合盖时重新读取，写入后无需重启
+    服务。与组合键配置相同，先写临时文件再原子替换。
+    """
+    try:
+        settings = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise TabletError(f"合盖配置不是有效 JSON：{error}") from error
+    if not isinstance(settings, dict):
+        raise TabletError("合盖配置需要是 JSON 对象")
+
+    action = settings.get("action", DEFAULT_LID_SETTINGS["action"])
+    if action not in LID_ACTIONS:
+        raise TabletError(f"未知的合盖动作 {action}")
+    delay = settings.get("delayMinutes", DEFAULT_LID_SETTINGS["delayMinutes"])
+    if not isinstance(delay, int) or not 0 <= delay <= MAX_LID_DELAY_MINUTES:
+        raise TabletError(f"挂起延迟需要在 0 到 {MAX_LID_DELAY_MINUTES} 分钟之间")
+
+    content = "# 保护盖合盖动作，由平板设置写入，loaf-lid 服务读取。\n"
+    content += f"action={action}\n"
+    content += f"delay_minutes={delay}\n"
+    temporary_path = f"{LID_SETTINGS_PATH}.tmp"
+    try:
+        with open(temporary_path, "w", encoding="utf-8") as file:
+            file.write(content)
+        os.chmod(temporary_path, 0o644)
+        os.replace(temporary_path, LID_SETTINGS_PATH)
+    except OSError as error:
+        raise TabletError(f"写入 {LID_SETTINGS_PATH} 失败：{error}") from error
+
+
+def read_wifi_mac():
+    """读取 Wi-Fi 地址策略，并附带接口当前地址供前端显示。"""
+    settings = dict(DEFAULT_WIFI_MAC)
+    try:
+        with open(WIFI_MAC_PATH, encoding="utf-8") as file:
+            for line in file:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip()
+                if key == "mode" and value in WIFI_MAC_MODES:
+                    settings["mode"] = value
+                elif key == "address":
+                    settings["address"] = value
+    except FileNotFoundError:
+        pass
+    try:
+        with open(f"/sys/class/net/{WIFI_INTERFACE}/address", encoding="utf-8") as file:
+            settings["currentAddress"] = file.read().strip()
+    except OSError:
+        settings["currentAddress"] = ""
+    return settings
+
+
+def validate_mac_address(value):
+    """校验单播 MAC 地址，返回小写形式。"""
+    if not MAC_ADDRESS_RE.match(value):
+        raise TabletError(f"MAC 地址格式无效：{value}")
+    first = int(value[:2], 16)
+    if first & 1:
+        raise TabletError(f"MAC 地址不能是组播地址：{value}")
+    if value == "00:00:00:00:00:00":
+        raise TabletError("MAC 地址不能全为零")
+    return value.lower()
+
+
+def write_wifi_mac(text):
+    """校验并保存 Wi-Fi 地址策略。
+
+    root 的 loaf-wifi-mac 服务通过 path 单元监视该文件，写入后立即应用。
+    fixed 模式要求给出有效地址；dynamic 模式保留已填写的地址，方便再次
+    切换到 fixed 时复用。
+    """
+    try:
+        settings = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise TabletError(f"Wi-Fi 地址配置不是有效 JSON：{error}") from error
+    if not isinstance(settings, dict):
+        raise TabletError("Wi-Fi 地址配置需要是 JSON 对象")
+
+    mode = settings.get("mode", DEFAULT_WIFI_MAC["mode"])
+    if mode not in WIFI_MAC_MODES:
+        raise TabletError(f"未知的 Wi-Fi 地址模式 {mode}")
+    address = settings.get("address", "")
+    if not isinstance(address, str):
+        raise TabletError("address 需要是字符串")
+    address = address.strip()
+    if address:
+        address = validate_mac_address(address)
+    elif mode == "fixed":
+        raise TabletError("固定地址模式需要填写 MAC 地址")
+
+    content = "# Wi-Fi 地址策略，由平板设置写入，loaf-wifi-mac 服务读取。\n"
+    content += f"mode={mode}\n"
+    content += f"address={address}\n"
+    temporary_path = f"{WIFI_MAC_PATH}.tmp"
+    try:
+        with open(temporary_path, "w", encoding="utf-8") as file:
+            file.write(content)
+        os.chmod(temporary_path, 0o644)
+        os.replace(temporary_path, WIFI_MAC_PATH)
+    except OSError as error:
+        raise TabletError(f"写入 {WIFI_MAC_PATH} 失败：{error}") from error
+
+
+def read_keyboard_settings():
+    """读取联动配置，缺失或无效时按默认值开启。"""
+    settings = dict(DEFAULT_KEYBOARD_SETTINGS)
+    try:
+        with open(KEYBOARD_SETTINGS_PATH, encoding="utf-8") as file:
+            for line in file:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                if key.strip() == "linkage":
+                    settings["linkage"] = value.strip() != "0"
+    except FileNotFoundError:
+        pass
+    return settings
+
+
+def write_keyboard_settings(text):
+    """校验并保存联动配置。
+
+    本服务自己读取该文件，写入后立即同步一次模式；先写临时文件再原子
+    替换，与其余配置保持一致。
+    """
+    try:
+        settings = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise TabletError(f"虚拟键盘配置不是有效 JSON：{error}") from error
+    if not isinstance(settings, dict):
+        raise TabletError("虚拟键盘配置需要是 JSON 对象")
+    linkage = settings.get("linkage", DEFAULT_KEYBOARD_SETTINGS["linkage"])
+    if not isinstance(linkage, bool):
+        raise TabletError("linkage 需要是布尔值")
+
+    content = "# 虚拟键盘联动，由平板设置写入，loaf-tabletd 读取。\n"
+    content += f"linkage={1 if linkage else 0}\n"
+    temporary_path = f"{KEYBOARD_SETTINGS_PATH}.tmp"
+    try:
+        with open(temporary_path, "w", encoding="utf-8") as file:
+            file.write(content)
+        os.chmod(temporary_path, 0o644)
+        os.replace(temporary_path, KEYBOARD_SETTINGS_PATH)
+    except OSError as error:
+        raise TabletError(f"写入 {KEYBOARD_SETTINGS_PATH} 失败：{error}") from error
+
+
+_udev_client = None
+
+
+def udev_client():
+    """惰性创建 GUdev 客户端，设备枚举与热插拔监听共用。"""
+    global _udev_client
+    if _udev_client is None:
+        _udev_client = GUdev.Client(subsystems=["input"])
+    return _udev_client
+
+
+def evdev_keyboard_present():
+    """判断是否存在 USB 或蓝牙的物理键盘输入设备。
+
+    udev 的 ID_INPUT_KEYBOARD 已经按按键能力完成识别，这里只排除非物理
+    总线上的设备，避免把自建 uinput 设备与数位笔算作键盘。
+    """
+    for device in udev_client().query_by_subsystem("input"):
+        if device.get_property("ID_INPUT_KEYBOARD") != "1":
+            continue
+        if device.get_property("ID_BUS") in PHYSICAL_KEYBOARD_BUSES:
+            return True
+    return False
+
+
+def hall_keyboard_attached():
+    """读取磁吸键盘霍尔，蓝牙链路休眠或停机时仍然有效。"""
+    with open(HALL_STATUS_PATH, encoding="utf-8") as file:
+        text = file.read()
+    match = HALL_KEYBOARD_RE.search(text)
+    if match is None:
+        raise TabletError("tx_status 缺少 hall_keyboard 字段")
+    return match.group(1) == "1"
+
+
+def physical_keyboard_present():
+    """物理键盘是否存在：蓝牙或 USB 键盘在线，或磁吸键盘已吸附。"""
+    return hall_keyboard_attached() or evdev_keyboard_present()
+
+
+def set_virtual_keyboard_mode(mode):
+    """写入 KWin 的虚拟键盘模式。"""
+    connection = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    connection.call_sync(
+        VIRTUAL_KEYBOARD_SERVICE,
+        VIRTUAL_KEYBOARD_PATH,
+        "org.freedesktop.DBus.Properties",
+        "Set",
+        GLib.Variant(
+            "(ssv)", (VIRTUAL_KEYBOARD_INTERFACE, "mode", GLib.Variant("i", mode))
+        ),
+        None,
+        Gio.DBusCallFlags.NONE,
+        2000,
+        None,
+    )
+
+
+# 最近一次写入的模式与联动开关。mode 只记录本服务写过的值，避免重复写入
+# 触发 KWin 反复保存配置；linkage 用于在关闭联动时把模式交还一次。
+KEYBOARD_STATE = {"mode": None, "linkage": None, "pending": 0}
+
+
+def sync_virtual_keyboard():
+    """按物理键盘状态同步虚拟键盘模式。
+
+    有物理键盘时为 Never，没有时为 NonMouseInput。KWin 的 setMode 会同时
+    写入 kwinrc 并向 plasmashell 发送模式通知，所以只在目标模式变化时写。
+    """
+    settings = read_keyboard_settings()
+    try:
+        present = physical_keyboard_present()
+    except (OSError, TabletError, GLib.Error):
+        logger.warning("读取物理键盘状态失败，保留当前模式", exc_info=True)
+        return
+
+    if settings["linkage"]:
+        desired = (
+            VIRTUAL_KEYBOARD_MODE_NEVER
+            if present
+            else VIRTUAL_KEYBOARD_MODE_TOUCH
+        )
+    elif KEYBOARD_STATE["linkage"] and (
+        KEYBOARD_STATE["mode"] == VIRTUAL_KEYBOARD_MODE_NEVER
+    ):
+        # 关闭联动时把虚拟键盘交还给 Plasma 自带的设置。
+        desired = VIRTUAL_KEYBOARD_MODE_TOUCH
+    else:
+        desired = None
+
+    if desired is not None and desired != KEYBOARD_STATE["mode"]:
+        try:
+            set_virtual_keyboard_mode(desired)
+        except GLib.Error as error:
+            logger.warning("设置虚拟键盘模式失败：%s", error.message)
+            return
+        KEYBOARD_STATE["mode"] = desired
+        logger.info(
+            "物理键盘%s，虚拟键盘模式设为 %s",
+            "已接入" if present else "未接入",
+            "关闭自动弹出" if desired == VIRTUAL_KEYBOARD_MODE_NEVER else "触摸时弹出",
+        )
+    KEYBOARD_STATE["linkage"] = settings["linkage"]
+
+
+def get_keyboard_settings():
+    """返回联动开关与当前物理键盘状态，供平板设置显示。"""
+    settings = read_keyboard_settings()
+    try:
+        settings["present"] = physical_keyboard_present()
+    except (OSError, TabletError, GLib.Error):
+        logger.warning("读取物理键盘状态失败", exc_info=True)
+        settings["present"] = None
+    return settings
+
+
+def poll_keyboard():
+    """定时兜底检查，返回 True 以保持 GLib 定时器。"""
+    sync_virtual_keyboard()
+    return True
+
+
+def schedule_keyboard_sync():
+    """把连续到达的 uevent 合并为一次同步。"""
+    if KEYBOARD_STATE["pending"]:
+        return
+    KEYBOARD_STATE["pending"] = GLib.timeout_add(
+        KEYBOARD_UEVENT_DELAY_MS, run_keyboard_sync
+    )
+
+
+def run_keyboard_sync():
+    KEYBOARD_STATE["pending"] = 0
+    sync_virtual_keyboard()
+    return False
+
+
+def watch_keyboards():
+    """订阅输入设备热插拔，键盘接入或断开时立即同步。"""
+    udev_client().connect(
+        "uevent", lambda _client, _action, _device: schedule_keyboard_sync()
+    )
+
+
+def handle_method(_connection, _sender, _path, _interface, method, parameters, invocation):
+    """D-Bus 方法分发。异常转换为 D-Bus 错误回复。"""
+    try:
+        if method == "GetState":
+            invocation.return_value(GLib.Variant("(s)", (json.dumps(get_state()),)))
+        elif method == "SetAutoRotate":
+            (enabled,) = parameters.unpack()
+            set_auto_rotate(enabled)
+            invocation.return_value(None)
+        elif method == "SetAutoBrightness":
+            (enabled,) = parameters.unpack()
+            set_auto_brightness(enabled)
+            invocation.return_value(None)
+        elif method == "Rotate":
+            (orientation,) = parameters.unpack()
+            rotate(orientation)
+            invocation.return_value(None)
+        elif method == "GetKeyBindings":
+            invocation.return_value(
+                GLib.Variant("(s)", (json.dumps(get_key_bindings()),))
+            )
+        elif method == "SetKeyBindings":
+            (bindings,) = parameters.unpack()
+            write_key_bindings(bindings)
+            invocation.return_value(None)
+        elif method == "GetLidSettings":
+            invocation.return_value(
+                GLib.Variant("(s)", (json.dumps(read_lid_settings()),))
+            )
+        elif method == "SetLidSettings":
+            (settings,) = parameters.unpack()
+            write_lid_settings(settings)
+            invocation.return_value(None)
+        elif method == "GetWifiMac":
+            invocation.return_value(
+                GLib.Variant("(s)", (json.dumps(read_wifi_mac()),))
+            )
+        elif method == "SetWifiMac":
+            (settings,) = parameters.unpack()
+            write_wifi_mac(settings)
+            invocation.return_value(None)
+        elif method == "GetKeyboardSettings":
+            invocation.return_value(
+                GLib.Variant("(s)", (json.dumps(get_keyboard_settings()),))
+            )
+        elif method == "SetKeyboardSettings":
+            (settings,) = parameters.unpack()
+            write_keyboard_settings(settings)
+            sync_virtual_keyboard()
+            invocation.return_value(None)
+        else:
+            invocation.return_dbus_error(
+                f"{INTERFACE_NAME}.UnknownMethod", f"未知方法 {method}"
+            )
+    except Exception as error:
+        logger.exception("处理 %s 失败", method)
+        invocation.return_dbus_error(f"{INTERFACE_NAME}.Error", str(error))
+
+
+def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="loaf-tabletd: %(levelname)s %(message)s",
+    )
+    if not os.environ.get("WAYLAND_DISPLAY"):
+        logger.error("缺少 WAYLAND_DISPLAY，无法在图形会话外运行")
+        return 1
+
+    node_info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION_XML)
+    interface_info = node_info.interfaces[0]
+
+    def on_bus_acquired(connection, _name):
+        connection.register_object(
+            OBJECT_PATH, interface_info, handle_method, None, None
+        )
+        logger.info("已导出 %s", INTERFACE_NAME)
+        orientation_state = {"rotation": None}
+        GLib.timeout_add_seconds(
+            ORIENTATION_POLL_SECONDS, poll_orientation, orientation_state
+        )
+        try:
+            watch_keyboards()
+        except GLib.Error:
+            logger.exception("无法监听输入设备热插拔")
+            loop.quit()
+            return
+        sync_virtual_keyboard()
+        GLib.timeout_add_seconds(KEYBOARD_POLL_SECONDS, poll_keyboard)
+
+    def on_name_lost(_connection, _name):
+        logger.error("无法获得会话总线名称 %s", SERVICE_NAME)
+        loop.quit()
+
+    loop = GLib.MainLoop()
+    Gio.bus_own_name(
+        Gio.BusType.SESSION,
+        SERVICE_NAME,
+        Gio.BusNameOwnerFlags.NONE,
+        on_bus_acquired,
+        None,
+        on_name_lost,
+    )
+    loop.run()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
