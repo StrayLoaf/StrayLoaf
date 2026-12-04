@@ -21,6 +21,7 @@ DEFAULT_ROOT = Path(__file__).resolve().parent.parent.parent
 IGNORED_DIRS = {
     ".git",
     ".tmp",
+    ".venv",
     "src",
     "toolbox",
     "artifacts",
