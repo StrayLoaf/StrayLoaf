@@ -5,6 +5,10 @@
 /run/
 /toolchains/
 /dump/
+# 编译缓存：ccache 的缓存本体与伪装目录
+/cache
+# edl 在 cwd 写一份会话配置，含设备序列号与 programmer 路径
+/edl_config.json
 
 # 构建与检查产生的中间文件
 /.venv/
@@ -13,5 +17,11 @@ __pycache__/
 *.pyc
 .ruff_cache/
 .pytest_cache/
+
+# tools 下应用与探针的构建产物
+tools/touch-test/out/
+tools/touch-test/evreader/out/
+tools/touch-guide/out/
+tools/touch-guide/framesave/out/
 
 justfile
