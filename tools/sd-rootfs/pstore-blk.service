@@ -1,0 +1,15 @@
+[Unit]
+Description=Attach pstore_blk to the SD pstore partition
+# pstore_blk 编入内核时它在 late_initcall 就解析 blkdev，此时 SD 卡尚未枚举，
+# 因此改为模块加载，等根文件系统（同在一张卡上）就绪后再挂到 loaf-pstore 分区。
+# best_effort 必须开启：块设备的 pstore 写接口只有 best-effort 一种实现。
+After=local-fs.target
+Wants=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/modprobe pstore_blk blkdev=/dev/disk/by-partlabel/loaf-pstore best_effort=y
+
+[Install]
+WantedBy=multi-user.target

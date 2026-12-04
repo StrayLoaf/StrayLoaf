@@ -1,0 +1,20 @@
+# 2026-11-05 01:23 +08:00 迁移到 NetworkManager 后停用，设备上以 .disabled
+# 后缀保存；systemd-networkd 只保留 usb0 的 10-usb0.network。
+#
+# 停用前：wlan0 由 wpa_supplicant 完成关联，systemd-networkd 只负责 DHCP。
+# 路由度量低于 usb0 的静态默认路由，使外网流量优先走 WiFi；
+# 10.0.0.0/24 直连路由不受影响，SSH 与备用通道保持可用。
+# RequiredForOnline=no：AP 不可达时不阻塞 network-online.target。
+[Match]
+Name=wlan0
+
+[Network]
+DHCP=yes
+LinkLocalAddressing=no
+
+[Link]
+RequiredForOnline=no
+
+[DHCPv4]
+RouteMetric=100
+UseDNS=yes

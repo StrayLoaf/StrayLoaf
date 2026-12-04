@@ -1,0 +1,12 @@
+[Unit]
+Description=DBY-W09 charging indicator LED
+Documentation=file:///usr/local/libexec/loaf-charge-led
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/libexec/loaf-charge-led
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

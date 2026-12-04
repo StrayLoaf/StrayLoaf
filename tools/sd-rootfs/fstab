@@ -1,0 +1,3 @@
+# <file system> <dir> <type> <options> <dump> <pass>
+# 根文件系统由内核 root= 参数挂载，此条目与启动参数保持一致
+PARTUUID=bc2bb445-3790-4126-8d1d-60b56aaa53ae  /  f2fs  rw,relatime  0 0
