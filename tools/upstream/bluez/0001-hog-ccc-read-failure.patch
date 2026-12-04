@@ -1,0 +1,17 @@
+--- a/profiles/input/hog-lib.c
++++ b/profiles/input/hog-lib.c
+@@ -400,7 +400,14 @@
+ 	struct report *report = req->user_data;
+
+ 	if (status != 0) {
+-		error("Error reading CCC value: %s", att_ecode2str(status));
++		/* 部分 HID 设备的 CCC 描述符拒绝读取，此时仍需写入以启用通知，
++		 * 否则报表订阅不会注册，uhid 输入设备也不会创建。
++		 */
++		error("Error reading CCC value: %s, enabling anyway",
++							att_ecode2str(status));
++		write_ccc(report->hog, report->hog->attrib, report->ccc_handle,
++									report);
++		status = 0;
+ 		goto remove;
+ 	}

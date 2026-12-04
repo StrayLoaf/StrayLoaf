@@ -1,0 +1,48 @@
+// DBY-W09 无 SMMU 诊断 FIT：验证 SMMU 初始化是否影响显示扫描输出
+/dts-v1/;
+
+/ {
+	description = "DBY-W09 Linux (sm8250, no SMMU)";
+	#address-cells = <2>;
+
+	images {
+		kernel {
+			description = "Linux Image";
+			data = /incbin/("Image.gz");
+			type = "kernel";
+			arch = "arm64";
+			os = "linux";
+			compression = "gzip";
+			load = <0x0 0x91000000>;
+			entry = <0x0 0x91000000>;
+		};
+
+		fdt {
+			description = "DBY-W09 DTB (SMMU disabled)";
+			data = /incbin/("dby-w09-nosmmu.dtb");
+			type = "flat_dt";
+			arch = "arm64";
+			compression = "none";
+			load = <0x0 0x96000000>;
+		};
+
+		ramdisk {
+			description = "Initramfs";
+			data = /incbin/("initramfs.cpio.gz");
+			type = "ramdisk";
+			arch = "arm64";
+			os = "linux";
+			load = <0x0 0x97000000>;
+		};
+	};
+
+	configurations {
+		default = "conf";
+		conf {
+			kernel = "kernel";
+			fdt = "fdt";
+			ramdisk = "ramdisk";
+			bootargs = "console=tty0 rdinit=/init loglevel=8 ignore_loglevel panic=10 clk_ignore_unused pd_ignore_unused iommu.passthrough=1";
+		};
+	};
+};

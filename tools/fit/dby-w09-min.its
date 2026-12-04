@@ -1,0 +1,48 @@
+// DBY-W09 最小设备树诊断 FIT：只验证内核本身能否进入用户空间
+/dts-v1/;
+
+/ {
+	description = "DBY-W09 Linux minimal DT";
+	#address-cells = <2>;
+
+	images {
+		kernel {
+			description = "Linux Image";
+			data = /incbin/("Image.gz");
+			type = "kernel";
+			arch = "arm64";
+			os = "linux";
+			compression = "gzip";
+			load = <0x0 0x91000000>;
+			entry = <0x0 0x91000000>;
+		};
+
+		fdt {
+			description = "DBY-W09 minimal DTB";
+			data = /incbin/("dby-w09-min.dtb");
+			type = "flat_dt";
+			arch = "arm64";
+			compression = "none";
+			load = <0x0 0x96000000>;
+		};
+
+		ramdisk {
+			description = "Initramfs";
+			data = /incbin/("initramfs.cpio.gz");
+			type = "ramdisk";
+			arch = "arm64";
+			os = "linux";
+			load = <0x0 0x97000000>;
+		};
+	};
+
+	configurations {
+		default = "conf";
+		conf {
+			kernel = "kernel";
+			fdt = "fdt";
+			ramdisk = "ramdisk";
+			bootargs = "console=tty0 rdinit=/init loglevel=8 ignore_loglevel panic=10";
+		};
+	};
+};

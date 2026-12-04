@@ -1,0 +1,55 @@
+// DBY-W09 首轮启动 FIT：内核、设备树与 initramfs 一并承载
+/dts-v1/;
+
+/ {
+	description = "DBY-W09 Linux (sm8250)";
+	#address-cells = <2>;
+
+	images {
+		kernel {
+			description = "Linux Image";
+			data = /incbin/("Image.gz");
+			type = "kernel";
+			arch = "arm64";
+			os = "linux";
+			compression = "gzip";
+			load = <0x0 0x91000000>;
+			entry = <0x0 0x91000000>;
+		};
+
+		/*
+		 * 内核解压后约 43 MiB（0x91000000 至 0x93B00000），
+		 * 设备树与 initramfs 必须落在其上方，否则会被解压覆盖。
+		 */
+		fdt {
+			description = "DBY-W09 DTB";
+			data = /incbin/("dby-w09.dtb");
+			type = "flat_dt";
+			arch = "arm64";
+			compression = "none";
+			load = <0x0 0x96000000>;
+		};
+
+		ramdisk {
+			description = "Initramfs";
+			data = /incbin/("initramfs.cpio.gz");
+			type = "ramdisk";
+			arch = "arm64";
+			os = "linux";
+			load = <0x0 0x97000000>;
+		};
+	};
+
+	configurations {
+		default = "conf";
+		conf {
+			kernel = "kernel";
+			fdt = "fdt";
+			ramdisk = "ramdisk";
+			/*
+			 * U-Boot 的 bootm 不读取 FIT 配置中的 bootargs，内核命令行
+			 * 由 tools/host/boot-linux.sh 写入的 U-Boot 环境变量提供。
+			 */
+		};
+	};
+};
