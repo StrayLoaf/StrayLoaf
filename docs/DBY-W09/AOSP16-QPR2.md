@@ -22,7 +22,7 @@ GSI 构建号：`CP11.251209.009.A1`
 | 电池与充电状态 | 可用 | Health HAL |
 | 指示灯与震动 | 可用 | PM8150L 多色 LED 与 ERM 马达 |
 | 摄像头 | 计划中 | vendor 侧没有相机 HAL |
-| 视频硬件解码 | 计划中 | Venus 固件未接入 |
+| 视频硬件解码 | 制作中 | `MediaCodec` 一侧（`c2.v4l2.*`）已能出帧，收尾与输出块回收仍在处理；直接操作 `/dev/video1` 的 H.264、HEVC、VP9 解码可用 |
 | 蜂窝网络 | 不支持 | 本机型为 Wi-Fi 版 |
 | TEE | 计划中 | 密钥暂时由软件实现|
 
@@ -33,8 +33,9 @@ vendor 侧的 HAL 有两类来源：来自模拟器镜像的参考实现，与�
 | 单元 | 来源 | 说明 |
 |:--|:--|:--|
 | KeyMint、audio、power、Wi-Fi、蓝牙、图形栈 | 导入 | 来自 Android 36 模拟器镜像的 vendor 分区，落在 `pantry/dby-w09/hal/` 下 |
-| lights、vibrator、health、displayquality、sensors | 自编 | 源码在 `recipe/dby-w09/_shared/hals/` |
-| display-overlay、device-overlay | 自编 | 框架配置覆盖包，源码在 `recipe/dby-w09/_shared/overlays/` |
+| lights、vibrator、health、displayquality、sensors | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/` |
+| media（Venus 的 Codec2 组件，`c2.v4l2.*`） | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/video/`，来自 AOSP `external/v4l2_codec2`；阶段目录落在 `vendor/strayloaf/dby-w09/hals/video`，因为 `libchrome` 的 visibility 只对 `//vendor` 开放 |
+| display-overlay、device-overlay | 自编 | 框架配置覆盖包，源码在 `recipe/dby-w09/aosp16/shared/overlays/` |
 
 参考实现按清单从 `pantry/dby-w09/hal/` 导入，与编译无关。自编单元有两条途径，由 `--hal`
 选择，`fetch` 与 `bake` 都接受这个选项；配方为每个单元同时声明 `build.soong`（覆盖包为
@@ -144,7 +145,7 @@ gloves taste <loaf_id>
 **弹出「There's an internal problem with your device」**
 
 vendor 的兼容性声明（`compatibility_matrix.xml`）与 system 不匹配。确认
-`recipe/dby-w09/_shared/vendor/vintf/` 下的两份文件都在，且 GSI 版本与配方声明的平台代次
+`recipe/dby-w09/aosp16/shared/vendor/vintf/` 下的两份文件都在，且 GSI 版本与配方声明的平台代次
 一致。
 
 **adb 提示未授权**
