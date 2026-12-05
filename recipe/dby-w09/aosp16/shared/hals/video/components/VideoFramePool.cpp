@@ -35,6 +35,7 @@ std::optional<uint32_t> VideoFramePool::getBufferIdFromGraphicBlock(C2BlockPool&
 
     switch (blockPool.getAllocatorId()) {
     case C2PlatformAllocatorStore::GRALLOC:
+        // 移植自 gaokun3-dev/gaokun-android 的 v4l2-codec2/0006（GPL-3.0-or-later）。
         // BASIC_GRAPHIC 的块没有 pool data（原来的 GRALLOC 分支在这里解空指针），
         // AIDL bufferpool2 的块又不是 TYPE_BUFFERPOOL，两条路都取不到编号。
         // 按 dmabuf inode 取编号，块被回收后仍然稳定，与 BUFFERQUEUE 一支同源。

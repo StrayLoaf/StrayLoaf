@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // android.hardware.light.ILights/default 的注册入口。
 //
 // 框架在 SystemServer 启动时拿这个服务，BatteryService 与 SystemUI 通过它控制

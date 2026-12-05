@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * nl80211 的最小封装：管制域与通道表。
  *

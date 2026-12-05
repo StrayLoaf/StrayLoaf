@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // ERM 转子马达的 vibrator HAL 实现。
 //
 // 硬件由 tlmm gpio72 通断控制，内核侧是驱动 gpio-vibrator（input_ff_create_memless），

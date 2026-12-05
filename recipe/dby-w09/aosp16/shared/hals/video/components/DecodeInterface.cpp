@@ -424,6 +424,7 @@ c2_status_t DecodeInterface::queryColorAspects(
     return status;
 }
 
+// 移植自 gaokun3-dev/gaokun-android 的 v4l2-codec2/0015（GPL-3.0-or-later）。
 std::unique_ptr<C2Param> DecodeInterface::updatePictureSize(uint32_t width, uint32_t height) {
     if (width == 0 || height == 0) return nullptr;
 

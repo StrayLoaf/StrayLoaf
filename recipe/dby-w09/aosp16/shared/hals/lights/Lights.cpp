@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "Lights.h"
 
 #include <android-base/logging.h>

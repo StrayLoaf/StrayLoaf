@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * DBY-W09 的 vendor WiFi HAL：legacy wifi_hal 的函数表。
  *

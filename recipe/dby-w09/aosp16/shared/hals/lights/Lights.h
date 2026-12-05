@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // 多色通知灯的 lights HAL 实现。
 //
 // 硬件是 PM8150L 的三路 LPG，板级设备树只启用红、绿两颗，由 leds-qcom-lpg 注册成

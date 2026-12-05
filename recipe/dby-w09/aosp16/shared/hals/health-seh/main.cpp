@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * [OEM:OneUI] OneUI（Samsung 的 system）要求的 health HAL 扩展。
  *

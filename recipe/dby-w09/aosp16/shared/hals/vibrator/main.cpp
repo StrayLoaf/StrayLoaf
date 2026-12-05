@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // android.hardware.vibrator 的注册入口：IVibrator/default 与
 // IVibratorManager/default 共用同一颗马达实例，避免两个进程内对象各自持有
 // /dev/input/event* 的 fd 而互相覆盖效果。

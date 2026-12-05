@@ -451,6 +451,7 @@ void DecodeComponent::processCSDWork(const int32_t bitstreamId, const C2Work* wo
         }
     }
 
+    // 移植自 gaokun3-dev/gaokun-android 的 v4l2-codec2/0005（GPL-3.0-or-later）。
     // HEVC 的 CSD（VPS/SPS/PPS）单独送进设备会让固件在首个 SOURCE_CHANGE 之前挂住：本机
     // 固件收到只带参数集、又没有 CODECCONFIG 标志的缓冲时报 H265_CONFIG_FLAG_MISSING，
     // 按默认 SPS 编造一张图并等 CAPTURE 缓冲，而宿主正在等 SOURCE_CHANGE 才建输出队列，
