@@ -136,3 +136,8 @@
 # 核心进入系统错误；H.264 与 HEVC 在同一条路径上收尾干净。参数 stop_flush 取
 # 0 不发、1 发 FLUSH_ALL（默认）、2 发 FLUSH_OUTPUT，用来分辨断言由哪条命令触发。
 0029-media-venus-parametrize-stop-output-flush.patch
+# 恢复回路能真正重试。一次 ->runtime_resume() 或 ->runtime_suspend() 回调失败后，
+# PM 核心把错误码写进 dev->power.runtime_error，该字段只由 __pm_runtime_set_status()
+# 清零；留着它时之后每次 pm_runtime_get_sync() 都在 rpm_resume() 顶部返回 -EINVAL。
+# 补丁在失败分支按挂起状态重新置位，并给重试加 5 轮上限。
+0030-media-venus-clear-sticky-runtime-pm-error.patch

@@ -1,0 +1,73 @@
+diff --git a/drivers/media/platform/qcom/venus/core.c b/drivers/media/platform/qcom/venus/core.c
+--- a/drivers/media/platform/qcom/venus/core.c
++++ b/drivers/media/platform/qcom/venus/core.c
+@@ -75,6 +75,7 @@ static void venus_event_notify(struct venus_core *core, u32 event)
+ 	mutex_unlock(&core->lock);
+ 
+ 	disable_irq_nosync(core->irq);
++	core->sys_err_retries = 0;
+ 	schedule_delayed_work(&core->work, msecs_to_jiffies(10));
+ }
+ 
+@@ -83,6 +84,11 @@ static const struct hfi_core_ops venus_core_ops = {
+ };
+ 
+ #define RPM_WAIT_FOR_IDLE_MAX_ATTEMPTS 10
++/*
++ * 恢复回路的重试上限。重排之后每轮大约花 1 秒（hfi_core_init 等固件应答的超时），
++ * 5 轮约 6 秒；超过就停手，免得固件持续损坏时每秒重载一次固件。
++ */
++#define SYS_ERR_RECOVERY_MAX_ROUNDS 5
+ 
+ static void venus_sys_error_handler(struct work_struct *work)
+ {
+@@ -159,7 +165,22 @@ static void venus_sys_error_handler(struct work_struct *work)
+ 	pm_runtime_put_sync(core->dev);
+ 
+ 	if (failed) {
++		/*
++		 * 回调失败之后，PM 核心把错误码留在 dev->power.runtime_error 里，
++		 * 该字段只由 __pm_runtime_set_status() 清零；留着它时后面每一次
++		 * pm_runtime_get_sync() 都在 rpm_resume() 顶部直接返回 -EINVAL，
++		 * 重试进不到回调，恢复回路永远收敛不了。venus_shutdown() 与上面的
++		 * pm_runtime_put_sync() 已经让核心挂起，按挂起状态重新置位即可。
++		 */
++		pm_runtime_set_suspended(core->dev);
++
+ 		disable_irq_nosync(core->irq);
++		if (++core->sys_err_retries > SYS_ERR_RECOVERY_MAX_ROUNDS) {
++			dev_warn(core->dev,
++				 "System error recovery gave up after %u failed rounds\n",
++				 core->sys_err_retries);
++			return;
++		}
+ 		dev_warn_ratelimited(core->dev,
+ 				     "System error has occurred, recovery failed to %s\n",
+ 				     err_msg);
+@@ -167,6 +188,7 @@ static void venus_sys_error_handler(struct work_struct *work)
+ 		return;
+ 	}
+ 
++	core->sys_err_retries = 0;
+ 	dev_warn(core->dev, "system error has occurred (recovered)\n");
+ 
+ 	mutex_lock(&core->lock);
+diff --git a/drivers/media/platform/qcom/venus/core.h b/drivers/media/platform/qcom/venus/core.h
+--- a/drivers/media/platform/qcom/venus/core.h
++++ b/drivers/media/platform/qcom/venus/core.h
+@@ -163,6 +163,7 @@ struct venus_format {
+  * @done:	a completion for sync HFI operations
+  * @error:	an error returned during last HFI sync operations
+  * @sys_error:	an error flag that signal system error event
++ * @sys_err_retries:	recovery rounds attempted after the last system error
+  * @sys_err_done: a waitqueue to wait for system error recovery end
+  * @core_ops:	the core operations
+  * @pm_ops:	a pointer to pm operations
+@@ -223,6 +224,7 @@ struct venus_core {
+ 	struct completion done;
+ 	unsigned int error;
+ 	unsigned long sys_error;
++	unsigned int sys_err_retries;
+ 	wait_queue_head_t sys_err_done;
+ 	const struct hfi_core_ops *core_ops;
+ 	const struct venus_pm_ops *pm_ops;
