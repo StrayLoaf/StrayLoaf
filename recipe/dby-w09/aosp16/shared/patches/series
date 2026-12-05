@@ -141,3 +141,8 @@
 # 清零；留着它时之后每次 pm_runtime_get_sync() 都在 rpm_resume() 顶部返回 -EINVAL。
 # 补丁在失败分支按挂起状态重新置位，并给重试加 5 轮上限。
 0030-media-venus-clear-sticky-runtime-pm-error.patch
+# 固件把 EOS 输入缓冲当普通缓冲处理，用它的 alloc_len 做模运算；驱动历来只填
+# device_addr（惯例 0xdeadb000），alloc_len 为 0 时固件在 remu 上抛出除零异常，会话
+# 随后每秒报一条 1004，LAST 永远不到。补丁给 EOS 缓冲配一片 4 KiB 已映射缓冲并填上
+# alloc_len。
+0031-media-venus-size-the-eos-buffer.patch
