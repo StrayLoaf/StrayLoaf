@@ -91,16 +91,22 @@ StrayLoaf 会写入设备分区并替换系统镜像。刷写过程存在风险�
 - 本项目原创的代码、脚本、文档与配方采用 `GPL-3.0-or-later`，全文见根目录 `LICENSE`。
 - `recipe/` 下的派生文件沿用上游许可证：内核实现补丁与设备树为 `GPL-2.0-only`，
   U-Boot 补丁为 `GPL-2.0-or-later`。
-- `recipe/dby-w09/_shared/hals/ssc/third_party/` 收有 protobuf-c，沿用其
+- `recipe/dby-w09/aosp16/shared/hals/ssc/third_party/` 收有 protobuf-c，沿用其
   `BSD-2-Clause`，版权与全文见该目录的 `LICENSE`。
+- 分发的第三方组件与各自的许可证见 `ACKNOWLEDGEMENTS.md`；各 HAL 的组合许可证见
+  `recipe/dby-w09/aosp16/shared/hals/README.md`。
 
 ## 致谢
 
 本项目的配方建立在 Linux 内核、U-Boot、linux-firmware、AOSP 与 Arch Linux ARM 的工作之上，
-设备侧实现参考了 postmarketOS、linux-msm 与 freedreno 社区的经验。
+设备侧实现参考了 postmarketOS、linux-msm、freedreno 与 gaokun3-dev 社区的经验。
+视频硬解的 Codec2 组件移植了 gaokun3-dev 的 v4l2_codec2 补丁。
 
-感谢 protobuf-c、liblp、avbtool 与 soong 的维护者。
+感谢 protobuf-c、liblp、avbtool 与 soong 的项目与维护者。
+
+StrayLoaf 建立在这些工作之上，在此一并致谢。
+具体内容可以参考 `ACKNOWLEDGEMENTS.md`。
 
 版本：0.0.1
 
-记录时间：2026-12-01 16:33 +08:00
+记录时间：2026-12-05 22:43 +08:00
