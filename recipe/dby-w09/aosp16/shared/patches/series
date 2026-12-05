@@ -146,3 +146,7 @@
 # 随后每秒报一条 1004，LAST 永远不到。补丁给 EOS 缓冲配一片 4 KiB 已映射缓冲并填上
 # alloc_len。
 0031-media-venus-size-the-eos-buffer.patch
+# msm 绑定之后的日志通道。补丁给 drm_log 加三项：只给 drm_client_lib.log_drivers
+# 列出的驱动挂 console；模式设置从打印线程挪到注册与热插拔的进程上下文；启动后期
+# 注册时不带 CON_PRINTBUFFER。
+0032-drm-log-console-after-msm-bind.patch

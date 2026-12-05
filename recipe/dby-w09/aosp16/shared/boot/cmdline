@@ -2,13 +2,17 @@
 #
 # 参数来自实验阶段实测可用的原厂命令行，去掉 4.19 内核特有的项：
 # - earlycon 指向板载 GENI 串口，接上串口时读内核最早期的一段输出。console= 只留
-#   dbyfb，不挂 ttyMSM0：这块板子没有引出的串口，而串口 console 是同步输出，
-#   115200 下每字节约 87 微秒，一次启动的 289 KiB 日志要发 25 秒，内核初始化与
-#   first-stage 的模块加载全被这段时间占据。接串口调试时把 console=ttyMSM0,115200n8
-#   加回本行即可；
+#   面板的两条（dbyfb 与 drm_log），不挂 ttyMSM0：这块板子没有引出的串口，而串口
+#   console 是同步输出，115200 下每字节约 87 微秒，一次启动的 289 KiB 日志要发
+#   25 秒，内核初始化与 first-stage 的模块加载全被这段时间占据。接串口调试时把
+#   console=ttyMSM0,115200n8 加回本行即可；
 # - console=dbyfb 是 init/dby-fb.c 里的旧式 console，直接写 U-Boot 留下的帧缓冲。
 #   旧式 console 在非 RT 内核上由 printk 调用者同步执行，屏幕内容与内核进度
 #   一致；GKI 关掉了 VT 与 fbcon，tty0 收不到任何日志；
+# - console=drm_log 是 DRM 客户端日志。msm 绑定后继承的扫描输出被停掉，dbyfb 写的
+#   字随之消失，drm_log 接着在 msm 自己的扫描缓冲上画，直到 SurfaceFlinger 成为
+#   DRM 主设备之前一直有效；drm_client_lib.log_drivers=msm 让 simpledrm 不注册这条
+#   console，启动早期的输出仍只来自 dbyfb；
 # - panic=0 让内核停在 panic 现场。GKI 的 CONFIG_PANIC_TIMEOUT=-1 表示 panic
 #   后立即 emergency_restart，复位会把屏幕上的现场一起冲掉；
 # - ignore_loglevel 让早期日志直接输出，ABL 会追加 loglevel=0；
@@ -35,4 +39,4 @@
 #   里的 /lib/firmware 在切换根之后不可达，触摸 AFE 与蓝牙 NVM 都在第二阶段加载。
 #   早于切换根的消费者（GPU）仍能从 ramdisk 拿到，两处内容由 pantry 的固件条目
 #   一次铺出，ramdisk 覆盖层与 vendor 段各存一份。
-console=dbyfb earlycon=msm_geni_serial,0xa90000 irqchip.gicv3_pseudo_nmi=1 watchdog_thresh=5 panic=0 lpm_levels.sleep_disabled=1 swiotlb=2048 loop.max_part=7 cgroup.memory=nokmem,nosocket ignore_loglevel printk.devkmsg=on log_buf_len=2M rawdump_log.partuuid=dbd102bf-6c3c-ac6c-3e2b-5279ff512341 firmware_class.path=/vendor/firmware
+console=dbyfb console=drm_log drm_client_lib.log_drivers=msm earlycon=msm_geni_serial,0xa90000 irqchip.gicv3_pseudo_nmi=1 watchdog_thresh=5 panic=0 lpm_levels.sleep_disabled=1 swiotlb=2048 loop.max_part=7 cgroup.memory=nokmem,nosocket ignore_loglevel printk.devkmsg=on log_buf_len=2M rawdump_log.partuuid=dbd102bf-6c3c-ac6c-3e2b-5279ff512341 firmware_class.path=/vendor/firmware

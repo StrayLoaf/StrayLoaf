@@ -307,10 +307,12 @@ CONFIG_PSTORE_BLK=m
 CONFIG_DEVMEM=y
 
 # 面板上的内核日志。屏幕是阶段一唯一可见的输出通道，而 GKI 关掉了 VT 与
-# fbcon，DRM_MSM 又是模块，`console=tty0` 没有任何驱动接手。simpledrm 直接
-# 接管 U-Boot 留下的 chosen/framebuffer，drm_log 把它变成名为 drm_log 的
-# console：注册时按 CON_PRINTBUFFER 回放此前的全部日志，之后逐行同步输出。
-# 内核命令行用 console=drm_log 指定该 console，见 boot/cmdline。
+# fbcon，DRM_MSM 又是模块，`console=tty0` 没有任何驱动接手。simpledrm 接管
+# U-Boot 留下的 chosen/framebuffer，作用是把卡号让给 hwc 期望的 card1；启动
+# 早期的日志由 0010 补丁的同步 console 直接写那块显存。DRM_CLIENT_LOG 留给
+# msm：它绑定后注册名为 drm_log 的 console，命令行同时选中它（见 boot/cmdline），
+# 日志接着画在 msm 自己的扫描缓冲上。0032 补丁让 simpledrm 不注册这条 console，
+# 并关掉启动后期注册时的整段回放。
 CONFIG_DRM_SIMPLEDRM=y
 CONFIG_DRM_CLIENT_LOG=y
 CONFIG_DRM_CLIENT_DEFAULT_LOG=y

@@ -117,6 +117,9 @@ gloves serve <loaf_id> --channel fastboot --dry-run   # 先看计划
 gloves serve <loaf_id> --channel fastboot
 ```
 
+fastboot 那一节同时把内核命令行写成环境镜像写进 `reserved1`（配方里的 `env_part` 与
+`env_size`），随后脱离电脑的自启动因此使用与本次下发相同的命令行。
+
 设备停在 EDL 时，配方声明的步骤只覆盖 `super` 里 vendor 的 extent，写入后复位：
 
 ```bash

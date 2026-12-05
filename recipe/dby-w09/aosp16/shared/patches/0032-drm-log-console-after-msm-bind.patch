@@ -1,0 +1,135 @@
+--- a/drivers/gpu/drm/clients/drm_log.c
++++ b/drivers/gpu/drm/clients/drm_log.c
+@@ -8,7 +8,9 @@
+ #include <linux/font.h>
+ #include <linux/init.h>
+ #include <linux/iosys-map.h>
++#include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/string.h>
+ #include <linux/types.h>
+ 
+ #include <drm/drm_client.h>
+@@ -29,6 +31,19 @@
+ module_param(scale, uint, 0444);
+ MODULE_PARM_DESC(scale, "Integer scaling factor for drm_log, default is 1");
+ 
++/*
++ * 只给列表里列出的 DRM 驱动挂 drm_log，缺省（空串）保持上游行为。
++ *
++ * 命令行写作 console=dbyfb console=drm_log drm_client_lib.log_drivers=msm：
++ * simpledrm 在启动早期 probe，它不注册 console，U-Boot 留下的帧缓冲继续由
++ * 同步 console 写；msm 作为模块在 /vendor 就绪后绑定，注册同名 console 并由
++ * 命令行选中，日志此后画在 msm 自己完成模式设置的扫描缓冲上，不再写那块
++ * 已经离开扫描的显存。
++ */
++static char *log_drivers;
++module_param(log_drivers, charp, 0444);
++MODULE_PARM_DESC(log_drivers, "DRM drivers to attach to (comma separated), default is all");
++
+ /**
+  * DOC: overview
+  *
+@@ -315,6 +330,12 @@
+ 	mutex_lock(&dlog->lock);
+ 	drm_log_free_scanout(client);
+ 	dlog->probed = false;
++
++	/*
++	 * 模式设置放在这里完成：注册与热插拔都在进程上下文进入，而打印线程
++	 * 一旦在模式设置里停住，其它 CPU 的 printk 就拿不回 console。
++	 */
++	drm_log_init_client(dlog);
+ 	mutex_unlock(&dlog->lock);
+ 	return 0;
+ }
+@@ -350,8 +371,9 @@
+ 	struct drm_log *dlog = console_to_drm_log(con);
+ 	int i;
+ 
++	/* 模式设置已在注册时完成，这里只绘制，不做可能阻塞的初始化 */
+ 	if (!dlog->probed)
+-		drm_log_init_client(dlog);
++		return;
+ 
+ 	/* Check that we are still the master before drawing */
+ 	if (drm_master_internal_acquire(dlog->client.dev)) {
+@@ -378,18 +400,44 @@
+ 	mutex_unlock(&dlog->lock);
+ }
+ 
+-static void drm_log_register_console(struct console *con)
++static void drm_log_register_console(struct console *con, bool replay)
+ {
+ 	strscpy(con->name, "drm_log");
+ 	con->write_thread = drm_log_write_thread;
+ 	con->device_lock = drm_log_lock;
+ 	con->device_unlock = drm_log_unlock;
+-	con->flags = CON_PRINTBUFFER | CON_NBCON;
++	con->flags = CON_NBCON;
++	if (replay)
++		con->flags |= CON_PRINTBUFFER;
+ 	con->index = -1;
+ 
+ 	register_console(con);
+ }
+ 
++/*
++ * 驱动名筛选：dev->driver->name 与 log_drivers 的逗号分隔项逐项比较，
++ * 列表为空表示不筛选。
++ */
++static bool drm_log_driver_listed(const struct drm_device *dev)
++{
++	const char *name = dev->driver->name;
++	const char *p = log_drivers;
++
++	if (!p)
++		return true;
++
++	while (*p) {
++		const char *end = strchrnul(p, ',');
++		size_t len = end - p;
++
++		if (len == strlen(name) && !strncmp(p, name, len))
++			return true;
++		p = *end ? end + 1 : end;
++	}
++
++	return false;
++}
++
+ /**
+  * drm_log_register() - Register a drm device to drm_log
+  * @dev: the drm device to register.
+@@ -397,6 +445,12 @@
+ void drm_log_register(struct drm_device *dev)
+ {
+ 	struct drm_log *new;
++	bool replay;
++
++	if (!drm_log_driver_listed(dev)) {
++		drm_dbg(dev, "Not registering with drm log\n");
++		return;
++	}
+ 
+ 	new = kzalloc(sizeof(*new), GFP_KERNEL);
+ 	if (!new)
+@@ -408,9 +462,16 @@
+ 
+ 	drm_client_register(&new->client);
+ 
+-	drm_log_register_console(&new->con);
++	/*
++	 * 启动后期才注册（驱动是模块、/vendor 就绪后 probe）时，环形缓冲里已有
++	 * 几十万字符，整段回放要逐行重画，console 会被长时间占用，屏幕上也看不出
++	 * 这些已经过去的记录，因此只画注册之后的记录。
++	 */
++	replay = system_state < SYSTEM_RUNNING;
++	drm_log_register_console(&new->con, replay);
+ 
+-	drm_dbg(dev, "Registered with drm log as %s\n", new->con.name);
++	drm_info(dev, "Registered with drm log as %s%s\n", new->con.name,
++		 replay ? "" : " (live only)");
+ 	return;
+ 
+ err_free:
