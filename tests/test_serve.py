@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import zlib
+from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 from support import make_loaf, make_recipe
@@ -15,6 +18,7 @@ from gloves.errors import RecipeError
 from gloves.layout import Layout
 from gloves.loaf import find_loaf
 from gloves.recipe import load_recipe
+from gloves.ui import Ui
 
 RECIPE = "dby-w09/aosp16"
 LOADER = "Huawei865870_devprg.elf"
@@ -130,6 +134,47 @@ def test_fastboot_启动计划合并命令行(tmp_path: Path) -> None:
     assert "console=dbyfb" in step["cmdline"]
     assert "androidboot.verifiedbootstate=orange" in step["cmdline"]
     assert "#" not in step["cmdline"]
+    # 默认不写 U-Boot 环境，自启动沿用板上已有的 bootargs
+    assert step["env_part"] is None
+    assert step["env_size"] is None
+
+
+def test_fastboot_启动可写环境分区(tmp_path: Path) -> None:
+    setup(
+        tmp_path,
+        FASTBOOT_BODY.replace(
+            'staging_size: "255M",',
+            'staging_size: "255M", env_part: reserved1, env_size: "0x1f000",',
+        ),
+    )
+    plan = plan_for(tmp_path, "fastboot")
+    step = plan.steps[0]
+    assert step["env_part"] == "reserved1"
+    assert step["env_size"] == 0x1F000
+    # 生成环境镜像需要 mkenvimage，随计划一并核对
+    assert "mkenvimage" in plan.tools
+
+
+def test_fastboot_环境分区缺大小或分区名时终止(tmp_path: Path, capsys) -> None:
+    missing_size = tmp_path / "缺大小"
+    setup(
+        missing_size,
+        FASTBOOT_BODY.replace(
+            'staging_size: "255M",', 'staging_size: "255M", env_part: reserved1,'
+        ),
+    )
+    assert serve(missing_size, "--channel", "fastboot", "--dry-run") == 1
+    assert "env_size" in capsys.readouterr().err
+
+    missing_part = tmp_path / "缺分区名"
+    setup(
+        missing_part,
+        FASTBOOT_BODY.replace(
+            'staging_size: "255M",', 'staging_size: "255M", env_size: "0x1f000",'
+        ),
+    )
+    assert serve(missing_part, "--channel", "fastboot", "--dry-run") == 1
+    assert "env_part" in capsys.readouterr().err
 
 
 def test_局部写只在_edl_通道可用(tmp_path: Path, capsys) -> None:
@@ -283,6 +328,64 @@ def test_启动步骤按_32_mib_分段(tmp_path: Path) -> None:
     with fit.open("r+b") as handle:
         handle.truncate(10 * uboot.BLOCK_SIZE)
     assert spec.chunks() == [(0, 4), (4, 4), (8, 2)]
+
+
+def test_启动时写环境镜像供自启动使用(tmp_path: Path) -> None:
+    """镜像要与 preboot 的 ``env import -c`` 对应：CRC32 打头、正文补到分区大小。"""
+    fit = tmp_path / "fit.bin"
+    fit.write_bytes(b"\0" * uboot.BLOCK_SIZE)
+    cmdline = "console=dbyfb console=drm_log drm_client_lib.log_drivers=msm"
+    spec = uboot.BootSpec(
+        fit=fit,
+        cmdline=cmdline,
+        addr=0xA6000000,
+        staging="staging",
+        staging_size=None,
+        env_part="reserved1",
+        env_size=0x1F000,
+        workdir=tmp_path,
+    )
+    fake = _RecordingFastboot()
+    # 记录用的替身只实现 boot 用到的三个方法，cast 让它满足 Fastboot 的标注
+    uboot.boot(cast(channel.Fastboot, fake), spec, Ui(color="never", quiet=True))
+
+    assert "flash reserved1 uboot.env" in fake.calls
+    assert fake.calls.index("flash reserved1 uboot.env") < len(fake.calls) - 1
+    assert fake.calls[-1].startswith("run:bootm")
+
+    blob = fake.flashed["reserved1"]
+    assert len(blob) == 0x1F000
+    assert zlib.crc32(blob[4:]) == int.from_bytes(blob[:4], "little")
+    body = blob[4:].split(b"\0", 1)[0].decode()
+    assert body == f"bootargs={cmdline}"
+    # 余下部分按 mkenvimage 的缺省填充字节补齐
+    assert set(blob[4 + len(body) + 1 :]) <= {0xFF, 0x00}
+
+    plain = replace(spec, env_part=None, env_size=None)
+    quiet = _RecordingFastboot()
+    uboot.boot(cast(channel.Fastboot, quiet), plain, Ui(color="never", quiet=True))
+    assert not any(call.startswith("flash reserved1") for call in quiet.calls)
+
+
+class _RecordingFastboot:
+    """记录收到的 fastboot 命令与写入内容，回一个假的暂存分区起始块号。"""
+
+    timeout = 5
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.flashed: dict[str, bytes] = {}
+
+    def oem(self, command: str, timeout: int | None = None, check: bool = True) -> str:
+        self.calls.append(command)
+        return ""
+
+    def flash(self, partition: str, image: Path, timeout: int | None = None) -> None:
+        self.calls.append(f"flash {partition} {image.name}")
+        self.flashed[partition] = image.read_bytes()
+
+    def getvar(self, name: str, timeout: int | None = None) -> str:
+        return "435900"
 
 
 def test_地址写法解析() -> None:

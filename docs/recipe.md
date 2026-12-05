@@ -147,8 +147,15 @@ serve:
     - {flash: vendor, partition: "super:vendor"}
     - {reboot: system}
   fastboot:
-    - {boot: fit, addr: "0xa6000000", staging: staging, staging_size: "255M"}
+    - {boot: fit, addr: "0xa6000000", staging: staging, staging_size: "255M",
+       cmdline: cmdline, bootconfig: [bootconfig],
+       env_part: reserved1, env_size: "0x1f000"}
 ```
+
+`boot` 步骤用 `cmdline` 与 `bootconfig` 列出的文件拼出内核命令行。声明 `env_part` 与
+`env_size` 时，下发会在 `bootm` 之前把只含 `bootargs` 一项的 U-Boot 环境镜像写进该分区，
+脱离电脑的自启动因此使用同一份命令行；两项需要同时给出，`env_size` 与 U-Boot 的
+`env_load_size` 一致。
 
 `taste` 段：`transport` 为 `adb` 或 `ssh-usb-ecm`，`checks` 为检查项列表，每项给出 `name`、
 `run`、`timeout` 与一项期望（`expect`、`expect_contains`、`expect_nonempty`）。

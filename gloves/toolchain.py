@@ -63,6 +63,7 @@ TOOLS: dict[str, Tool] = {
     "openssl": Tool("openssl", "签署 crumb 与导出印章公钥", "openssl"),
     "lpmake": Tool("lpmake", "组装 super 的动态分区", "android-tools"),
     "fastboot": Tool("fastboot", "经 fastboot 通道烧写与启动", "android-tools"),
+    "mkenvimage": Tool("mkenvimage", "生成 U-Boot 环境镜像（自启动用的命令行）", "uboot-tools"),
     "adb": Tool("adb", "经 adb 通道执行设备命令", "android-tools"),
     "edl": Tool("edl", "经 EDL 通道读写分区", "edl"),
     "lpdump": Tool("lpdump", "解析 super 的分区布局", "android-tools"),

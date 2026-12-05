@@ -7,10 +7,11 @@ U-Boot 的 fastboot 后端只写物理分区，整条流程是「flash 写入 + 
 
 from __future__ import annotations
 
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from .channel import Fastboot
+from .channel import Fastboot, run
 from .errors import RecipeError
 from .ui import Ui
 
@@ -30,6 +31,10 @@ class BootSpec:
     addr: int
     staging: str
     staging_size: int | None
+    # 自启动用的环境镜像：U-Boot 的 preboot 从 env_part 读回并只导入 bootargs
+    env_part: str | None = None
+    env_size: int | None = None
+    workdir: Path | None = None
     block_size: int = BLOCK_SIZE
     chunk_blocks: int = CHUNK_BLOCKS
 
@@ -105,6 +110,36 @@ def boot(fastboot: Fastboot, spec: BootSpec, ui: Ui) -> None:
         fastboot.oem(f"run:scsi read 0x{address:x} 0x{block + offset:x} 0x{count:x}")
         address += count * spec.block_size
 
+    # 自启动路径 bootcmd → bootmenu → boot_android 只从环境变量取 bootargs，而板上
+    # 持久的那份只是 env 分区里的镜像（preboot 用 ``env import -c`` 导入），先写好再 bootm
+    if spec.env_part is not None:
+        write_env(fastboot, spec, ui)
+
     ui.task(f"启动 FIT: 0x{spec.addr:x}")
     # 内核接管之后会话断开，回包拿不到属预期
     fastboot.oem(f"run:bootm 0x{spec.addr:x}", timeout=30, check=False)
+
+
+def write_env(fastboot: Fastboot, spec: BootSpec, ui: Ui) -> None:
+    """把只含 bootargs 一项的环境镜像写进 env 分区，格式为 mkenvimage 的 checksum 格式。"""
+    if spec.env_part is None or spec.env_size is None:
+        raise RecipeError("写 U-Boot 环境需要 env_part 与 env_size 两项")
+    text = f"bootargs={spec.cmdline}\n"
+    if len(text) + 4 >= spec.env_size:
+        raise RecipeError(
+            f"命令行 {len(text)} 字节放不进 {spec.env_size} 字节的环境分区 {spec.env_part}"
+        )
+
+    if spec.workdir is not None:
+        spec.workdir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=spec.workdir, prefix="uboot-env.") as work:
+        source = Path(work) / "env.txt"
+        source.write_text(text, encoding="utf-8")
+        image = Path(work) / "uboot.env"
+        run(
+            ["mkenvimage", "-s", str(spec.env_size), "-o", str(image), str(source)],
+            purpose="生成 U-Boot 环境镜像",
+            ui=ui,
+        )
+        ui.task(f"写入 {spec.env_part}: 环境镜像（{image.stat().st_size} 字节）")
+        fastboot.flash(spec.env_part, image, timeout=FLASH_TIMEOUT)

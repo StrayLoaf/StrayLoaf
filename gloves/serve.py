@@ -176,6 +176,8 @@ def build(layout: Layout, recipe: Recipe, loaf: Loaf, name: str) -> Plan:
     tools = ["fastboot"] if name == "fastboot" else ["edl"]
     if partial:
         tools.append("lpdump")
+    if any(step.get("env_part") for step in normalized):
+        tools.append("mkenvimage")
     return Plan(channel=name, steps=tuple(normalized), loader=loader, tools=tuple(tools))
 
 
@@ -217,6 +219,8 @@ def _extra_keys(action: str) -> set[str]:
             "addr",
             "staging",
             "staging_size",
+            "env_part",
+            "env_size",
             "cmdline",
             "bootconfig",
             "block_size",
@@ -327,6 +331,15 @@ def _boot(
     if ":" in staging:
         raise RecipeError(f"{where} 的 staging 须为物理分区名: {staging!r}")
     staging_size = parse_size(str(raw["staging_size"])) if "staging_size" in raw else None
+    env_part = str(raw["env_part"]) if "env_part" in raw else None
+    if env_part is not None:
+        if ":" in env_part:
+            raise RecipeError(f"{where} 的 env_part 须为物理分区名: {env_part!r}")
+        if "env_size" not in raw:
+            raise RecipeError(f"{where} 的 env_part 需要一并给出 env_size（环境分区大小）")
+    env_size = _env_size(where, raw["env_size"]) if "env_size" in raw else None
+    if env_size is not None and env_part is None:
+        raise RecipeError(f"{where} 的 env_size 需要一并给出 env_part（环境分区名）")
 
     files = [recipe_mod.resolve_file(layout, recipe, item) for item in _as_list(raw.get("cmdline"))]
     files += [
@@ -346,10 +359,23 @@ def _boot(
         "addr": addr,
         "staging": staging,
         "staging_size": staging_size,
+        "env_part": env_part,
+        "env_size": env_size,
         "cmdline": uboot.merge_cmdline(files),
         "block_size": block_size,
         "chunk_blocks": chunk_blocks,
     }
+
+
+def _env_size(where: str, value) -> int:
+    """环境分区的大小，须与 U-Boot 的 env_load_size 一致，否则板上 CRC 校验不过。"""
+    text = str(value).strip()
+    if text[:2].lower() == "0x":
+        try:
+            return int(text, 16)
+        except ValueError as exc:
+            raise RecipeError(f"{where} 的 env_size 无法解析: {value!r}") from exc
+    return parse_size(text)
 
 
 def _positive_int(value, what: str) -> int:
@@ -421,9 +447,10 @@ def describe(plan: Plan) -> list[str]:
             lines.append(f"reboot {step['target']}")
         elif action == "boot":
             size = step["payload"].stat().st_size
+            saved = f"，并写 {step['env_part']} 环境镜像" if step["env_part"] else ""
             lines.append(
                 f"boot   {step['slice']:12} → 0x{step['addr']:x}，经 {step['staging']} 中转，"
-                f"{size} 字节"
+                f"{size} 字节{saved}"
             )
     return lines
 
@@ -465,6 +492,9 @@ def _execute_fastboot(layout: Layout, plan: Plan, ui: Ui, serial: str | None) ->
                 addr=step["addr"],
                 staging=step["staging"],
                 staging_size=step["staging_size"],
+                env_part=step["env_part"],
+                env_size=step["env_size"],
+                workdir=layout.tmp,
                 block_size=step["block_size"],
                 chunk_blocks=step["chunk_blocks"],
             )

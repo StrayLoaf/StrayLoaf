@@ -802,7 +802,9 @@ serve:
        # 内核命令行与 bootconfig 条目都经 U-Boot 的 bootargs 传下去；bootconfig-debug
        # 与 ramdisk.debug 成对出现，删调试段时这里一起去掉
        cmdline: shared/boot/cmdline,
-       bootconfig: [shared/boot/bootconfig, shared/boot/bootconfig-debug]}
+       bootconfig: [shared/boot/bootconfig, shared/boot/bootconfig-debug],
+       # 自启动只从 reserved1 开头的 0x1f000 字节环境镜像取 bootargs（U-Boot 的 env_load_size）
+       env_part: reserved1, env_size: "0x1f000"}
 
 # 试吃：adb 通道逐项核对，单项失败不打断后续检查
 taste:
