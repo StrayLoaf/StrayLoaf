@@ -30,7 +30,9 @@
 	chassis-type = "tablet";
 
 	aliases {
+		/* uart12 是 U-Boot 到内核共用的调试串口，uart0 是 GNSS 的串口 */
 		serial0 = &uart12;
+		serial1 = &uart0;
 	};
 
 	/*
@@ -151,6 +153,32 @@
 			linux,can-disable;
 			wakeup-source;
 		};
+	};
+
+	/*
+	 * 板载 GNSS 是 Airoha AG3335，串口与引脚配置见文件后部的 GNSS 段。芯片的
+	 * 数据通道由用户态守护管理，内核只负责供电与主从唤醒：PM8150A 的 LDO4（资源
+	 * ldoc4，regulators-1 的 ldo4）提供 1.8 V，GPS 唤醒主机为 gpio68（上升沿中断），
+	 * 主机唤醒 GPS 为 gpio169，gpio131 是外部电源的使能脚。
+	 */
+	gnss: gnss {
+		compatible = "lbs,airoha";
+
+		pinctrl-names = "default";
+		pinctrl-0 = <&gps_default_state>;
+
+		vdd-supply = <&vreg_l4c_1p8>;
+		gps-wakeup-host-gpios = <&tlmm 68 GPIO_ACTIVE_HIGH>;
+		host-wakeup-gps-gpios = <&tlmm 169 GPIO_ACTIVE_HIGH>;
+		power-enable-gpios = <&tlmm 131 GPIO_ACTIVE_HIGH>;
+	};
+
+	/*
+	 * 原厂机型信息节点：GNSS 的参考时钟取自 DCXO。驱动只读
+	 * qcom,gps_dcxo 与 qcom,gps_power_gpio_ctrl 两项。
+	 */
+	huawei_gps_info {
+		qcom,gps_dcxo = "1";
 	};
 
 	/*
@@ -594,6 +622,34 @@
 };
 
 /*
+ * GNSS：板载 Airoha AG3335 挂在 QUPv3 wrap0 的 SE0（0x980000）上，四线 UART。
+ * 原厂只把控制器置为 ok，引脚复用与偏置来自基座的 qupv3_se0_4uart_pins；
+ * 主线 sm8250.dtsi 没有 SE0 的串口节点，这里按同族的 uart6 补齐。
+ *
+ * 别名 serial1 让它固定成 ttyHS1：qcom_geni_serial 按 serial 别名取线号，
+ * 没有别名时按 ida 分配，加载顺序一变节点名就跟着变。原厂 anld 打开的也是
+ * /dev/ttyHS1，探针与固件下载工具可以沿用同一个路径。
+ */
+&qupv3_id_0 {
+	uart0: serial@980000 {
+		compatible = "qcom,geni-uart";
+		reg = <0 0x00980000 0 0x4000>;
+		clock-names = "se";
+		clocks = <&gcc GCC_QUPV3_WRAP0_S0_CLK>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&qup_uart0_default>;
+		interrupts = <GIC_SPI 601 IRQ_TYPE_LEVEL_HIGH>;
+		power-domains = <&rpmhpd RPMHPD_CX>;
+		operating-points-v2 = <&qup_opp_table>;
+		interconnects = <&qup_virt MASTER_QUP_CORE_0 0 &qup_virt SLAVE_QUP_CORE_0 0>,
+				<&gem_noc MASTER_AMPSS_M0 0 &config_noc SLAVE_QUP_0 0>;
+		interconnect-names = "qup-core",
+				      "qup-config";
+		status = "okay";
+	};
+};
+
+/*
  * PCIe0 承载板载 QCA6391（QCA6390 封装）。原厂节点 qcom,wlan-rc-num = <0>
  * 确认 WLAN 使用 1x1 的 PCIe0；PHY 供电与其他 SM8250 参考设计一致，
  * 用 PM8150 的 L5A 0.88 V 与 L9A 1.2 V。
@@ -920,6 +976,19 @@
 		};
 
 		/*
+		 * GNSS 供电：原厂 lbs 节点的 lbs-vdd-spmu 指向 pm8150a_l4（资源 ldoc4），
+		 * 1.8 V、150 mA，只给 Airoha AG3335 供电，由驱动按需使能。这一路是
+		 * PMIC5 PLDO，1.8 V 落在支持范围内；PMIC a 的 L4 是 NLDO，最高只到
+		 * 1.304 V。
+		 */
+		vreg_l4c_1p8: ldo4 {
+			regulator-name = "vreg_l4c_1p8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		/*
 		 * 前后摄 I/O 电源：原厂 cam-sensor 节点的 cam_vio-supply 指向
 		 * pm8150a_l5（资源 ldoc5），初始化电压 1.8 V。该路只给两个传感器
 		 * 供电，由驱动按需使能。
@@ -1166,6 +1235,68 @@
 		drive-strength = <16>;
 		output-low;
 		bias-pull-up;
+	};
+
+	/*
+	 * GNSS 的控制脚。gpio68 是芯片唤醒主机的输出，保留上拉；gpio169 与 gpio131 是
+	 * 主机侧的两个输出，偏置交给驱动。原厂的 airoha_default 把 gpio68、gpio169 与
+	 * 蓝牙控制脚 gpio145 放在同一组，这里只保留 GPS 自己的三颗。
+	 */
+	gps_default_state: gps-default-state {
+		wakeup-host-pins {
+			pins = "gpio68";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		host-wakeup-pins {
+			pins = "gpio169";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		power-enable-pins {
+			pins = "gpio131";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+
+	/*
+	 * uart0（SE0）四线流控的偏置与原厂 qupv3_se0_4uart_pins 的 active 状态一致：
+	 * cts 与 rx 禁用偏置，rts 下拉，tx 上拉。
+	 */
+	qup_uart0_default: qup-uart0-default-state {
+		cts-pins {
+			pins = "gpio28";
+			function = "qup0";
+			drive-strength = <2>;
+			bias-disable;
+		};
+
+		rts-pins {
+			pins = "gpio29";
+			function = "qup0";
+			drive-strength = <2>;
+			bias-pull-down;
+		};
+
+		tx-pins {
+			pins = "gpio30";
+			function = "qup0";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		rx-pins {
+			pins = "gpio31";
+			function = "qup0";
+			drive-strength = <2>;
+			bias-disable;
+		};
 	};
 
 	/* uart6 四线流控的偏置与原厂 qupv3_se6_4uart_pins 一致 */

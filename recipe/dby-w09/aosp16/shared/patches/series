@@ -150,3 +150,11 @@
 # 列出的驱动挂 console；模式设置从打印线程挪到注册与热插拔的进程上下文；启动后期
 # 注册时不带 CON_PRINTBUFFER。
 0032-drm-log-console-after-msm-bind.patch
+
+# Airoha AG3335 的控制面：供电（PM8150A 的 L4 或外部使能脚）、GPS 唤醒主机的中断、
+# 主机唤醒 GPS 的输出脚，以及 /dev/airoha_gps 上的三个 ioctl。原厂 4.19 的
+# drivers/lbs 只做这三件事，数据通道由用户态 anld 守护管理；这里按 mainline 的
+# gpio consumer、regulator 与 miscdevice 接口重写，命令字保持原值，首次上电仍
+# 同时把唤醒线拉高。串口与设备树节点在 shared/dts 里，判定芯片是否需要主机下发
+# 固件的探针是 tools/device/airoha-probe.c。
+0033-misc-add-airoha-gps-power.patch

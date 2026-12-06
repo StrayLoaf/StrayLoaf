@@ -1,6 +1,6 @@
 # 设备侧工具
 
-更新时间：2026-12-05 22:42 +08:00
+更新时间：2026-12-06 12:41 +08:00
 
 本目录的 C 程序在设备上运行，需要交叉编译后复制到设备。
 
@@ -194,3 +194,37 @@ python3 tools/host/qcom/dby-w09/venus-compare-nv12.py --layout y \
 
 码流同样要不带 B 帧。帧序对齐靠 `MediaCodec` 的显示顺序，与 `venus-drain` 的直连
 路径无关。
+
+## airoha-probe
+
+判定板载 Airoha AG3335 通电后是否自行输出 NMEA，用来选定 GNSS 的接入路线：自启动
+路线只需电源驱动与串口，主机下发固件的路线要导入原厂守护与固件。
+
+```bash
+aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static \
+  tools/device/airoha-probe.c -o airoha-probe
+adb root && adb push airoha-probe /data/local/tmp/
+adb shell chmod +x /data/local/tmp/airoha-probe
+adb shell /data/local/tmp/airoha-probe
+```
+
+工具先打开 `/dev/airoha_gps` 读 DCXO 类型并用 `0xc0ad` 通电，再按 `--baud` 的列表
+逐个打开 `/dev/ttyHS1`，把读到的原始字节按十六进制打印。认出一句 NMEA 之后，它向
+串口写 `$PAIR021*39` 并等三秒，回答里有 `$PAIR021` 就说明芯片运行着主固件。
+
+```bash
+# 换串口节点或延长每个波特率的读取时长
+/data/local/tmp/airoha-probe --tty /dev/ttyHS1 --seconds 5
+
+# 芯片已由别处供电时不动电源，结束后也留着电
+/data/local/tmp/airoha-probe --no-power --keep-power
+```
+
+退出码 0 表示收到 NMEA（自启动路线），1 表示只收到二进制帧或全程静默（需要主机
+下发固件），2 是用法或设备节点错误。`--rtscts` 打开硬件流控，用于排除 CTS 一直无效
+导致的发送侧停滞。
+
+实测（2026-12-06）：DCXO 类型 `1`，115200 收到 100 字节引导阶段日志，末行 `System halt!`；
+230400 与 9600 都没有字节，退出码 1。
+
+`adb root` 之后 shell 域是 permissive 的 `su`，新节点与串口不需要额外 SELinux 策略。

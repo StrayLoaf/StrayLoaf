@@ -19,11 +19,13 @@ GSI 构建号：`CP11.251209.009.A1`
 | Wi-Fi | 可用 | QCA6391，ath11k |
 | 蓝牙 | 可用 | QCA6391，磁吸键盘与触控笔 |
 | 传感器 | 可用 | 加速度计与环境光，SDSP 经 hexagonrpcd |
+| 定位（GNSS） | 计划中 | 板载 Airoha AG3335，经 QUPv3 SE0 四线 UART 连接；原厂由 HIDL 2.0 HAL 与 anld 守护进程驱动。内核侧的电源与唤醒控制、SE0 串口已接入并上机验证（0033 补丁，`/dev/ttyHS1`、`/dev/airoha_gps`），探针判定芯片需要主机下发固件 |
 | 电池与充电状态 | 可用 | Health HAL |
 | 指示灯与震动 | 可用 | PM8150L 多色 LED 与 ERM 马达 |
 | 摄像头 | 计划中 | vendor 侧没有相机 HAL |
 | 视频硬件解码 | 制作中 | `MediaCodec` 一侧（`c2.v4l2.*`）已能出帧，收尾与输出块回收仍在处理；直接操作 `/dev/video1` 的 H.264、HEVC、VP9 解码可用 |
 | 蜂窝网络 | 不支持 | 本机型为 Wi-Fi 版 |
+| 自动时区 | 不可用 | 本机型没有蜂窝网络，NITZ 通道不存在；AOSP 未配置定位时区 provider，框架判定为 `NOT_SUPPORTED`。GNSS 接通之后另行处理 |
 | TEE | 计划中 | 密钥暂时由软件实现|
 
 ## HAL

@@ -1,0 +1,339 @@
+diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
+index d6d960809..be9798e71 100644
+--- a/drivers/misc/Kconfig
++++ b/drivers/misc/Kconfig
+@@ -310,6 +310,19 @@ config QCOM_FASTRPC
+ 	  applications DSP processor. Say M if you want to enable this
+ 	  module.
+ 
++config AIROHA_GPS_POWER
++	tristate "Airoha AG3335 GNSS power control"
++	depends on GPIOLIB
++	depends on REGULATOR
++	help
++	  Power, reset and host wakeup control for the Airoha AG3335 GNSS
++	  chip. The chip is powered through a regulator (or an enable GPIO on
++	  some boards), the host wakeup line raises an interrupt and the
++	  firmware download tool drives the chip through /dev/airoha_gps.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called airoha-gps-power.
++
+ config SGI_GRU
+ 	tristate "SGI GRU driver"
+ 	depends on X86_UV && SMP
+diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
+index b8b5710c3..5742701f9 100644
+--- a/drivers/misc/Makefile
++++ b/drivers/misc/Makefile
+@@ -19,6 +19,7 @@ obj-$(CONFIG_PHANTOM)		+= phantom.o
+ obj-$(CONFIG_RPMB)		+= rpmb-core.o
+ obj-$(CONFIG_QCOM_COINCELL)	+= qcom-coincell.o
+ obj-$(CONFIG_QCOM_FASTRPC)	+= fastrpc.o
++obj-$(CONFIG_AIROHA_GPS_POWER)	+= airoha-gps-power.o
+ obj-$(CONFIG_SENSORS_BH1770)	+= bh1770glc.o
+ obj-$(CONFIG_SENSORS_APDS990X)	+= apds990x.o
+ obj-$(CONFIG_ENCLOSURE_SERVICES) += enclosure.o
+diff --git a/drivers/misc/airoha-gps-power.c b/drivers/misc/airoha-gps-power.c
+new file mode 100644
+index 000000000..ec36db3b3
+--- /dev/null
++++ b/drivers/misc/airoha-gps-power.c
+@@ -0,0 +1,297 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Airoha AG3335 GNSS 的电源与主从唤醒控制。
++ *
++ * 这颗芯片的数据通道由 Airoha 的 anld 守护进程管理，内核只承担控制面：
++ *
++ *   - 供电取自 PM8150A 的 LDO4（1.8 V），部分板子改由一个使能脚控制外部电源，
++ *     两条路径由 /huawei_gps_info 的 qcom,gps_power_gpio_ctrl 选择；
++ *   - 主从唤醒各一条：GPS 唤醒主机为输入，配成上升沿中断；主机唤醒 GPS 为输出；
++ *   - /dev/airoha_gps 上的三个 ioctl，供用户态开关电源、拨动唤醒线与读取 DCXO 类型。
++ *
++ * 与原厂 4.19 驱动一致的两处行为：GPIO 在通电之前先就位（唤醒线为高、电源使能脚
++ * 为低），以及 power ioctl 执行完继续把唤醒线拉到同一电平。原厂 HAL 上电时只发
++ * 一条 0xc0ad，唤醒线的高电平就来自这条路径，拆开会让首次上电后的唤醒脚停在
++ * 引导阶段的电平上。
++ *
++ * 与原厂实现的差异：稳压器由设备树的 vdd-supply 指向具体节点，限压交给 regulator
++ * 框架处理；原厂那两个 voltage-level/current-level 私有属性不再解析。
++ */
++
++#include <linux/device.h>
++#include <linux/errno.h>
++#include <linux/fs.h>
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/regulator/consumer.h>
++#include <linux/sysfs.h>
++#include <linux/types.h>
++
++/* 命令字沿用原厂 anld 的取值，不是 _IOC 编码，改动会让已有的用户态工具失配 */
++#define AIROHA_GPS_POWER_CTRL		0xc0ad
++#define AIROHA_GPS_HOST_WAKEUP_CTRL	0xc0ae
++#define AIROHA_GPS_GET_DCXO_TYPE	0xc0af
++
++/**
++ * struct airoha_gps - 一块 AG3335 的控制面状态
++ * @dev: 平台设备
++ * @vdd: 供电稳压器，gpio 电源路径下为空
++ * @wakeup_host: GPS 唤醒主机的输入脚
++ * @host_wakeup: 主机唤醒 GPS 的输出脚
++ * @power_enable: 外部电源使能脚，只在 gpio 电源路径下切换电平
++ * @misc: /dev/airoha_gps
++ * @gpio_power: 板上是否用使能脚控制电源
++ * @powered: 当前供电状态，避免重复使能与关断稳压器
++ */
++struct airoha_gps {
++	struct device *dev;
++	struct regulator *vdd;
++	struct gpio_desc *wakeup_host;
++	struct gpio_desc *host_wakeup;
++	struct gpio_desc *power_enable;
++	struct miscdevice misc;
++	bool gpio_power;
++	bool powered;
++};
++
++/*
++ * /huawei_gps_info 是原厂设备树给出的机型信息节点，记录这颗芯片的参考时钟来源与
++ * 电源接法。属性值是字符串，按有无判定，与原厂的 of_property_read_bool 一致。
++ */
++static struct device_node *airoha_gps_info_node(void)
++{
++	return of_find_node_by_path("/huawei_gps_info");
++}
++
++static int airoha_gps_dcxo_type(void)
++{
++	struct device_node *info = airoha_gps_info_node();
++	int dcxo;
++
++	if (!info)
++		return -ENODEV;
++
++	dcxo = of_property_read_bool(info, "qcom,gps_dcxo");
++	of_node_put(info);
++
++	return dcxo;
++}
++
++static int airoha_gps_power(struct airoha_gps *gps, bool on)
++{
++	int ret;
++
++	if (gps->gpio_power) {
++		gpiod_set_value_cansleep(gps->power_enable, on);
++		return 0;
++	}
++
++	if (on)
++		ret = regulator_enable(gps->vdd);
++	else
++		ret = regulator_disable(gps->vdd);
++	if (ret)
++		dev_err(gps->dev, "稳压器%s失败: %d\n", on ? "使能" : "关断", ret);
++
++	return ret;
++}
++
++static long airoha_gps_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
++{
++	struct airoha_gps *gps = container_of(file->private_data, struct airoha_gps, misc);
++	bool on;
++	int ret;
++
++	switch (cmd) {
++	case AIROHA_GPS_POWER_CTRL:
++		if (arg > 1)
++			return -EINVAL;
++
++		on = arg;
++		if (gps->powered != on) {
++			ret = airoha_gps_power(gps, on);
++			if (ret)
++				return ret;
++			gps->powered = on;
++		}
++
++		/*
++		 * 原厂的分支在这里没有 break：上电之后立即把主机唤醒线拉高，
++		 * 同一次调用完成两件事。掉电时同样把唤醒线拉低。
++		 */
++		fallthrough;
++	case AIROHA_GPS_HOST_WAKEUP_CTRL:
++		if (arg > 1)
++			return -EINVAL;
++
++		gpiod_set_value_cansleep(gps->host_wakeup, arg);
++		return 0;
++	case AIROHA_GPS_GET_DCXO_TYPE:
++		return airoha_gps_dcxo_type();
++	default:
++		return -ENOTTY;
++	}
++}
++
++static const struct file_operations airoha_gps_fops = {
++	.owner = THIS_MODULE,
++	.unlocked_ioctl = airoha_gps_ioctl,
++	.compat_ioctl = airoha_gps_ioctl,
++	.llseek = noop_llseek,
++};
++
++static ssize_t gps_gpio_debug_show(struct device *dev, struct device_attribute *attr, char *buf)
++{
++	struct airoha_gps *gps = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "host_wakeup_gps=%d\n", gpiod_get_value_cansleep(gps->host_wakeup));
++}
++
++static ssize_t gps_gpio_debug_store(struct device *dev, struct device_attribute *attr,
++				    const char *buf, size_t count)
++{
++	struct airoha_gps *gps = dev_get_drvdata(dev);
++	unsigned int value;
++	int ret;
++
++	ret = kstrtouint(buf, 0, &value);
++	if (ret)
++		return ret;
++	if (value > 1)
++		return -EINVAL;
++
++	gpiod_set_value_cansleep(gps->host_wakeup, value);
++
++	return count;
++}
++
++static DEVICE_ATTR_RW(gps_gpio_debug);
++
++static struct attribute *airoha_gps_attrs[] = {
++	&dev_attr_gps_gpio_debug.attr,
++	NULL,
++};
++
++static const struct attribute_group airoha_gps_group = {
++	.attrs = airoha_gps_attrs,
++};
++
++/*
++ * 中断处理只留一行日志。唤醒之后由用户态的 GNSS 栈读取串口数据，内核不参与协议，
++ * 也不清中断标志——电平由芯片维持，清除动作在芯片那一侧。
++ */
++static irqreturn_t airoha_gps_wakeup_host_isr(int irq, void *data)
++{
++	struct airoha_gps *gps = data;
++
++	dev_info(gps->dev, "GPS 请求唤醒主机\n");
++
++	return IRQ_HANDLED;
++}
++
++static int airoha_gps_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct airoha_gps *gps;
++	struct device_node *info;
++	int irq;
++	int ret;
++
++	gps = devm_kzalloc(dev, sizeof(*gps), GFP_KERNEL);
++	if (!gps)
++		return -ENOMEM;
++	gps->dev = dev;
++
++	info = airoha_gps_info_node();
++	gps->gpio_power = info && of_property_read_bool(info, "qcom,gps_power_gpio_ctrl");
++	of_node_put(info);
++
++	/*
++	 * 使能脚先在低位就位。gpio 电源路径下它就是总电源，通电由 ioctl 触发；
++	 * 稳压器路径下这颗脚在原厂树上也只被配置、从不切换。
++	 */
++	gps->power_enable = devm_gpiod_get_optional(dev, "power-enable", GPIOD_OUT_LOW);
++	if (IS_ERR(gps->power_enable))
++		return dev_err_probe(dev, PTR_ERR(gps->power_enable), "申请电源使能脚失败\n");
++	if (gps->gpio_power && !gps->power_enable)
++		return dev_err_probe(dev, -EINVAL, "设备树声明了 gpio 电源路径，却缺少电源使能脚\n");
++
++	if (!gps->gpio_power) {
++		gps->vdd = devm_regulator_get(dev, "vdd");
++		if (IS_ERR(gps->vdd))
++			return dev_err_probe(dev, PTR_ERR(gps->vdd), "申请稳压器失败\n");
++	}
++
++	/* 主机唤醒脚初值为高电平，与原厂驱动一致 */
++	gps->host_wakeup = devm_gpiod_get(dev, "host-wakeup-gps", GPIOD_OUT_HIGH);
++	if (IS_ERR(gps->host_wakeup))
++		return dev_err_probe(dev, PTR_ERR(gps->host_wakeup), "申请主机唤醒脚失败\n");
++
++	gps->wakeup_host = devm_gpiod_get(dev, "gps-wakeup-host", GPIOD_IN);
++	if (IS_ERR(gps->wakeup_host))
++		return dev_err_probe(dev, PTR_ERR(gps->wakeup_host), "申请 GPS 唤醒脚失败\n");
++
++	irq = gpiod_to_irq(gps->wakeup_host);
++	if (irq < 0)
++		return dev_err_probe(dev, irq, "GPS 唤醒脚没有中断\n");
++
++	ret = devm_request_irq(dev, irq, airoha_gps_wakeup_host_isr, IRQF_TRIGGER_RISING,
++			       "airoha-gps-wakeup", gps);
++	if (ret)
++		return dev_err_probe(dev, ret, "登记 GPS 唤醒中断失败\n");
++
++	gps->misc.minor = MISC_DYNAMIC_MINOR;
++	gps->misc.name = "airoha_gps";
++	gps->misc.fops = &airoha_gps_fops;
++	gps->misc.parent = dev;
++	ret = misc_register(&gps->misc);
++	if (ret)
++		return dev_err_probe(dev, ret, "登记 /dev/airoha_gps 失败\n");
++
++	ret = devm_device_add_group(dev, &airoha_gps_group);
++	if (ret) {
++		misc_deregister(&gps->misc);
++		return dev_err_probe(dev, ret, "登记 sysfs 属性失败\n");
++	}
++
++	platform_set_drvdata(pdev, gps);
++
++	dev_info(dev, "AG3335 控制就绪：DCXO=%d，电源路径=%s，唤醒中断=%d\n",
++		 airoha_gps_dcxo_type(), gps->gpio_power ? "gpio" : "稳压器", irq);
++
++	return 0;
++}
++
++static void airoha_gps_remove(struct platform_device *pdev)
++{
++	struct airoha_gps *gps = platform_get_drvdata(pdev);
++
++	misc_deregister(&gps->misc);
++
++	if (gps->powered)
++		airoha_gps_power(gps, false);
++}
++
++static const struct of_device_id airoha_gps_of_match[] = {
++	{ .compatible = "lbs,airoha" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, airoha_gps_of_match);
++
++static struct platform_driver airoha_gps_driver = {
++	.probe = airoha_gps_probe,
++	.remove = airoha_gps_remove,
++	.driver = {
++		.name = "airoha-gps-power",
++		.of_match_table = airoha_gps_of_match,
++	},
++};
++module_platform_driver(airoha_gps_driver);
++
++MODULE_DESCRIPTION("Airoha AG3335 GNSS power and wakeup control");
++MODULE_LICENSE("GPL");

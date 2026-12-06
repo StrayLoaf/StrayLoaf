@@ -207,6 +207,10 @@ btqca
 rfcomm
 hidp
 rfkill
+# GNSS 的两个模块：gnss 是内核的 GNSS 子系统骨架，airoha-gps-power 是 0033
+# 补丁的 AG3335 控制面。前者当前没有消费者，保留给后续按 GNSS 子系统接入
+# 的驱动；探针只需要后者与内建的 geni 串口。
+airoha-gps-power
 gnss
 
 # 诊断与内存

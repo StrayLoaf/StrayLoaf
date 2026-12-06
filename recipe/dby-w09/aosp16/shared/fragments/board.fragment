@@ -226,6 +226,12 @@ CONFIG_PCI_PWRCTRL_PWRSEQ=m
 # 子节点一直不绑定，没有 hci0。
 CONFIG_POWER_SEQUENCING_QCOM_WCN=m
 
+# 定位：板载 Airoha AG3335 的控制面。数据通道在用户态，内核只负责供电与主从唤醒，
+# 驱动是 0033 补丁新增的 drivers/misc/airoha-gps-power.c。写成 =m 与其它板级驱动
+# 一致：probe 不依赖用户态组件，模块在首阶段 ramdisk 加载时就有 /dev/airoha_gps。
+# 串口由 GKI 内建的 SERIAL_QCOM_GENI 提供，设备树节点见 shared/dts。
+CONFIG_AIROHA_GPS_POWER=m
+
 # 音频：ADSP 的 qdsp6 前端、SM8250 声卡与 WCD938x 编解码
 CONFIG_SND_SOC_QCOM=m
 CONFIG_SND_SOC_QDSP6=m
