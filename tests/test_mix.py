@@ -182,6 +182,24 @@ def test_源码变化时重做(tmp_path: Path) -> None:
     assert mix_crumb(tmp_path)["inputs_digest"] != first["inputs_digest"]
 
 
+def test_引用的文件内容变化时重做(tmp_path: Path, capsys) -> None:
+    """build.files 指向的文件改了内容，单元必须重编。
+
+    片段、设备树与模块清单在配方里写成路径。只把路径字符串放进指纹时，内容改了单元
+    依旧被判为未变，内核与产物继续用上一轮的那份，改一条 Kconfig 片段等于没改。
+    """
+    make_tree(tmp_path)
+    assert bake(tmp_path) == 0
+    artifacts = tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool"
+    assert (artifacts / "marker.txt").read_text(encoding="utf-8") == "from pantry\n"
+    capsys.readouterr()
+
+    write(tmp_path, "pantry/testdev/marker.txt", "changed\n")
+    assert bake(tmp_path, "--resume") == 0
+    assert "复用 ingredient/tool" not in capsys.readouterr().out
+    assert (artifacts / "marker.txt").read_text(encoding="utf-8") == "changed\n"
+
+
 def test_编译失败时终止并留痕(tmp_path: Path, capsys) -> None:
     make_tree(tmp_path, source="int main(void) { return missing_symbol; }\n")
     assert bake(tmp_path) == 1

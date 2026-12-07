@@ -94,7 +94,7 @@ def run(
         if soong_units:
             soong_mod.preanalyze(layout, recipe, soong_units, stage.dir, ui, jobs)
         for role, spec_unit in units.items():
-            digest = _unit_digest(recipe, role, spec_unit, prepare_units, values, chain)
+            digest = _unit_digest(layout, recipe, role, spec_unit, prepare_units, values, chain)
             previous = done.get(role)
             if (
                 reuse
@@ -265,7 +265,31 @@ def _prepare_units(layout: Layout, recipe: Recipe) -> dict[str, str]:
     }
 
 
+def _unit_sources(layout: Layout, recipe: Recipe, spec: dict) -> dict[str, str]:
+    """单元自己引用的外部文件：内容指纹按配方里写的相对路径索引。
+
+    build 段的 files、fragments 与 modules.list 是路径，只把路径字符串放进指纹时，
+    内容改了单元依旧被判为未变。改一条 Kconfig 片段、换一份设备树之后内核继续复用
+    上一轮的产物，这正是“改片段没生效”的来源。取内容哈希，索引用配方里的写法而不是
+    解析后的绝对路径，指纹因此与仓库位置无关。
+    """
+    sources: dict[str, str] = {}
+    for item in spec.get("files", []) or []:
+        relative = str(item.get("from", ""))
+        sources[f"file/{relative}"] = sha256_file(_resolve_source(layout, recipe, relative))
+    fragments = spec.get("fragments", []) or []
+    for fragment in [fragments] if isinstance(fragments, str) else fragments:
+        relative = str(fragment)
+        sources[f"fragment/{relative}"] = sha256_file(_resolve_source(layout, recipe, relative))
+    modules = spec.get("modules")
+    if isinstance(modules, dict) and modules.get("list"):
+        relative = str(modules["list"])
+        sources[f"modules/{relative}"] = sha256_file(_resolve_source(layout, recipe, relative))
+    return sources
+
+
 def _unit_digest(
+    layout: Layout,
     recipe: Recipe,
     role: str,
     spec: dict,
@@ -282,6 +306,9 @@ def _unit_digest(
         "toolchain": dict(chain.versions) if chain is not None else {},
         "hal": recipe.hal,
     }
+    sources = _unit_sources(layout, recipe, spec)
+    if sources:
+        payload["sources"] = sources
     return sha256_bytes(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode())
 
 
