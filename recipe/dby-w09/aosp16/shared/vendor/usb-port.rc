@@ -1,0 +1,10 @@
+# android.hardware.usb.IUsb/default 的端口 HAL，二进制由 shared/hals/usb 的 soong
+# 单元编出。框架的 UsbPortManager 读它的端口状态，Settings 的 USB 偏好设置页据
+# dataRole 决定功能选项是否可点；没有这个服务时选项全部灰显（2026-12-06 实测）。
+#
+# 可执行文件的类型在 vendor_file_contexts 里登记为 hal_usb_default_exec，平台的
+# vendor 策略把它放进 hal_usb_default 域；服务名与 VINTF 片段里的 fqname 一致。
+service vendor.usb-default /vendor/bin/hw/android.hardware.usb-service.dby
+    class hal
+    user system
+    group system

@@ -1,0 +1,24 @@
+// android.hardware.usb.IUsb/default 的端口 HAL。
+//
+// 框架用它判断端口的当前数据角色：Settings 的 USB 偏好设置页只在 dataRole 为
+// device 时允许切换用途，没有端口时所有选项保持灰显（2026-12-06 实测）。本机的
+// dwc3 只有 peripheral 模式，PM8150B 的 typec 区未启用，/sys/class/usb_role 也
+// 没有端口，因此实现按固定能力上报，见 UsbPorts.h 的说明。
+//
+// 不写 default_applicable_licenses：上游的 hardware_interfaces_license 只对
+// hardware/interfaces 下的模块可见，从 device/ 引用会被 soong 的可见性检查挡下来。
+cc_binary {
+    name: "android.hardware.usb-service.dby",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "UsbPorts.cpp",
+        "main.cpp",
+    ],
+    shared_libs: [
+        "android.hardware.usb-V3-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+}

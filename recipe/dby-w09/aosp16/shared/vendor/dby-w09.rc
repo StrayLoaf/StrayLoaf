@@ -12,9 +12,10 @@
 # /data 挂载启动并以 SIGABRT 退出。
 #
 # USB：GSI 的 init.usb.configfs.rc 只负责属性触发，gadget 的目录与 FunctionFS
-# 挂载在厂商的 init.<hardware>.usb.rc 里。本项目自建一个只含 adb 的 gadget。
-# mtp 功能尚未建，组合固定为 adb；框架起来后 UsbDeviceManager 会按
-# persist.sys.usb.config 切换组合，那时再改成 mtp,adb。
+# 挂载在厂商的 init.<hardware>.usb.rc 里。本项目自建 adb、mtp 与 ptp 三个函数，
+# 全部走通用的 FunctionFS。ACK 6.18 已经没有 f_mtp 与 f_ptp，GSI 的 rc 里链接
+# mtp.gs0 与 ptp.gs1 的动作在当前内核上注定失败，理由与补法写在下方的触发器旁边。
+# 框架起来后 UsbDeviceManager 按 persist.sys.usb.config 切换组合，缺省仍是 adb。
 #
 # 绑定时序：三个环节需按这个顺序就位。adbd 是 APEX 里的 updatable 服务，apexd
 # 加载完 APEX 之前 init 拒绝启动它，因此它要等到 post-fs-data 之后；functionfs 在
@@ -54,9 +55,29 @@ on fs
     mkdir /config/usb_gadget/g1/configs/b.1 0770 shell shell
     mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 shell shell
     mkdir /config/usb_gadget/g1/functions/ffs.adb
-    mkdir /dev/usb-ffs 0770 shell shell
+    # 0775 而非 0770：打开 mtp 与 ptp 的 ep0 的是 system_server（uid 1000），它在
+    # 0770 的 /dev/usb-ffs 上没有执行位，open 直接得到 EACCES。2026-12-07 实测该目录为
+    # 0770 shell shell 时 UsbDeviceManagerJNI 报 `could not open control for mtp
+    # Permission denied`，框架侧看不到 MTP 的控制 fd。
+    mkdir /dev/usb-ffs 0775 shell shell
     mkdir /dev/usb-ffs/adb 0770 shell shell
     mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+
+    # MTP 与 PTP 走通用的 FunctionFS。框架在 nativeOpenControl() 里打开
+    # /dev/usb-ffs/mtp/ep0 或 /dev/usb-ffs/ptp/ep0 并写各自的描述符
+    # （MtpDescriptors.cpp 的 writeDescriptors），对应的是 ffs 函数而不是内核里的
+    # f_mtp 与 f_ptp。挂载必须先于 UsbService 构造 UsbDeviceManager：控制 fd 在构造时
+    # 打开一次，晚于这一刻就只剩空 fd，本次启动内无法补上。uid/gid 取 1024（AID_MTP）：
+    # ep0 由 system_server 打开，ep1 至 ep3 由 android.process.media 里的 MtpServer
+    # 打开，两个进程都在 mtp 组里。取 system 时后半段被 DAC 拦住，日志报
+    # `MtpServer: Failed to start usb driver!`。
+    # no_disconnect 让解绑之后 ffs 仍然保留已写入的描述符，切换用途时不必重新挂载。
+    mkdir /config/usb_gadget/g1/functions/ffs.mtp
+    mkdir /dev/usb-ffs/mtp 0770 system system
+    mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
+    mkdir /config/usb_gadget/g1/functions/ffs.ptp
+    mkdir /dev/usb-ffs/ptp 0770 system system
+    mount functionfs ptp /dev/usb-ffs/ptp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
 
     mount_all /vendor/etc/fstab.qcom --early
     mount_all /vendor/etc/fstab.qcom --late
@@ -131,6 +152,35 @@ on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.u
     symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
     write /config/usb_gadget/g1/UDC a600000.usb
     setprop sys.usb.state adb
+
+# MTP 与 PTP 的链接在这里补齐：GSI 的 init.usb.configfs.rc 链接 functions/mtp.gs0
+# 与 functions/ptp.gs1，而 ACK 6.18 没有 f_mtp 与 f_ptp，目标不存在，链接与随后的
+# UDC 写入都会失败。这两个用途实际走上面 on fs 挂好的 ffs.mtp 与 ffs.ptp。
+#
+# 时序：框架切换用途时先把 sys.usb.config 写成 none（GSI 的动作解绑 UDC、删掉 f1 至
+# f3、停 adbd），再写目标值；同一属性上 system 侧的动作先执行、vendor 侧后执行。所以
+# 这里只在 f1 上补 ffs 函数：,adb 组合随后由 GSI 的 sys.usb.ffs.ready 动作补 ffs.adb、
+# 写 UDC 并置 sys.usb.state；mtp 与 ptp 没有 adbd 参与，GSI 那一轮写 UDC 时配置里
+# 一个函数都没有（被内核拒绝），补链后由这里自己写 UDC 完成绑定。
+#
+# sys.usb.state 只由 GSI 的动作写：vendor_init 对它没有写许可。
+on property:sys.usb.config=mtp && property:sys.usb.configfs=1
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
+    write /config/usb_gadget/g1/UDC a600000.usb
+
+on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
+
+on property:sys.usb.config=ptp && property:sys.usb.configfs=1
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    symlink /config/usb_gadget/g1/functions/ffs.ptp /config/usb_gadget/g1/configs/b.1/f1
+    write /config/usb_gadget/g1/UDC a600000.usb
+
+on property:sys.usb.config=ptp,adb && property:sys.usb.configfs=1
+    rm /config/usb_gadget/g1/configs/b.1/f1
+    symlink /config/usb_gadget/g1/functions/ffs.ptp /config/usb_gadget/g1/configs/b.1/f1
 
 # 绑定 UDC 的辅助进程，时序与理由见 usb-bind.sh 文件头。不放进任何 class：
 # 由上面 on boot 里的 start 拉起。seclabel 写 init：/system/bin/sh 的 shell_exec 到

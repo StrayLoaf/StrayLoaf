@@ -777,6 +777,28 @@
 (allow hal_vibrator_default input_device (dir (search open read getattr)))
 (allow hal_vibrator_default input_device (chr_file (open read write getattr ioctl map)))
 
+; USB 端口 HAL：框架的 UsbPortManager 读端口状态，Settings 的 USB 偏好设置页据
+; dataRole 决定功能选项是否可点。平台 private/hal_usb.te 已把 uevent 套接字、sysfs
+; 与服务注册的 binder 规则授给 hal_usb / hal_usb_server 属性，服务名的标签在
+; plat_service_contexts 里已有映射，这里只补本仓自建的域与 exec 类型，以及 init
+; 到该域的过渡。实现不上报 sysfs，因此不需要额外的设备节点许可。
+(type hal_usb_default)
+(typeattributeset domain (hal_usb_default))
+(typeattributeset halserverdomain (hal_usb_default))
+(typeattributeset hal_usb (hal_usb_default))
+(typeattributeset hal_usb_server (hal_usb_default))
+(roletype object_r hal_usb_default)
+(type hal_usb_default_exec)
+(typeattributeset file_type (hal_usb_default_exec))
+(typeattributeset exec_type (hal_usb_default_exec))
+(typeattributeset vendor_file_type (hal_usb_default_exec))
+(roletype object_r hal_usb_default_exec)
+(typetransition init hal_usb_default_exec process hal_usb_default)
+(allow init hal_usb_default_exec (file (read getattr map execute open)))
+(allow init hal_usb_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_usb_default (process (noatsecure)))
+(allow hal_usb_default hal_usb_default_exec (file (read getattr map execute open entrypoint)))
+
 ; 开发者选项里的 logpersistd 面板。Settings 的
 ; AbstractLogpersistPreferenceController.isAvailable() 按 ro.debuggable 判定，载荷把它置 1
 ; （ramdisk 的 adb_debug.prop），面板因此显示；resume 时 LogdSizePreferenceController 与

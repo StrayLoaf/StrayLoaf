@@ -93,4 +93,21 @@
          （dts 里 dr_mode），声明 usb.host 会连带影响 UsbManager 与依赖它的应用，
          而以太网这项在没有网口时只是多一个连不上网的 NetworkAgent。 -->
     <feature name="android.hardware.ethernet" />
+
+    <!-- USB：SystemServer 只在 FEATURE_USB_HOST、FEATURE_USB_ACCESSORY 或
+         Build.IS_EMULATOR 三者之一成立时启动 UsbService（SystemServer.java 的
+         startOtherServices）。三条都落空时 UsbService 不注册，UsbManager 因此没有
+         binder 后端，Settings 的 USB 选项页与「正在通过 USB 为此设备充电」通知都没有
+         数据来源。
+
+         这里声明 accessory。声明 usb.host 会连带构建 UsbHostManager，而本机 dwc3
+         只有 peripheral 模式（dts 的 dr_mode），没有可枚举的 host 控制器；accessory
+         与设备侧能力相符，同时开启 AOAP 配件模式。
+
+         缺少这一项时的现场（2026-12-06 实测）：`dumpsys usb` 返回
+         `Can't find service: usb`，`pm list features` 里找不到任何 usb 项。
+
+         本项只解决框架侧的入口。MTP、PTP、MIDI 与仅充电这些组合还需要 gadget 里
+         有对应的函数目录与 functionfs 挂载，见 dby-w09.rc 的 USB 段。 -->
+    <feature name="android.hardware.usb.accessory" />
 </permissions>

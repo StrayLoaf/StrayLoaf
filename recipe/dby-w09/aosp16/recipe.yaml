@@ -238,6 +238,19 @@ inputs:
                to: bin/hw/android.hardware.vibrator-service.dby}
             - {name: android.hardware.vibrator-V4-ndk,
                to: lib64/android.hardware.vibrator-V4-ndk.so}
+    usb:
+      version: dby-w09
+      source: local
+      path: recipe/dby-w09/aosp16/shared/hals/usb
+      prebuilt: "pantry:hal/usb-hal"
+      build:
+        soong:
+          stage: device/strayloaf/dby-w09/hals/usb
+          modules:
+            - {name: android.hardware.usb-service.dby,
+               to: bin/hw/android.hardware.usb-service.dby}
+            - {name: android.hardware.usb-V3-ndk,
+               to: lib64/android.hardware.usb-V3-ndk.so}
     health:
       version: dby-w09
       source: local
@@ -592,12 +605,13 @@ vendor:
     lights-root: "@artifacts/lights"
     media-root: "@artifacts/media"
     vibrator-root: "@artifacts/vibrator"
+    usb-root: "@artifacts/usb"
     audio-root: "@artifacts/audio"
   lists:
     - list: shared/lists/vendor-hal.list
       roots: [health-root, displayquality-root, hal-root, sensors-root, display-overlay,
               device-overlay, bluetooth-root, audio-root, lights-root, vibrator-root,
-              media-root]
+              usb-root, media-root]
     - {list: shared/lists/vendor-system.list, roots: [vendor-system]}
     - {list: shared/lists/graphics-hal.list, roots: [graphics-root, graphics-turnip]}
 
@@ -668,6 +682,11 @@ vendor:
     - {from: shared/vendor/vibrator.rc, to: etc/init/vibrator-default.rc, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.light.xml, to: etc/vintf/manifest/android.hardware.light.xml, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.vibrator.xml, to: etc/vintf/manifest/android.hardware.vibrator.xml, label: vendor_configs_file}
+
+    # USB 端口 HAL：框架据此判断端口的 data role，Settings 的 USB 偏好设置页只在
+    # dataRole 为 device 时允许切换用途。二进制与 AIDL 库在 vendor-hal.list。
+    - {from: shared/vendor/usb-port.rc, to: etc/init/usb-port-dby-w09.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.usb.xml, to: etc/vintf/manifest/android.hardware.usb.xml, label: vendor_configs_file}
 
     # VINTF 设备清单。libvintf 只在这份文件存在时才去合并 etc/vintf/manifest/ 下的片段，
     # 缺它时 servicemanager 报 NULL VINTF MANIFEST

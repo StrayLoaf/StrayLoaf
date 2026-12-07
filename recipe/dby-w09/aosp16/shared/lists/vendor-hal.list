@@ -289,3 +289,10 @@ bin/hw/android.hardware.lights-service.dby	hal_light_default_exec	lights-root
 lib64/android.hardware.light-V2-ndk.so	vendor_file	lights-root
 bin/hw/android.hardware.vibrator-service.dby	hal_vibrator_default_exec	vibrator-root
 lib64/android.hardware.vibrator-V4-ndk.so	vendor_file	vibrator-root
+
+# USB 端口 HAL（``usb-root``）：android.hardware.usb.IUsb/default。框架的
+# UsbPortManager 读端口的 data role，Settings 的 USB 偏好设置页据此决定功能选项
+# 是否可点；没有这个服务时选项全部灰显（2026-12-06 实测）。实现见 shared/hals/usb，
+# 只上报固定的 UFP/sink 端口。AIDL 接口库不是 LLNDK，必须随本单元落进 /vendor。
+bin/hw/android.hardware.usb-service.dby	hal_usb_default_exec	usb-root
+lib64/android.hardware.usb-V3-ndk.so	vendor_file	usb-root
