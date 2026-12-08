@@ -130,7 +130,9 @@ class Fastboot:
             raise GlovesError("没有 fastboot 设备：确认 USB 已连接，且设备停在 fastboot 模式")
         self.serial = select_serial("fastboot", serials, self.serial)
         self.selected = True
-        if not self.getvar("version"):
+        # ABL 一类 bootloader 不实现 getvar:version，只回 product；两处任一有回包即说明
+        # gadget 在线，只拿 version 做判据会把真机当成失步
+        if not (self.getvar("version") or self.getvar("product")):
             raise GlovesError(
                 "fastboot 设备已枚举但没有回包，gadget 处在失步状态：断电后重新进入 fastboot 模式"
             )

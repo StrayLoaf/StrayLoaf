@@ -32,24 +32,43 @@ case "$name $1" in
     ;;
 esac
 case "$*" in
-  *getvar*) echo "version: 0.4" >&2 ;;
+  *getvar*) {getvar} ;;
   *shell*) echo 1 ;;
 esac
 exit 0
 """
 
 
-def stub_command(devices: list[str]) -> str:
+def getvar_stub(version: str | None) -> str:
+    """getvar 的回包。``version`` 为 None 时模拟 ABL：只回 product，version 报不支持。"""
+    if version is not None:
+        return f'echo "version: {version}" >&2'
+    fail = "getvar:version FAILED (remote: 'GetVar Variable Not found')"
+    return "\n    ".join(
+        [
+            'case "$*" in',
+            f'  *version*) echo "{fail}" >&2 ;;',
+            "  *product*) echo 'product: kona' >&2 ;;",
+            "esac",
+        ]
+    )
+
+
+def stub_command(devices: list[str], version: str | None = "0.4") -> str:
     fastboot = "\n    ".join(f"printf '{serial}\\tfastboot\\n'" for serial in devices)
     adb = "\n    ".join(f"printf '{serial}\\tdevice\\n'" for serial in devices)
-    return STUB.replace("{fastboot_devices}", fastboot).replace("{adb_devices}", adb)
+    return (
+        STUB.replace("{fastboot_devices}", fastboot)
+        .replace("{adb_devices}", adb)
+        .replace("{getvar}", getvar_stub(version))
+    )
 
 
-def install(tmp_path: Path, monkeypatch, devices: list[str]) -> Path:
+def install(tmp_path: Path, monkeypatch, devices: list[str], version: str | None = "0.4") -> Path:
     """把两个脚本放进临时 PATH 的首位，返回它们的调用记录。"""
     binaries = tmp_path / "bin"
     binaries.mkdir()
-    body = stub_command(devices)
+    body = stub_command(devices, version)
     for name in ("fastboot", "adb"):
         path = binaries / name
         path.write_text(body, encoding="utf-8")
@@ -126,6 +145,20 @@ def test_无序列号的设备省略_s(tmp_path: Path, monkeypatch) -> None:
     assert fastboot.require() is None
     fastboot.erase("misc")
     assert calls(log, "fastboot") == ["devices", "getvar version", "erase misc"]
+
+
+def test_不实现_getvar_version_的_bootloader_仍可识别(tmp_path: Path, monkeypatch) -> None:
+    """ABL 只回 product；判定回包存在就够了，只认 version 会把真机当成失步。"""
+    log = install(tmp_path, monkeypatch, ["AAA111"], version=None)
+    fastboot = channel.Fastboot(ui())
+    assert fastboot.require() == "AAA111"
+    fastboot.erase("misc")
+    assert calls(log, "fastboot") == [
+        "devices",
+        "-s AAA111 getvar version",
+        "-s AAA111 getvar product",
+        "-s AAA111 erase misc",
+    ]
 
 
 def test_无序列号与其他设备并存时终止(tmp_path: Path, monkeypatch) -> None:
