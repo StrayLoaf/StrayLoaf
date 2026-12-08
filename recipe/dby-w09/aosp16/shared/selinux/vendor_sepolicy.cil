@@ -466,6 +466,9 @@
 (typeattributeset file_type (vendor_firmware_file))
 (typeattributeset vendor_file_type (vendor_firmware_file))
 (allow kernel vendor_firmware_file (file (read open getattr map)))
+; 目录与文件共用这个标签：内核按 firmware_class.path 逐级查找时，每一级目录
+; 都要 search，缺这一条时 request_firmware 在 enforcing 下以 -EACCES 失败。
+(allow kernel vendor_firmware_file (dir (search)))
 ; security_kernel_read_file() 对固件加载另加 system 类的 firmware_load 许可。
 (allow kernel vendor_firmware_file (system (firmware_load)))
 
