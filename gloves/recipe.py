@@ -57,7 +57,9 @@ SIZE_UNITS = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
 # 构建途径：源码型在 AOSP 树里现场编译，预制型直接导入已有产物；两者由 --hal 选择
 HAL_PICKS = ("source", "prebuilt")
 # build 段里算作构建后端的键：一个单元只能选一种，其余键都是普通字段
-BUILD_BACKENDS = ("soong", "apk")
+BUILD_BACKENDS = ("soong", "apk", "script")
+# 脚本后端自已完成整套构建，这些 make 系字段与它无法共存
+MAKE_KEYS = ("defconfig", "fragments", "targets", "modules", "make")
 
 
 @dataclass(frozen=True)
@@ -152,6 +154,22 @@ def resolve_file(layout: Layout, recipe: Recipe, relative: str) -> Path:
         if candidate.is_file():
             return candidate
     raise RecipeError(f"文件缺失: {relative}（先按配方目录、再按 pantry/{recipe.device}/ 解析）")
+
+
+def resolve_repo_file(layout: Layout, recipe: Recipe, relative: str) -> Path:
+    """仓库内共用文件：先按配方目录、再按仓库根解析。
+
+    ``build.script`` 引用的是仓库里的构建脚本（例如 ``tools/host/qcom/edk2-build.sh``），
+    与 ``files`` 的材料不同，这类脚本按仓库根定位；配方自带脚本时就近放在配方目录下，
+    同名时以配方目录那份为准。
+    """
+    if not relative:
+        raise RecipeError("路径为空")
+    candidates = (recipe.path.parent / relative, layout.root / relative)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise RecipeError(f"文件缺失: {relative}（先按配方目录、再按仓库根解析）")
 
 
 def load_recipe(layout: Layout, name: str, hal: str = "source") -> Recipe:
@@ -515,6 +533,23 @@ def _check_build(role: str, spec: dict, path: Path) -> None:
         raise RecipeError(
             f"ingredient/{role} 的 build 只能选一种后端，收到 {'、'.join(backends)}: {path}"
         )
+    script = build.get("script")
+    if script is not None and not (isinstance(script, str) and script):
+        raise RecipeError(f"ingredient/{role} 的 build.script 须为路径: {path}")
+    if script is not None:
+        # 脚本自己完成配置与编译，再叠 make 系字段时就弄不清哪套结果是产物
+        clash = [key for key in MAKE_KEYS if key in build]
+        if clash:
+            raise RecipeError(
+                f"ingredient/{role} 的 build.script 与 {'、'.join(clash)} 不能同时声明: {path}"
+            )
+    args = build.get("args")
+    if args is not None and not (
+        isinstance(args, list) and all(isinstance(item, str) for item in args)
+    ):
+        raise RecipeError(f"ingredient/{role} 的 build.args 须为字符串列表: {path}")
+    if args is not None and script is None:
+        raise RecipeError(f"ingredient/{role} 的 build.args 只用于 build.script: {path}")
     fragments = build.get("fragments")
     if fragments is not None and not (
         isinstance(fragments, list) and all(isinstance(item, str) and item for item in fragments)

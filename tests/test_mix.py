@@ -449,3 +449,113 @@ def test_复用构建树时覆盖只读文件(tmp_path: Path) -> None:
     place.place_tree(source, target)
     place.place_tree(source, target)
     assert (target / "objects/pack.pack").read_bytes() == b"pack"
+
+
+# 构建脚本后端的最小样本：脚本自己在源码树里产出 outputs，内容带上收到的参数与注入的环境
+SCRIPT = """#!/bin/bash
+set -euo pipefail
+out=$1
+{
+	printf 'args=%s\\n' "$*"
+	printf 'epoch=%s\\n' "${SOURCE_DATE_EPOCH:-unset}"
+} > "$out"
+"""
+
+SCRIPT_RECIPE = """schema: 1
+device: testdev
+system: mainline
+hardware:
+  kernel_flavor: mainline
+  libc: glibc
+inputs:
+  ingredient:
+    tool:
+      version: "1.0"
+      source: git
+      ref: v1
+      build:
+        script: tools/host/test-build.sh
+        args: [result.txt, marker]
+        outputs:
+          - from: result.txt
+            to: result.txt
+  pantry: []
+slices:
+  - name: fit
+    format: fit
+    its: fit.its
+"""
+
+
+def make_script_tree(root: Path, script: str = SCRIPT) -> Path:
+    write(root, "ingredient/tool/1.0/README.md", "source\n")
+    write(root, "tools/host/test-build.sh", script)
+    write(root, "recipe/testdev/mainline/recipe.yaml", SCRIPT_RECIPE)
+    return root
+
+
+def test_脚本后端执行并收集产物(tmp_path: Path) -> None:
+    """build.script 在铺好的源码树里执行，参数原样转给脚本，产物走同一个收集流程。"""
+    require("bash", "cp")
+    make_script_tree(tmp_path)
+    assert bake(tmp_path) == 0
+
+    artifact = tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool/result.txt"
+    text = artifact.read_text(encoding="utf-8")
+    assert "args=result.txt marker" in text
+    # 与 make 单元同一套环境：SOURCE_DATE_EPOCH 由 crumb 注入
+    assert "epoch=0" in text
+
+    log = tmp_path / "out/oven/testdev/mainline/mix/log/tool.log"
+    assert log.read_text(encoding="utf-8").startswith("$ bash ")
+    assert "test-build.sh result.txt marker" in log.read_text(encoding="utf-8")
+
+    crumb = mix_crumb(tmp_path)
+    assert [item["path"] for item in crumb["artifacts"]] == ["artifacts/tool/result.txt"]
+
+
+def test_脚本内容变化时单元失效(tmp_path: Path, capsys) -> None:
+    """改脚本内容必须让单元与阶段指纹都变，否则旧产物会跟着新脚本一起复用。"""
+    require("bash", "cp")
+    make_script_tree(tmp_path)
+    assert bake(tmp_path) == 0
+    first = mix_crumb(tmp_path)
+    artifact = tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool/result.txt"
+    assert "args=result.txt marker" in artifact.read_text(encoding="utf-8")
+    capsys.readouterr()
+
+    write(tmp_path, "tools/host/test-build.sh", SCRIPT.replace("args=%s", "changed=%s"))
+    assert bake(tmp_path, "--resume") == 0
+
+    assert "复用 ingredient/tool" not in capsys.readouterr().out
+    assert "changed=result.txt marker" in artifact.read_text(encoding="utf-8")
+    assert mix_crumb(tmp_path)["inputs_digest"] != first["inputs_digest"]
+
+
+def test_脚本按配方目录优先解析(tmp_path: Path) -> None:
+    """配方自带脚本时就近使用，仓库根的同名脚本只在配方目录没有时才生效。"""
+    require("bash", "cp")
+    make_script_tree(tmp_path)
+    write(
+        tmp_path,
+        "recipe/testdev/mainline/tools/host/test-build.sh",
+        SCRIPT.replace("args=%s", "local=%s"),
+    )
+    assert bake(tmp_path) == 0
+
+    artifact = tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool/result.txt"
+    assert "local=result.txt marker" in artifact.read_text(encoding="utf-8")
+
+
+def test_脚本失败时终止并留痕(tmp_path: Path, capsys) -> None:
+    """脚本非零退出时带日志尾部终止，失败信息进 crumb。"""
+    require("bash", "cp")
+    make_script_tree(tmp_path, "#!/bin/bash\necho boom-script >&2\nexit 3\n")
+    assert bake(tmp_path) == 1
+
+    err = capsys.readouterr().err
+    assert "构建脚本失败" in err
+    assert "boom-script" in err
+    crumb = mix_crumb(tmp_path)
+    assert crumb["status"] == "failed"
+    assert "构建脚本失败" in crumb["error"]

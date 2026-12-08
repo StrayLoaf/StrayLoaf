@@ -18,7 +18,7 @@ from gloves import toolchain as toolchain_mod
 from gloves.digest import sha256_bytes, sha256_file, tree_digest
 from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
-from gloves.recipe import Recipe, expand_vars, resolve_file
+from gloves.recipe import Recipe, expand_vars, resolve_file, resolve_repo_file
 from gloves.ui import Ui
 
 from . import apk as apk_mod
@@ -285,6 +285,10 @@ def _unit_sources(layout: Layout, recipe: Recipe, spec: dict) -> dict[str, str]:
     if isinstance(modules, dict) and modules.get("list"):
         relative = str(modules["list"])
         sources[f"modules/{relative}"] = sha256_file(_resolve_source(layout, recipe, relative))
+    script = spec.get("script")
+    if isinstance(script, str):
+        # 索引取配方里的写法而不是解析后的绝对路径，指纹与仓库位置无关
+        sources[f"script/{script}"] = sha256_file(resolve_repo_file(layout, recipe, script))
     return sources
 
 
@@ -405,6 +409,10 @@ def _recipe_inputs(layout: Layout, recipe: Recipe, values: dict[str, str]) -> li
         if isinstance(modules, dict) and modules.get("list"):
             source = _resolve_source(layout, recipe, str(modules["list"]))
             entries.append(crumb_mod.file_input(source, label=f"mix/modules/{role}"))
+        script = build.get("script")
+        if isinstance(script, str):
+            source = resolve_repo_file(layout, recipe, script)
+            entries.append(crumb_mod.file_input(source, label=f"mix/script/{role}/{source.name}"))
     return entries
 
 
@@ -481,16 +489,20 @@ def _build_one(
     if cache and spec.get("cache"):
         env = _ccache_env(layout, cross, env, ui)
 
-    make = str(spec.get("make", "make"))
     log_path = stage_dir / "log" / f"{name}.log"
-    defconfig = spec.get("defconfig")
-    if defconfig:
-        _make(recipe, tree, [str(defconfig)], env, make, log_path, jobs, name, ui)
-    fragments = [str(item) for item in spec.get("fragments", []) or []]
-    if fragments:
-        _merge_fragments(layout, recipe, tree, fragments, env, make, log_path, jobs, name, ui)
-    targets = [str(target) for target in spec.get("targets", [])]
-    _make(recipe, tree, targets, env, make, log_path, jobs, name, ui)
+    script = spec.get("script")
+    if isinstance(script, str):
+        _run_script(layout, recipe, name, script, spec, tree, env, log_path, ui)
+    else:
+        make = str(spec.get("make", "make"))
+        defconfig = spec.get("defconfig")
+        if defconfig:
+            _make(recipe, tree, [str(defconfig)], env, make, log_path, jobs, name, ui)
+        fragments = [str(item) for item in spec.get("fragments", []) or []]
+        if fragments:
+            _merge_fragments(layout, recipe, tree, fragments, env, make, log_path, jobs, name, ui)
+        targets = [str(target) for target in spec.get("targets", [])]
+        _make(recipe, tree, targets, env, make, log_path, jobs, name, ui)
 
     check = _check_kmi(recipe, spec, tree, ui)
     artifacts = _collect_artifacts(recipe, name, tree, stage_dir, ui)
@@ -499,6 +511,36 @@ def _build_one(
             _collect_modules(layout, recipe, name, spec["modules"], tree, stage_dir, ui)
         )
     return artifacts, check
+
+
+def _run_script(
+    layout: Layout,
+    recipe: Recipe,
+    name: str,
+    declared: str,
+    spec: dict,
+    tree: Path,
+    env: dict[str, str],
+    log_path: Path,
+    ui: Ui,
+) -> None:
+    """构建脚本后端：在铺好的源码树里执行配方给的脚本。
+
+    源码铺设、files、占位值与环境与 make 单元一致，脚本自己完成配置、编译与安装，
+    mix 只在它退出之后收集 outputs。脚本路径先按配方目录、再按仓库根解析，仓库里共用的
+    构建脚本因此不必复制进每份配方。
+    """
+    script = resolve_repo_file(layout, recipe, declared)
+    args = [str(item) for item in (spec.get("args", []) or [])]
+    ui.debug(f"构建脚本 {script} {' '.join(args)}".rstrip())
+    command.run(
+        ["bash", str(script), *args],
+        cwd=tree,
+        env=env,
+        log_path=log_path,
+        ui=ui,
+        failure=f"构建脚本失败: {name} {declared}",
+    )
 
 
 def _merge_fragments(

@@ -276,3 +276,46 @@ def test_构建途径只换声明不改配方(tmp_path: Path) -> None:
     prebuilt = source.with_hal("prebuilt")
     assert set(prebuilt.active_ingredients()) == {"kernel"}
     assert prebuilt.path == source.path
+
+
+def test_build_script_与_make_字段不能共存(tmp_path: Path, capsys) -> None:
+    """脚本自己完成配置与编译，再叠 targets 时就不知哪套结果是产物。"""
+    head = HEAD.replace(
+        "  ingredient: {}",
+        '  ingredient:\n    tool: {version: "1.0", build: {script: b.sh, targets: [all]}}',
+    )
+    recipe(tmp_path, "", head=head)
+    assert fetch(tmp_path) == 1
+    assert "build.script 与 targets 不能同时声明" in capsys.readouterr().err
+
+
+def test_build_script_与_soong_互斥(tmp_path: Path, capsys) -> None:
+    """构建后端只能选一种：同时声明 script 与 soong 时无法判定该跑哪一套。"""
+    head = HEAD.replace(
+        "  ingredient: {}",
+        '  ingredient:\n    tool: {version: "1.0", build: {script: tools/build.sh, soong: {}}}',
+    )
+    recipe(tmp_path, "", head=head)
+    assert fetch(tmp_path) == 1
+    assert "build 只能选一种后端，收到 soong、script" in capsys.readouterr().err
+
+
+def test_build_args_须为字符串列表(tmp_path: Path, capsys) -> None:
+    head = HEAD.replace(
+        "  ingredient: {}",
+        '  ingredient:\n    tool: {version: "1.0", build: {script: tools/build.sh, args: "--all"}}',
+    )
+    recipe(tmp_path, "", head=head)
+    assert fetch(tmp_path) == 1
+    assert "build.args 须为字符串列表" in capsys.readouterr().err
+
+
+def test_build_args_只用于_script(tmp_path: Path, capsys) -> None:
+    """args 是脚本后端的字段，make 单元里出现同名字段时提醒。"""
+    head = HEAD.replace(
+        "  ingredient: {}",
+        '  ingredient:\n    tool: {version: "1.0", build: {targets: [all], args: [--all]}}',
+    )
+    recipe(tmp_path, "", head=head)
+    assert fetch(tmp_path) == 1
+    assert "build.args 只用于 build.script" in capsys.readouterr().err
