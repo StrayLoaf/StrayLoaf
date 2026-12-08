@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import shutil
 import subprocess
 import tarfile
 import zipfile
@@ -138,6 +139,136 @@ inputs:
     assert fetch(tmp_path) == 0
     assert (tmp_path / "ingredient/kernel/1.0/version.txt").is_file()
     assert (tmp_path / "ingredient/uboot/2.0/version.txt").is_file()
+
+
+def make_repo_with_submodule(root: Path) -> Path:
+    """上游仓库带一个子模组。
+
+    子模组地址用相对路径：``file://`` 的子模组会被 git 的协议白名单拦下，本地路径不受限。
+    """
+    repo = make_repo(root)
+    sub = root / "repos" / "sub"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "--quiet", "-b", "main", str(sub)], check=True)
+    write(sub, "sub.txt", "from submodule\n")
+    subprocess.run(["git", "-C", str(sub), *GIT_ENV, "add", "-A"], check=True)
+    subprocess.run(["git", "-C", str(sub), *GIT_ENV, "commit", "--quiet", "-m", "sub"], check=True)
+
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "protocol.file.allow=always",
+            *GIT_ENV,
+            "submodule",
+            "add",
+            "--quiet",
+            "../sub",
+            "deps/sub",
+        ],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), *GIT_ENV, "commit", "--quiet", "-am", "sub"], check=True
+    )
+    subprocess.run(["git", "-C", str(repo), "tag", "-f", "v1"], check=True)
+    return repo
+
+
+def test_git_来源带子模组时一并检出(tmp_path: Path, capsys, monkeypatch) -> None:
+    """submodules 为真时递归初始化，已就位的树不再重复拉取。"""
+    # 子模组地址是本地路径，git 默认拦 file 传输；放开到本用例的 git 子进程
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    repo = make_repo_with_submodule(tmp_path)
+    recipe(
+        tmp_path,
+        f"""hardware: {{kernel_flavor: mainline, libc: glibc}}
+inputs:
+  ingredient:
+    kernel:
+      version: "1.0"
+      source: git
+      url: {repo}
+      ref: v1
+      submodules: true
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 0
+    sub = tmp_path / "ingredient/kernel/1.0/deps/sub/sub.txt"
+    assert sub.read_text(encoding="utf-8") == "from submodule\n"
+
+    capsys.readouterr()
+    assert fetch(tmp_path) == 0
+    out = capsys.readouterr().out
+    assert "就绪" in out
+    assert "子模组已补齐" not in out
+
+
+def test_已检出的_git_缺子模组时补齐(tmp_path: Path, capsys, monkeypatch) -> None:
+    """HEAD 没变但子模组目录缺失时仍然补齐：中断过一轮或配方新近才声明 submodules。"""
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    repo = make_repo_with_submodule(tmp_path)
+    recipe(
+        tmp_path,
+        f"""hardware: {{kernel_flavor: mainline, libc: glibc}}
+inputs:
+  ingredient:
+    kernel:
+      version: "1.0"
+      source: git
+      url: {repo}
+      ref: v1
+      submodules: true
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 0
+    shutil.rmtree(tmp_path / "ingredient/kernel/1.0/deps")
+    capsys.readouterr()
+
+    assert fetch(tmp_path) == 0
+    assert "子模组已补齐" in capsys.readouterr().out
+    assert (tmp_path / "ingredient/kernel/1.0/deps/sub/sub.txt").is_file()
+
+
+def test_submodules_只用于_git_来源(tmp_path: Path, capsys) -> None:
+    recipe(
+        tmp_path,
+        """hardware: {kernel_flavor: mainline, libc: glibc}
+inputs:
+  ingredient:
+    kernel:
+      version: "1.0"
+      source: tarball
+      url: file:///nonexistent.tar.gz
+      submodules: true
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 1
+    assert "submodules 只适用于 git 来源" in capsys.readouterr().err
+
+
+def test_submodules_须为布尔值(tmp_path: Path, capsys) -> None:
+    recipe(
+        tmp_path,
+        """hardware: {kernel_flavor: mainline, libc: glibc}
+inputs:
+  ingredient:
+    kernel:
+      version: "1.0"
+      source: git
+      url: file:///nonexistent
+      ref: v1
+      submodules: "yes"
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 1
+    assert "submodules 须为布尔值" in capsys.readouterr().err
 
 
 def test_tarball_来源下载校验并解包(tmp_path: Path) -> None:

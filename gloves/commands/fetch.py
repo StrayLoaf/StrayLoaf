@@ -155,6 +155,8 @@ def _git(label: str, spec: dict, target: Path, ui: Ui, options: Options, stats: 
                 ["clone", "--progress", url, str(target)], ui, label, options.timeout
             )
             _git_or_fail(["-C", str(target), "checkout", "--quiet", ref])
+        # 子模组先补齐再量体积，下载量把它们的字节也算进去
+        _ensure_submodules(target, spec, ui, label, options.timeout)
         size = _dir_bytes(target)
         ui.task(f"{label}: 克隆完成（{human_size(size)}）")
         stats.downloaded += size
@@ -166,10 +168,37 @@ def _git(label: str, spec: dict, target: Path, ui: Ui, options: Options, stats: 
         checkout = _fetch_ref(target, ref, ui, label, options.timeout)
         _git_or_fail(["-C", str(target), *checkout])
         head = _git_or_fail(["-C", str(target), "rev-parse", "HEAD"]).strip()
+        _ensure_submodules(target, spec, ui, label, options.timeout)
         ui.task(f"{label}: checkout {ref} → {head[:12]}")
+        return True
+    # 已检出的树也可能缺子模组（上一轮中断，或配方新近才声明 submodules）
+    if _ensure_submodules(target, spec, ui, label, options.timeout):
+        ui.task(f"{label}: 子模组已补齐（{head[:12]}）")
         return True
     ui.task(f"{label}: 就绪（{head[:12]}，{human_size(_dir_bytes(target))}）")
     return False
+
+
+def _ensure_submodules(target: Path, spec: dict, ui: Ui, label: str, limit: int) -> bool:
+    """检出之后补齐子模组，返回本轮是否真的拉取。
+
+    edk2-msm 一类树把整套构建依赖放在子模组里，缺一份就编不过。判定先在本地做：
+    ``git submodule status`` 里以 ``-`` 开头的行是尚未检出的项，全部就位时不访问远端。
+    拉取沿用外层仓库的 ``--depth 1`` 与慢速中止参数，进度同样走 ``_git_stream``。
+    """
+    if not spec.get("submodules"):
+        return False
+    status = _git_or_fail(["-C", str(target), "submodule", "status", "--recursive"])
+    if not any(line.startswith("-") for line in status.splitlines()):
+        return False
+    _git_stream_or_fail(
+        ["-C", str(target), "submodule", "update", "--init", "--recursive", "--depth", "1"],
+        ui,
+        label,
+        limit,
+    )
+    ui.debug(f"{label} 的子模组已检出")
+    return True
 
 
 def _fetch_ref(target: Path, ref: str, ui: Ui, label: str, limit: int) -> list[str]:

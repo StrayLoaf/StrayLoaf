@@ -487,7 +487,19 @@ def _check_ingredients(data: dict, path: Path) -> None:
                 f"ingredient/{role} 的 version 须写成字符串（YAML 会把 2026.10 解析成数字）: {path}"
             )
         _check_token(f"ingredient/{role} 的 version", version)
+        _check_submodules(role, spec, path)
         _check_build(role, spec, path)
+
+
+def _check_submodules(role: str, spec: dict, path: Path) -> None:
+    """子模组开关：只有 git 来源才有子模组，声明到别的来源上是拼写错误。"""
+    submodules = spec.get("submodules")
+    if submodules is None:
+        return
+    if not isinstance(submodules, bool):
+        raise RecipeError(f"ingredient/{role} 的 submodules 须为布尔值: {path}")
+    if submodules and str(spec.get("source", "")) != "git":
+        raise RecipeError(f"ingredient/{role} 的 submodules 只适用于 git 来源: {path}")
 
 
 def _check_build(role: str, spec: dict, path: Path) -> None:
