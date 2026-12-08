@@ -21,6 +21,9 @@ from gloves.recipe import load_recipe
 from gloves.ui import Ui
 
 RECIPE = "dby-w09/aosp16"
+# edk2 配方的切片名与 serve 段都只有一处，单独取一份常量便于下面的用例复用
+EDK2_RECIPE = "dby-w09/edk2"
+EDK2_PAYLOAD = b"EDK2-FD\n" * 64
 LOADER = "Huawei865870_devprg.elf"
 
 EDL_BODY = f"""
@@ -36,6 +39,14 @@ serve:
   fastboot:
     - {boot: fit, addr: "0xa6000000", staging: staging, staging_size: "255M",
        cmdline: cmdline, bootconfig: [bootconfig, bootconfig-debug]}
+"""
+
+# ABL 的 fastboot 只认 flash 与 reboot：写 recovery 之后直接复位进固件
+EDK2_BODY = """
+serve:
+  fastboot:
+    - {flash: edk2, partition: recovery}
+    - {reboot: system}
 """
 
 BOOTCONFIG = """# 注释不进命令行
@@ -62,16 +73,20 @@ def setup(root: Path, body: str, payloads: dict[str, bytes] | None = None) -> Pa
     return make_loaf(root, RECIPE, payloads or {"fit": b"fit-data", "vendor": b"\0" * 8192})
 
 
-def plan_for(root: Path, channel: str | None = None, *overrides: str) -> serve_mod.Plan:
+def plan_for(
+    root: Path, channel: str | None = None, *overrides: str, recipe: str = RECIPE
+) -> serve_mod.Plan:
     layout = Layout.discover(str(root))
-    loaf = find_loaf(layout, "dby-w09-aosp16")
-    recipe = serve_mod.overridden(load_recipe(layout, RECIPE), serve_mod.parse_overrides(overrides))
-    name = serve_mod.select(recipe, channel)
-    return serve_mod.build(layout, recipe, loaf, name)
+    loaf = find_loaf(layout, recipe.replace("/", "-"))
+    card = serve_mod.overridden(load_recipe(layout, recipe), serve_mod.parse_overrides(overrides))
+    name = serve_mod.select(card, channel)
+    return serve_mod.build(layout, card, loaf, name)
 
 
-def serve(root: Path, *extra: str) -> int:
-    return main(["-r", str(root), "--color", "never", "serve", "dby-w09-aosp16", *extra])
+def serve(root: Path, *extra: str, recipe: str = RECIPE) -> int:
+    # loaf 目录名用连字符，选择器按子串匹配，这里传与 loaf 一致的名字
+    selector = recipe.replace("/", "-")
+    return main(["-r", str(root), "--color", "never", "serve", selector, *extra])
 
 
 def test_edl_通道展开成局部写与复位(tmp_path: Path) -> None:
@@ -220,6 +235,39 @@ def test_dry_run_打印计划(tmp_path: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert "flash  vendor" in out
     assert "super:vendor" in out
+    assert "reboot system" in out
+
+
+def setup_edk2(root: Path) -> Path:
+    """edk2 配方的最小现场：一个 edk2 切片，serve 段只有写与复位。"""
+    make_recipe(root, EDK2_RECIPE, EDK2_BODY)
+    return make_loaf(root, EDK2_RECIPE, {"edk2": EDK2_PAYLOAD})
+
+
+def test_edk2_配方的计划是写_recovery_后复位(tmp_path: Path) -> None:
+    """固件写入 recovery：ABL 读到 misc 的 boot-recovery 后加载它，烧写步骤只有这两项。"""
+    setup_edk2(tmp_path)
+    plan = plan_for(tmp_path, recipe=EDK2_RECIPE)
+
+    assert plan.channel == "fastboot"
+    assert plan.loader is None
+    assert plan.tools == ("fastboot",)
+    flash, reboot = plan.steps
+    assert flash["action"] == "flash"
+    assert flash["slice"] == "edk2"
+    assert flash["partition"] == "recovery"
+    assert flash["payload"].read_bytes() == EDK2_PAYLOAD
+    # 固件不做 vbmeta 校验，缺省即不下发 disable-verification
+    assert flash["disable_verification"] is False
+    assert reboot == {"action": "reboot", "target": "system"}
+
+
+def test_edk2_配方的_dry_run_打印两行(tmp_path: Path, capsys) -> None:
+    setup_edk2(tmp_path)
+    assert serve(tmp_path, "--dry-run", recipe=EDK2_RECIPE) == 0
+    out = capsys.readouterr().out
+    assert "flash  edk2" in out
+    assert f"{len(EDK2_PAYLOAD)} 字节" in out
     assert "reboot system" in out
 
 
