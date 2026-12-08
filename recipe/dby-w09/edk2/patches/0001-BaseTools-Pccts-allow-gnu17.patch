@@ -1,0 +1,26 @@
+diff --git a/Common/edk2/BaseTools/Source/C/VfrCompile/Pccts/antlr/makefile b/Common/edk2/BaseTools/Source/C/VfrCompile/Pccts/antlr/makefile
+index 559b1c99..61785329 100644
+--- a/Common/edk2/BaseTools/Source/C/VfrCompile/Pccts/antlr/makefile
++++ b/Common/edk2/BaseTools/Source/C/VfrCompile/Pccts/antlr/makefile
+@@ -169,7 +169,7 @@ BUILD_CC?=$(CLANG_BIN)clang
+ else
+ BUILD_CC?=gcc
+ endif
+-COPT=-O
++COPT=-O -std=gnu17 -Wno-error
+ ANTLR=${BIN_DIR}/antlr
+ DLG=${BIN_DIR}/dlg
+ OBJ_EXT=o
+diff --git a/Common/edk2/BaseTools/Source/C/VfrCompile/Pccts/dlg/makefile b/Common/edk2/BaseTools/Source/C/VfrCompile/Pccts/dlg/makefile
+index 5a3561ed..d82fbb39 100644
+--- a/Common/edk2/BaseTools/Source/C/VfrCompile/Pccts/dlg/makefile
++++ b/Common/edk2/BaseTools/Source/C/VfrCompile/Pccts/dlg/makefile
+@@ -119,7 +119,7 @@ BUILD_CC?=$(CLANG_BIN)clang
+ else
+ BUILD_CC?=cc
+ endif
+-COPT=-O
++COPT=-O -std=gnu17 -Wno-error
+ ANTLR=${BIN_DIR}/antlr
+ DLG=${BIN_DIR}/dlg
+ BUILD_CFLAGS= $(COPT) -I. -I$(SET) -I$(PCCTS_H) -DUSER_ZZSYN -DZZLEXBUFSIZE=65536

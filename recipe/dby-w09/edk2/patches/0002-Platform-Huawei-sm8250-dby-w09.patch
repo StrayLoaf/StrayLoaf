@@ -1,0 +1,234 @@
+diff --git a/Platform/Huawei/sm8250/Library/dby-w09/PlatformMemoryMapLib/PlatformMemoryMapLib.c b/Platform/Huawei/sm8250/Library/dby-w09/PlatformMemoryMapLib/PlatformMemoryMapLib.c
+new file mode 100644
+index 0000000..c274d4c
+--- /dev/null
++++ b/Platform/Huawei/sm8250/Library/dby-w09/PlatformMemoryMapLib/PlatformMemoryMapLib.c
+@@ -0,0 +1,73 @@
++#include <Library/BaseLib.h>
++#include <Library/PlatformMemoryMapLib.h>
++
++// DBY-W09 的 DDR 与寄存器映射。取值依据本机 xbl.img 的 uefiplat.cfg，
++// 与运行期 /proc/iomem 一致；DXE 池与 FD 沿用 edk2-msm sm8250 的布局。
++static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
++	/* Hypervisor 保留区 */
++	{"Hypervisor",       0x80000000, 0x00600000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, NS_DEVICE},
++	{"HLOS 1",           0x80600000, 0x00100000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++	{"AOP",              0x80700000, 0x00160000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++	{"AOP CMD DB",       0x80860000, 0x00020000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++	{"XBL Log Buffer",   0x80884000, 0x00014000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++	{"HLOS 2",           0x80894000, 0x0006C000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++	{"SMEM",             0x80900000, 0x00200000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++	/* TZApps 与其余保留区间：XBL 只标了 TZApps 一段，Linux 侧整段为保留区 */
++	{"Reserved",         0x80B00000, 0x05700000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, NS_DEVICE},
++	{"PIL Reserved",     0x86200000, 0x05D00000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, UNCACHED_UNBUFFERED_XN},
++	{"HLOS 3",           0x8BF00000, 0x10100000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++	{"Display Reserved", 0x9C000000, 0x02400000, AddMem, MEM_RES, SYS_MEM_CAP, Reserv, WRITE_THROUGH_XN},
++	{"DBI Dump",         0x9E400000, 0x00F00000, NoHob,  MMAP_IO, INITIALIZED, Conv,   UNCACHED_UNBUFFERED_XN},
++	/* 原厂在此放 FV 区、ABOOT FV 与 UEFI FD；改用 0xCE000000 之后这段放开 */
++	{"HLOS 4",           0x9F300000, 0x00C00000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++	{"SEC Heap",         0x9FF00000, 0x0008C000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++	{"CPU Vectors",      0x9FF8C000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++	{"MMU PageTables",   0x9FF8D000, 0x00003000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++	{"UEFI Stack",       0x9FF90000, 0x00040000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK_XN},
++	{"HLOS 5",           0x9FFD0000, 0x00027000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++	{"Log Buffer",       0x9FFF7000, 0x00008000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++	{"Info Blk",         0x9FFFF000, 0x00001000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, WRITE_BACK_XN},
++
++	/* ABL 装内核的位置；BootShim 把 FD 搬到 0xCE000000 后这一段可以复用 */
++	{"HLOS 6",           0xA0000000, 0x10000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++	{"HW Reserved",      0xB0000000, 0x00401000, AddMem, MEM_RES, UNCACHEABLE, Reserv, UNCACHED_UNBUFFERED_XN},
++	{"HLOS 7",           0xB0401000, 0x0B6FF000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++
++	/* EDK2 自己的池与 FD */
++	{"DXE Heap",         0xC0000000, 0x0E000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,   WRITE_BACK_XN},
++	{"UEFI FD",          0xCE000000, 0x02000000, AddMem, SYS_MEM, SYS_MEM_CAP, BsData, WRITE_BACK},
++
++	/* 8 GiB 机型：到 0x280000000 */
++	{"RAM Partition",    0xD0000000, 0x1B0000000, AddMem, SYS_MEM, SYS_MEM_CAP, Conv,  WRITE_BACK_XN},
++
++	/* Register regions */
++	{"IMEM Base",        0x14680000, 0x00040000, NoHob,  MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},
++	{"IMEM Cookie Base", 0x146BF000, 0x00001000, AddDev, MMAP_IO, INITIALIZED, Conv,   NS_DEVICE},
++	{"IPC_ROUTER_TOP",   0x00400000, 0x00100000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"SECURITY CONTROL", 0x00780000, 0x00007000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"QUPV3_2_GSI",      0x00800000, 0x000D0000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"QUPV3_0_GSI",      0x00900000, 0x000D0000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"QUPV3_1_GSI",      0x00A00000, 0x000D0000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"PRNG_CFG_PRNG",    0x00790000, 0x00010000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"CRYPTO0 CRYPTO",   0x01DC0000, 0x00040000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"TCSR_TCSR_REGS",   0x01FC0000, 0x00030000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"GPU_GMU_CX_BLK",   0x02C7D000, 0x00002000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"GPU_CC",           0x02C90000, 0x0000A000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"QUPV3_SSC_GSI",    0x05A00000, 0x000D0000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"PERIPH_SS",        0x08800000, 0x00200000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"USB30_PRIM",       0x0A600000, 0x0011B000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"USB_RUMI",         0x0A720000, 0x00010000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"USB30_SEC",        0x0A800000, 0x0011B000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"AOSS",             0x0B000000, 0x04000000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"TLMM_WEST",        0x0F100000, 0x00300000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"TLMM_SOUTH",       0x0F500000, 0x00300000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"TLMM_NORTH",       0x0F900000, 0x00300000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"SMMU",             0x15000000, 0x000D0000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"APSS_HM",          0x17800000, 0x0d981000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	{"Terminator", 0, 0, 0, 0, 0, 0, 0}
++};
++
++ARM_MEMORY_REGION_DESCRIPTOR_EX *GetPlatformMemoryMap()
++{
++  return gDeviceMemoryDescriptorEx;
++}
+diff --git a/Platform/Huawei/sm8250/Library/dby-w09/PlatformMemoryMapLib/PlatformMemoryMapLib.inf b/Platform/Huawei/sm8250/Library/dby-w09/PlatformMemoryMapLib/PlatformMemoryMapLib.inf
+new file mode 100644
+index 0000000..36e73f2
+--- /dev/null
++++ b/Platform/Huawei/sm8250/Library/dby-w09/PlatformMemoryMapLib/PlatformMemoryMapLib.inf
+@@ -0,0 +1,27 @@
++## @file
++# PlatformMemoryMapLib for DBY-W09
++#
++# Copyright (c) DuoWoA authors. All rights reserved.
++# Copyright (c) Renegade Project. All rights reserved.
++# SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = PlatformMemoryMapLib
++  FILE_GUID                      = 7C1E4D92-58B3-4C71-9E02-3F5A6B8D1C44
++  MODULE_TYPE                    = BASE
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = PlatformMemoryMapLib
++
++[Sources]
++  PlatformMemoryMapLib.c
++
++[Packages]
++  ArmPkg/ArmPkg.dec
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  EmbeddedPkg/EmbeddedPkg.dec
++  Silicon/Qualcomm/QcomPkg/QcomPkg.dec
++
++[LibraryClasses]
++  BaseLib
+diff --git a/Platform/Huawei/sm8250/dby-w09.dsc b/Platform/Huawei/sm8250/dby-w09.dsc
+new file mode 100644
+index 0000000..40323fd
+--- /dev/null
++++ b/Platform/Huawei/sm8250/dby-w09.dsc
+@@ -0,0 +1,39 @@
++## @file
++#  Huawei DBY-W09（MatePad 11 2021，SM8250）平台描述。
++#  设备相关内容只有四项：厂商与设备名、面板分辨率与 DPI、内存映射库、SimpleInit 开关；
++#  其余 PCD 与组件由 Silicon/Qualcomm/sm8250 提供。
++#
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++[Defines]
++  VENDOR_NAME                    = Huawei
++  PLATFORM_NAME                  = dby-w09
++  PLATFORM_GUID                  = c1a4e6b2-5d7f-4f18-9c2e-6a8b3f0d7e11
++  PLATFORM_VERSION               = 0.1
++  DSC_SPECIFICATION              = 0x00010019
++  OUTPUT_DIRECTORY               = Build/$(PLATFORM_NAME)
++  SUPPORTED_ARCHITECTURES        = AARCH64
++  BUILD_TARGETS                  = DEBUG|RELEASE
++  SKUID_IDENTIFIER               = DEFAULT
++  FLASH_DEFINITION               = Platform/Qualcomm/sm8250/sm8250.fdf
++  DEVICE_DXE_FV_COMPONENTS       = Platform/Huawei/sm8250/dby-w09.fdf.inc
++
++!include Platform/Qualcomm/sm8250/sm8250.dsc
++
++[BuildOptions.common]
++  # GCC 是工具链族名，CLANG38 属于该族，两个开关在本机的 CLANG38 构建里生效
++  # （构建产物里有 SimpleInitGUI 的 uefi_mass 对象）。
++  GCC:*_*_AARCH64_CC_FLAGS = -DENABLE_SIMPLE_INIT -DENABLE_LINUX_SIMPLE_MASS_STORAGE
++
++[PcdsFixedAtBuild.common]
++  # 面板 1600x2560，stride 6400；与 XBL 的 cont_splash_region 一致
++  gQcomTokenSpaceGuid.PcdMipiFrameBufferWidth|1600
++  gQcomTokenSpaceGuid.PcdMipiFrameBufferHeight|2560
++
++  # Simple Init
++  gSimpleInitTokenSpaceGuid.PcdGuiDefaultDPI|280
++
++  gRenegadePkgTokenSpaceGuid.PcdDeviceVendor|"Huawei"
++  gRenegadePkgTokenSpaceGuid.PcdDeviceProduct|"MatePad 11 2021"
++  gRenegadePkgTokenSpaceGuid.PcdDeviceCodeName|"DBY-W09"
+diff --git a/Platform/Huawei/sm8250/dby-w09.fdf.inc b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+new file mode 100644
+index 0000000..0f240f7
+--- /dev/null
++++ b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+@@ -0,0 +1,49 @@
++// DBY-W09 的设备侧 DXE 与可选数据。
++// 厂商驱动来自本机 xbl.img；由 tools/host/qcom/xbl-fv.py 提取后覆盖
++// Platform/EFI_Binaries/Drivers/sm8250/ 下的同名文件，这里沿用它原有的路径。
++
++// 侧键：音量上下与电源，SimpleInit 菜单用它导航
++FILE DRIVER = 5bd181db-0487-4f1a-ae73-820e165611b3 {
++  SECTION DXE_DEPEX = Platform/EFI_Binaries/Drivers/sm8250/ButtonsDxe/ButtonsDxe.depex
++  SECTION PE32 = Platform/EFI_Binaries/Drivers/sm8250/ButtonsDxe/ButtonsDxe.efi
++  SECTION UI = "ButtonsDxe"
++}
++
++// 文件系统驱动：SimpleInit 读 SD 卡上的 ext4/f2fs 根文件系统
++FILE DRIVER = 7DDA7772-B8F5-4859-9DBA-0D6F2DBA4AF1 {
++  SECTION PE32 = Platform/EFI_Binaries/Drivers/fsdrivers/ext2_aa64.efi
++  SECTION UI = "Ext2Dxe"
++}
++
++FILE DRIVER = 3D1F4906-3509-4DD4-8850-70033DE336E4 {
++  SECTION PE32 = Platform/EFI_Binaries/Drivers/fsdrivers/f2fs_aa64.efi
++  SECTION UI = "F2fsDxe"
++}
++
++FILE DRIVER = 2920E524-AD21-499E-9F4A-466BFDC3BFFB {
++  SECTION PE32 = Platform/EFI_Binaries/Drivers/fsdrivers/exfat_aa64.efi
++  SECTION UI = "ExfatDxe"
++}
++
++// ACPI：只用 sm8250 的通用表，DSDT 留到 Stage 4
++FILE FREEFORM = 7E374E25-8E01-4FEE-87F2-390C23C606CD {
++  SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/Madt.aml
++  SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/Facp.aml
++  SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/Gtdt.aml
++  SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/bgrt.aml
++  SECTION UI = "AcpiTables"
++}
++
++// 兼容用设备树：由配方从 meta/dby-w09.dts 用 dtc 编译（出厂基础设备树，SM8250 v2.1），
++// 供 KernelFdtDxe 与 DtPlatformDxe 取用；实际启动的系统由 SimpleInit 配置里的 dtb 决定
++FILE FREEFORM = 25462CDA-221F-47DF-AC1D-259CFAA4E326 {
++  SECTION RAW = Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dtb
++}
++
++// SimpleInit 的静态配置：confd 枚举全部卷，按卷根的固定文件名 simpleinit.static.uefi.cfg
++// 执行 conf_include_file，FvSimpleFileSystemDxe 因此把它列成 FS0: 的根文件。
++// 源文件由配方的 build.files 摆进源码树，内容关闭自动启动，菜单停在选中项上等按键。
++FILE FREEFORM = 6E2C0B51-0F4D-4B7E-9C3A-2D6F81C4A5B7 {
++  SECTION RAW = Platform/Huawei/sm8250/dby-w09.simpleinit.static.uefi.cfg
++  SECTION UI = "simpleinit.static.uefi.cfg"
++}
+diff --git a/Platform/Huawei/sm8250/dby-w09.sh.inc b/Platform/Huawei/sm8250/dby-w09.sh.inc
+new file mode 100644
+index 0000000..131661e
+--- /dev/null
++++ b/Platform/Huawei/sm8250/dby-w09.sh.inc
+@@ -0,0 +1,16 @@
++# DBY-W09 的 boot image 打包钩子。
++#
++# 默认实现把设备树追加在 gzip 流之后，再用 mkbootimg 生成头版本 1 的镜像。DBY-W09 的入口是
++# recovery 分区上的头版本 2 镜像，由配方在 oven 的 edk2 切片里拼装：BootShim.bin 与 FD 拼接、
++# gzip 固定 SOURCE_DATE_EPOCH、mkbootimg 带 dtb 段，字段在用例里逐项核对。
++# 这里把两个钩子覆盖为空实现，build.sh 只负责编译固件与 BootShim。
++#
++# build.sh 末尾仍会打印 "Build done: .../boot-dby-w09.img"，那份 boot image 由 oven 产出。
++
++function platform_build_kernel(){
++	return 0
++}
++
++function platform_build_bootimg(){
++	return 0
++}

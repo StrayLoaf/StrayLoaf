@@ -1,0 +1,65 @@
+diff --git a/GPLDrivers/Library/SimpleInit/src/gui/drivers/uefi_gop.c b/GPLDrivers/Library/SimpleInit/src/gui/drivers/uefi_gop.c
+index 5440cd3..f1c5815 100644
+--- a/GPLDrivers/Library/SimpleInit/src/gui/drivers/uefi_gop.c
++++ b/GPLDrivers/Library/SimpleInit/src/gui/drivers/uefi_gop.c
+@@ -151,7 +151,10 @@ static int uefigop_register(){
+ 		case 180:disp_drv.sw_rotate=1,disp_drv.rotated=LV_DISP_ROT_180;break;
+ 		case 270:disp_drv.sw_rotate=1,disp_drv.rotated=LV_DISP_ROT_270;break;
+ 	}
+-	lv_disp_drv_register(&disp_drv);
++	// 注册失败时屏幕仍是文本控制台：别把 ConOut 关掉，guidrv_init 才会把
++	// "no available gui drivers found" 打到屏幕上而不是留一块黑屏
++	if(!lv_disp_drv_register(&disp_drv))
++		return terlog_error(-1,"register uefi display driver");
+ 	logger_set_console(false);
+ 	return 0;
+ }
+diff --git a/GPLDrivers/Library/SimpleInit/src/main/uefimain.c b/GPLDrivers/Library/SimpleInit/src/main/uefimain.c
+index 6997252..e419a4a 100644
+--- a/GPLDrivers/Library/SimpleInit/src/main/uefimain.c
++++ b/GPLDrivers/Library/SimpleInit/src/main/uefimain.c
+@@ -11,6 +11,7 @@
+ #include<Library/DebugLib.h>
+ #include<Library/UefiBootManagerLib.h>
+ #include<Library/ReportStatusCodeLib.h>
++#include<Library/UefiBootServicesTableLib.h>
+ #ifdef ENABLE_LUA
+ #include"xlua.h"
+ #endif
+@@ -32,6 +33,16 @@ static void show_bootmenu(void*d __attribute__((unused))){
+ 	bootmenu_draw();
+ }
+ 
++static int gui_step_failed(char*step,int code){
++	// 显示驱动注册成功之后 tlog_* 只输出到 DebugPrint，屏幕只剩 LVGL 的画面。失败时
++	// 把文本输出交还回来，停在的那一步因此留在屏幕上；BDS 随后拉起 Shell 会清屏，
++	// 所以暂停十秒留出拍照时间。
++	logger_set_console(true);
++	tlog_error("gui step %s failed: %d",step,code);
++	gBS->Stall(10*1000*1000);
++	return code;
++}
++
+ static int post_main(){
+ 	int r;
+ 	logger_set_console(PcdGetBool(PcdLoggerdUseConsole));
+@@ -39,8 +50,8 @@ static int post_main(){
+ 	logger_init();
+ 	tlog_notice("initialize simple-init");
+ 	tlog_debug("simple init main entry point at %p",&UefiMain);
+-	if((r=gui_pre_init())!=0)return r;
+-	if((r=gui_screen_init())!=0)return r;
++	if((r=gui_pre_init())!=0)return gui_step_failed("gui_pre_init",r);
++	if((r=gui_screen_init())!=0)return gui_step_failed("gui_screen_init",r);
+ 	gui_splash_draw();
+ 	lv_task_handler();
+ 
+@@ -69,7 +80,7 @@ static int post_main(){
+ 
+ 	gui_splash_set_text(true,_("Starting boot menu..."));
+ 	gui_splash_exit(true,show_bootmenu);
+-	if((r=gui_main())!=0)return r;
++	if((r=gui_main())!=0)return gui_step_failed("gui_main",r);
+ 	return 0;
+ }
+ 

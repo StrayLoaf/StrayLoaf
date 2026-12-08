@@ -1,0 +1,46 @@
+diff --git a/GPLDrivers/Library/SimpleInit/libs/compatible/malloc.c b/GPLDrivers/Library/SimpleInit/libs/compatible/malloc.c
+index 71f0d8c..2f5b3d5 100644
+--- a/GPLDrivers/Library/SimpleInit/libs/compatible/malloc.c
++++ b/GPLDrivers/Library/SimpleInit/libs/compatible/malloc.c
+@@ -165,23 +165,30 @@
+ weak_decl void
+ free(void *Ptr)
+ {
+ 	CPOOL_HEAD   *Head;
+ 
++	// 判空必须写在指针算术之前。BASE_CR 展开成「基址减字段偏移」，clang 把它
++	// 当成带偏移的 inbounds GEP，空基址因此成为 poison；判空若留在后面，
++	// 这一句会以未定义行为为由被删掉，随后读 Head->Signature 时对空指针取值。
++	// Lua 的分配器在表重哈希时会用零尺寸释放空块（luaM_reallocvector），
++	// 所以这条分支是常规路径，不是错误输入。
++	if (Ptr == NULL) {
++		return;
++	}
++
+ 	Head = BASE_CR(Ptr, CPOOL_HEAD, Data);
+ 	assert(Head != NULL);
+ 	DEBUG((DEBUG_POOL, "free(%p): Head: %p\n", Ptr, Head));
+ 
+-	if(Ptr != NULL) {
+-		if (Head->Signature == CPOOL_HEAD_SIGNATURE) {
+-			(void) RemoveEntryList((LIST_ENTRY *)Head);   // Remove this node from the malloc pool
+-			(void) gBS->FreePool (Head);                  // Now free the associated memory
+-		}
+-		else {
+-			errno = EFAULT;
+-			DEBUG((DEBUG_ERROR, "ERROR free(0x%p): Signature is 0x%8X, expected 0x%8X\n",
+-				Ptr, Head->Signature, CPOOL_HEAD_SIGNATURE));
+-			abort();
+-		}
++	if (Head->Signature == CPOOL_HEAD_SIGNATURE) {
++		(void) RemoveEntryList((LIST_ENTRY *)Head);   // Remove this node from the malloc pool
++		(void) gBS->FreePool (Head);                  // Now free the associated memory
++	}
++	else {
++		errno = EFAULT;
++		DEBUG((DEBUG_ERROR, "ERROR free(0x%p): Signature is 0x%8X, expected 0x%8X\n",
++			Ptr, Head->Signature, CPOOL_HEAD_SIGNATURE));
++		abort();
+ 	}
+ 	DEBUG((DEBUG_POOL, "free Done\n"));
+ }

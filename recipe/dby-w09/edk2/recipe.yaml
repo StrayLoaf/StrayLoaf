@@ -1,0 +1,73 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+device: dby-w09
+system: edk2
+description: 华为 MatePad 11 2021（SM8250）的 EDK2 引导固件（入口沿用 recovery 分区）
+
+hardware:
+  soc: sm8250
+  bootloader: edk2-2026.03
+  partitions:
+    # ABL 读到 misc 里的 boot-recovery 后加载 recovery 分区上的载荷
+    bootloader: recovery
+    forbidden: [cache, log]
+
+inputs:
+  material:
+    # 分区转储都在 dump/loaf/，xbl.img 从这里取出，写进 pantry 后由 build.files 铺进源码树
+    files: dump/loaf
+  toolchain:
+    cross: aarch64-linux-gnu-
+  ingredient:
+    edk2:
+      version: e1952621f419
+      source: git
+      url: https://github.com/edk2-porting/edk2-msm.git
+      ref: e1952621f419
+      # BaseTools 会校验整棵 edk2 的 .dec 引入目录，CryptoPkg 与 MdeModulePkg 的子模组也要检出
+      submodules: true
+      patches: patches/*.patch
+      build:
+        env:
+          CROSS_COMPILE: "{cross}"
+          # 宿主 GCC 16 按 C23 处理，BaseTools 的旧代码与 Pccts 的 K&R 写法需要这两项
+          EXTRA_OPTFLAGS: "-Wno-error -std=gnu17"
+        files:
+          - {from: xbl.img, to: vendor/xbl.img}
+          - {from: meta/dby-w09.dts, to: Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dts}
+          # SimpleInit 的静态配置由 FDF 打进固件卷，confd 按固定文件名从卷根加载
+          - {from: files/simpleinit.static.uefi.cfg,
+             to: Platform/Huawei/sm8250/dby-w09.simpleinit.static.uefi.cfg}
+        script: tools/host/qcom/edk2-build.sh
+        args: ["-d", "dby-w09"]
+        # build.sh 把 WORKSPACE 定成 <OUTDIR>/workspace，固件因此在 workspace/Build 下
+        outputs:
+          - {from: workspace/Build/dby-w09/RELEASE_CLANG38/FV/SM8250_UEFI.fd,
+             to: SM8250_UEFI.fd}
+          - {from: tools/BootShim/BootShim.bin, to: BootShim.bin}
+          - {from: Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dtb, to: dby-w09.dtb}
+  pantry:
+    # 厂商 DXE 驱动与 uefiplat.cfg 从这份 XBL 里提取，字节固定后再进指纹
+    - id: xbl.img
+      from: file:xbl.img
+      hash: sha256:cbf66ea73591adc27de107a490676a29e5cdb776ca4965b9321148e733986c0e
+    # ABL 启动时对 ramdisk 分区跑 avb_slot_verify，缺签名 footer 就判 Unbootable 并落 fastboot；
+    # 原厂这份两兆镜像带 footer，与 boot 一起写回。它是厂商固件，留在 pantry 与 dump，不入库
+    - id: ramdisk.img
+      from: file:ramdisk-partition.img
+      hash: sha256:50d9ec0eaeaac1b9dbd57cd47cc0e4f4722a67228ca4f25f13a578ae9e7a3c65
+
+slices:
+  - name: edk2
+    format: edk2
+    fd: "@artifacts@/edk2/SM8250_UEFI.fd"
+    bootshim: "@artifacts@/edk2/BootShim.bin"
+    dtb: "@artifacts@/edk2/dby-w09.dtb"
+    os_version: "16.0.0"
+    os_patch_level: "2025-11"
+
+serve:
+  fastboot:
+    # ABL 的 fastboot 支持 flash、erase 与 reboot；boot 步骤是 U-Boot 通道专用
+    - {flash: edk2, partition: recovery}
+    - {reboot: system}

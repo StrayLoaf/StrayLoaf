@@ -1,0 +1,30 @@
+diff --git a/GPLDrivers/Library/SimpleInit/src/host/rootfs.c b/GPLDrivers/Library/SimpleInit/src/host/rootfs.c
+index ec1e9f8..693ab59 100644
+--- a/GPLDrivers/Library/SimpleInit/src/host/rootfs.c
++++ b/GPLDrivers/Library/SimpleInit/src/host/rootfs.c
+@@ -61,10 +61,21 @@ static void print_info(struct stat*st,int depth){
+ 	add_int_val(".info.mode",          st->st_mode);
+ 	add_int_val(".info.owner",         st->st_uid);
+ 	add_int_val(".info.group",         st->st_gid);
+-	add_int_val(".info.atime.tv_sec",  st->st_atim.tv_sec);
+-	add_int_val(".info.atime.tv_nsec", st->st_atim.tv_nsec);
+-	add_int_val(".info.mtime.tv_sec",  st->st_mtim.tv_sec);
+-	add_int_val(".info.mtime.tv_nsec", st->st_mtim.tv_nsec);
++	// 可复现构建：SOURCE_DATE_EPOCH 存在时用它替代文件系统时间。
++	// atime 每次读取都会变动，直接打包会让内建 rootfs 的字节与执行次数相关。
++	const char*epoch=getenv("SOURCE_DATE_EPOCH");
++	if(epoch){
++		long fixed=strtol(epoch,NULL,10);
++		add_int_val(".info.atime.tv_sec",  fixed);
++		add_int_val(".info.atime.tv_nsec", 0L);
++		add_int_val(".info.mtime.tv_sec",  fixed);
++		add_int_val(".info.mtime.tv_nsec", 0L);
++	}else{
++		add_int_val(".info.atime.tv_sec",  st->st_atim.tv_sec);
++		add_int_val(".info.atime.tv_nsec", st->st_atim.tv_nsec);
++		add_int_val(".info.mtime.tv_sec",  st->st_mtim.tv_sec);
++		add_int_val(".info.mtime.tv_nsec", st->st_mtim.tv_nsec);
++	}
+ }
+ 
+ static void print_folder(int cfd,char*name,int depth){
