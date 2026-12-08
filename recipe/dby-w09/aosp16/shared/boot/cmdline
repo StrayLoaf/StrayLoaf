@@ -40,3 +40,6 @@
 #   早于切换根的消费者（GPU）仍能从 ramdisk 拿到，两处内容由 pantry 的固件条目
 #   一次铺出，ramdisk 覆盖层与 vendor 段各存一份。
 console=dbyfb console=drm_log drm_client_lib.log_drivers=msm earlycon=msm_geni_serial,0xa90000 irqchip.gicv3_pseudo_nmi=1 watchdog_thresh=5 panic=0 lpm_levels.sleep_disabled=1 swiotlb=2048 loop.max_part=7 cgroup.memory=nokmem,nosocket ignore_loglevel printk.devkmsg=on log_buf_len=2M rawdump_log.partuuid=dbd102bf-6c3c-ac6c-3e2b-5279ff512341 firmware_class.path=/vendor/firmware
+# 音频调试（临时）：打开采集链路各模块的 dev_dbg，排查 TX 端口未启动的原因。
+# 采集通路定位完成后连同 board-trace.fragment 一起删掉。
+q6afe_dai.dyndbg=+p snd_soc_sm8250.dyndbg=+p snd_soc_lpass_tx_macro.dyndbg=+p soundwire_qcom.dyndbg=+p

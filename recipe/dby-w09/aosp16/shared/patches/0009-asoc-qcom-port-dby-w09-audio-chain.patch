@@ -832,7 +832,7 @@ index 7b59d514b..b683a6776 100644
  #include <linux/soc/qcom/apr.h>
  #include <sound/soc.h>
  #include <sound/soc-dai.h>
-@@ -28,11 +32,35 @@
+@@ -28,11 +32,37 @@
  #define AFE_PORT_CMD_DEVICE_START	0x000100E5
  #define AFE_PORT_CMD_DEVICE_STOP	0x000100E6
  #define AFE_PORT_CMD_SET_PARAM_V2	0x000100EF
@@ -840,6 +840,8 @@ index 7b59d514b..b683a6776 100644
 +#define AFE_SERVICE_CMD_SHARED_MEM_MAP_REGIONS	0x000100EA
 +#define AFE_SERVICE_CMDRSP_SHARED_MEM_MAP_REGIONS 0x000100EB
 +#define ADSP_MEMORY_MAP_SHMEM8_4K_POOL	0x3
++/* 自定义拓扑表的注册命令；AFE 服务用它接收设备拓扑表 */
++#define AFE_CMD_ADD_TOPOLOGIES		0x000100F8
  #define AFE_SVC_CMD_SET_PARAM		0x000100f3
  #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
  #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
@@ -898,17 +900,19 @@ index 7b59d514b..b683a6776 100644
  struct q6afe {
  	struct apr_device *apr;
  	struct device *dev;
-@@ -380,6 +424,9 @@ struct q6afe {
+@@ -380,6 +424,11 @@ struct q6afe {
  	wait_queue_head_t wait;
  	struct list_head port_list;
  	spinlock_t port_list_lock;
 +	struct q6afe_shared_mem common_rx_mem;
 +	struct q6afe_shared_mem common_tx_mem;
 +	u32 mmap_handle;
++	/* 自定义拓扑表：AFE 服务经 ADD_TOPOLOGIES 接收后常驻 */
++	struct q6afe_shared_mem custom_topo_mem;
  };
  
  struct afe_port_cmd_device_start {
-@@ -415,6 +462,42 @@ struct afe_port_cmd_set_param_v2 {
+@@ -415,6 +466,42 @@ struct afe_port_cmd_set_param_v2 {
  	u32 mem_map_handle;
  } __packed;
  
@@ -951,7 +955,7 @@ index 7b59d514b..b683a6776 100644
  struct afe_param_id_hdmi_multi_chan_audio_cfg {
  	u32 hdmi_cfg_minor_version;
  	u16 datatype;
-@@ -622,18 +705,46 @@ struct afe_clk_set {
+@@ -622,18 +709,46 @@ struct afe_clk_set {
  	uint32_t enable;
  };
  
@@ -1001,7 +1005,7 @@ index 7b59d514b..b683a6776 100644
  	struct aprv2_ibasic_rsp_result_t result;
  	int token;
  	int id;
-@@ -979,9 +1090,11 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+@@ -979,9 +1094,20 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
  		}
  		switch (res->opcode) {
  		case AFE_PORT_CMD_SET_PARAM_V2:
@@ -1009,11 +1013,20 @@ index 7b59d514b..b683a6776 100644
  		case AFE_PORT_CMD_DEVICE_STOP:
  		case AFE_PORT_CMD_DEVICE_START:
  		case AFE_SVC_CMD_SET_PARAM:
++
++		case AFE_CMD_ADD_TOPOLOGIES:
++			/*
++			 * 服务级命令没有端口实例，应答回到 afe 自己的
++			 * 等待队列，afe_apr_send_pkt() 按命令号比较。
++			 */
++			afe->result = *res;
++			wake_up(&afe->wait);
++			break;
 +		case AFE_SERVICE_CMD_SHARED_MEM_MAP_REGIONS:
  			port = q6afe_find_port(afe, hdr->token);
  			if (port) {
  				port->result = *res;
-@@ -998,6 +1111,18 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
+@@ -998,6 +1124,18 @@ static int q6afe_callback(struct apr_device *adev, struct apr_resp_pkt *data)
  		}
  	}
  		break;
@@ -1032,7 +1045,7 @@ index 7b59d514b..b683a6776 100644
  	case AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST:
  		afe->result.opcode = hdr->opcode;
  		afe->result.status = res->status;
-@@ -1123,11 +1248,16 @@ static int q6afe_port_set_param(struct q6afe_port *port, void *data,
+@@ -1123,11 +1261,16 @@ static int q6afe_port_set_param(struct q6afe_port *port, void *data,
  			       psize, port->token);
  }
  
@@ -1052,7 +1065,7 @@ index 7b59d514b..b683a6776 100644
  	struct q6afe *afe = port->afe;
  	struct apr_pkt *pkt;
  	u16 port_id = port->id;
-@@ -1152,18 +1282,25 @@ static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
+@@ -1152,18 +1295,25 @@ static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
  	pkt->hdr.src_port = 0;
  	pkt->hdr.dest_port = 0;
  	pkt->hdr.token = port->token;
@@ -1081,7 +1094,7 @@ index 7b59d514b..b683a6776 100644
  	if (ret)
  		dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
  		       port_id, ret);
-@@ -1172,10 +1309,172 @@ static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
+@@ -1172,10 +1322,172 @@ static int q6afe_port_set_param_v2(struct q6afe_port *port, void *data,
  	return ret;
  }
  
@@ -1255,7 +1268,7 @@ index 7b59d514b..b683a6776 100644
  				       AFE_PARAM_ID_LPAIF_CLK_CONFIG,
  				       AFE_MODULE_AUDIO_DEV_INTERFACE,
  				       sizeof(*cfg));
-@@ -1191,7 +1490,7 @@ static int q6afe_set_lpass_clock_v2(struct q6afe_port *port,
+@@ -1191,7 +1503,7 @@ static int q6afe_set_lpass_clock_v2(struct q6afe_port *port,
  static int q6afe_set_digital_codec_core_clock(struct q6afe_port *port,
  					      struct afe_digital_clk_cfg *cfg)
  {
@@ -1264,7 +1277,7 @@ index 7b59d514b..b683a6776 100644
  				       AFE_PARAM_ID_INT_DIGITAL_CDC_CLK_CONFIG,
  				       AFE_MODULE_AUDIO_DEV_INTERFACE,
  				       sizeof(*cfg));
-@@ -1357,6 +1656,7 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port,
+@@ -1357,6 +1669,7 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port,
  			     struct q6afe_tdm_cfg *cfg)
  {
  	union afe_port_config *pcfg = &port->port_cfg;
@@ -1272,7 +1285,7 @@ index 7b59d514b..b683a6776 100644
  
  	pcfg->tdm_cfg.tdm_cfg_minor_version = AFE_API_VERSION_TDM_CONFIG;
  	pcfg->tdm_cfg.num_channels = cfg->num_channels;
-@@ -1366,6 +1666,9 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port,
+@@ -1366,6 +1679,9 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port,
  	pcfg->tdm_cfg.sync_mode = cfg->sync_mode;
  	pcfg->tdm_cfg.sync_src = cfg->sync_src;
  	pcfg->tdm_cfg.nslots_per_frame = cfg->nslots_per_frame;
@@ -1282,7 +1295,7 @@ index 7b59d514b..b683a6776 100644
  
  	pcfg->tdm_cfg.slot_width = cfg->slot_width;
  	pcfg->tdm_cfg.slot_mask = cfg->slot_mask;
-@@ -1373,12 +1676,25 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port,
+@@ -1373,12 +1689,25 @@ void q6afe_tdm_port_prepare(struct q6afe_port *port,
  	if (!port->scfg)
  		return;
  
@@ -1312,7 +1325,7 @@ index 7b59d514b..b683a6776 100644
  }
  EXPORT_SYMBOL_GPL(q6afe_tdm_port_prepare);
  
-@@ -1404,7 +1720,7 @@ int afe_port_send_usb_dev_param(struct q6afe_port *port, int cardidx, int pcmidx
+@@ -1404,7 +1733,7 @@ int afe_port_send_usb_dev_param(struct q6afe_port *port, int cardidx, int pcmidx
  
  	usb_dev.cfg_minor_version = AFE_API_MINOR_VERSION_USB_AUDIO_CONFIG;
  	usb_dev.dev_token = (cardidx << 16) | (pcmidx << 8);
@@ -1321,7 +1334,7 @@ index 7b59d514b..b683a6776 100644
  				      AFE_PARAM_ID_USB_AUDIO_DEV_PARAMS,
  				      AFE_MODULE_AUDIO_DEV_INTERFACE,
  				      sizeof(usb_dev));
-@@ -1433,7 +1749,7 @@ static int afe_port_send_usb_params(struct q6afe_port *port, struct q6afe_usb_cf
+@@ -1433,7 +1762,7 @@ static int afe_port_send_usb_params(struct q6afe_port *port, struct q6afe_usb_cf
  
  	lpcm_fmt.cfg_minor_version = AFE_API_MINOR_VERSION_USB_AUDIO_CONFIG;
  	lpcm_fmt.endian = pcfg->usb_cfg.endian;
@@ -1330,7 +1343,7 @@ index 7b59d514b..b683a6776 100644
  				      AFE_PARAM_ID_USB_AUDIO_DEV_LPCM_FMT,
  				      AFE_MODULE_AUDIO_DEV_INTERFACE, sizeof(lpcm_fmt));
  	if (ret) {
-@@ -1444,7 +1760,7 @@ static int afe_port_send_usb_params(struct q6afe_port *port, struct q6afe_usb_cf
+@@ -1444,7 +1773,7 @@ static int afe_port_send_usb_params(struct q6afe_port *port, struct q6afe_usb_cf
  
  	svc_int.cfg_minor_version = AFE_API_MINOR_VERSION_USB_AUDIO_CONFIG;
  	svc_int.svc_interval = pcfg->usb_cfg.service_interval;
@@ -1339,7 +1352,7 @@ index 7b59d514b..b683a6776 100644
  				      AFE_PARAM_ID_USB_AUDIO_SVC_INTERVAL,
  				      AFE_MODULE_AUDIO_DEV_INTERFACE, sizeof(svc_int));
  	if (ret)
-@@ -1661,6 +1977,113 @@ void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
+@@ -1661,6 +1990,204 @@ void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
  		dma_cfg->active_channels_mask = (1 << cfg->num_channels) - 1;
  }
  EXPORT_SYMBOL_GPL(q6afe_cdc_dma_port_prepare);
@@ -1348,6 +1361,64 @@ index 7b59d514b..b683a6776 100644
 + * 两组 TFA DSP 配置，内容来自原厂真实播放的 APR 记录。原厂在端口
 + * 启动前发送一遍，端口启动后再补发一遍。
 + */
++#define Q6AFE_FW_CUSTOM_TOPO \
++	"qcom/sm8250/dby-w09/audio/afe_custom_topologies.bin"
++
++struct afe_cmd_set_topologies {
++	u32 payload_addr_lsw;
++	u32 payload_addr_msw;
++	u32 mem_map_handle;
++	u32 payload_size;
++} __packed;
++
++/*
++ * 把设备自定义拓扑表交给 AFE 服务。负载是 ACDB 的 AFE_CUST_TOPOLOGY_CAL
++ * 块，内含扬声器 RX、反馈 TX 与 ADM 三条拓扑的模块集合。表在服务端
++ * 常驻，重复发送会被拒绝，因此用 mem->mapped 记住已发送。
++ */
++static int q6afe_send_custom_topology(struct q6afe *afe)
++{
++	struct q6afe_shared_mem *mem = &afe->custom_topo_mem;
++	struct afe_cmd_set_topologies *cmd;
++	struct apr_pkt *pkt;
++	int ret, pkt_size;
++
++	if (mem->mapped)
++		return 0;
++
++	ret = q6afe_shared_mem_map(afe, mem, Q6AFE_FW_CUSTOM_TOPO);
++	if (ret)
++		return ret;
++
++	pkt_size = APR_HDR_SIZE + sizeof(*cmd);
++	pkt = kzalloc(pkt_size, GFP_KERNEL);
++	if (!pkt)
++		return -ENOMEM;
++	cmd = (void *)pkt + APR_HDR_SIZE;
++
++	pkt->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					   APR_HDR_LEN(APR_HDR_SIZE),
++					   APR_PKT_VER);
++	pkt->hdr.pkt_size = pkt_size;
++	pkt->hdr.token = AFE_CLK_TOKEN;
++	pkt->hdr.opcode = AFE_CMD_ADD_TOPOLOGIES;
++	cmd->payload_addr_lsw = lower_32_bits(mem->paddr);
++	cmd->payload_addr_msw = mem->msw;
++	cmd->mem_map_handle = mem->map_handle;
++	cmd->payload_size = mem->payload_size;
++
++	ret = afe_apr_send_pkt(afe, pkt, NULL, AFE_CMD_ADD_TOPOLOGIES);
++	kfree(pkt);
++	if (ret) {
++		dev_err(afe->dev, "AFE custom topology add failed %d\n", ret);
++		return ret;
++	}
++
++	dev_info(afe->dev, "AFE custom topology added, %zu bytes\n",
++		 mem->payload_size);
++	return 0;
++}
++
 +static void q6afe_send_tfa_cfg(struct q6afe_port *port, const char *phase)
 +{
 +	static const u8 tfa_cfg[][9] = {
@@ -1385,6 +1456,29 @@ index 7b59d514b..b683a6776 100644
 +	int ret;
 +
 +	q6afe_send_tfa_cfg(port, "pre-start");
++
++	/*
++	 * AFE 端口的拓扑表与 q6core 的 AVCS 表是两份：AFE 服务要经
++	 * AFE_CMD_ADD_TOPOLOGIES 收到设备拓扑才会接受 SET_TOPOLOGY，
++	 * 否则对 0x1000b910 返回 EBADPARAM。失败不阻断端口启动。
++	 */
++	ret = q6afe_send_custom_topology(afe);
++	if (ret)
++		dev_warn(afe->dev,
++			 "port 0x%x custom topology add failed, still trying\n",
++			 port->id);
++
++	/*
++	 * 端口拓扑编号在 q6core 注册的自定义拓扑表里。DSP 先要经
++	 * AVCS_CMD_LOAD_TOPO_MODULES 加载该拓扑模块，SET_TOPOLOGY 才会
++	 * 被接受；q6routing 每次打开 ADM 端口都会重新注册拓扑表，所以
++	 * 这里跟着重新加载。加载失败只记录，端口仍按默认通路启动。
++	 */
++	ret = q6core_load_topo_modules(AFE_TOPOLOGY_ID_TFADSP_RX);
++	if (ret)
++		dev_warn(afe->dev,
++			 "port 0x%x load topology 0x%x failed %d\n",
++			 port->id, AFE_TOPOLOGY_ID_TFADSP_RX, ret);
 +
 +	ret = q6afe_port_set_param_v3(port, &topo, AFE_PARAM_ID_SET_TOPOLOGY,
 +				      AFE_MODULE_AUDIO_DEV_INTERFACE,
@@ -1427,6 +1521,16 @@ index 7b59d514b..b683a6776 100644
 +	struct q6afe *afe = port->afe;
 +	int ret;
 +
++	/*
++	 * 反馈端口的拓扑同样在自定义拓扑表里，先加载再设置。加载失败
++	 * 只记录：反馈模块未配置成功不影响 ADM 到 ASM 的采集通路。
++	 */
++	ret = q6core_load_topo_modules(AFE_TOPOLOGY_ID_TFADSP_TX);
++	if (ret)
++		dev_warn(afe->dev,
++			 "port 0x%x load topology 0x%x failed %d\n",
++			 port->id, AFE_TOPOLOGY_ID_TFADSP_TX, ret);
++
 +	ret = q6afe_port_set_param_v3(port, fb_cfg,
 +				      AFE_PARAM_ID_FEEDBACK_PATH_CFG,
 +				      AFE_MODULE_FEEDBACK, sizeof(fb_cfg));
@@ -1453,7 +1557,7 @@ index 7b59d514b..b683a6776 100644
  /**
   * q6afe_port_start() - Start a afe port
   *
-@@ -1678,7 +2101,48 @@ int q6afe_port_start(struct q6afe_port *port)
+@@ -1678,7 +2205,48 @@ int q6afe_port_start(struct q6afe_port *port)
  	int pkt_size;
  	void *p;
  
@@ -1503,7 +1607,7 @@ index 7b59d514b..b683a6776 100644
  				       AFE_MODULE_AUDIO_DEV_INTERFACE,
  				       sizeof(port->port_cfg));
  	if (ret) {
-@@ -1688,9 +2152,10 @@ int q6afe_port_start(struct q6afe_port *port)
+@@ -1688,9 +2256,10 @@ int q6afe_port_start(struct q6afe_port *port)
  	}
  
  	if (port->scfg) {
@@ -1516,7 +1620,7 @@ index 7b59d514b..b683a6776 100644
  		if (ret) {
  			dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
  			port_id, ret);
-@@ -1718,12 +2183,21 @@ int q6afe_port_start(struct q6afe_port *port)
+@@ -1718,12 +2287,21 @@ int q6afe_port_start(struct q6afe_port *port)
  	start->port_id = port_id;
  
  	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_DEVICE_START);
@@ -1541,7 +1645,7 @@ index 7b59d514b..b683a6776 100644
  }
  EXPORT_SYMBOL_GPL(q6afe_port_start);
  
-@@ -1921,6 +2395,26 @@ static int q6afe_probe(struct apr_device *adev)
+@@ -1921,6 +2499,26 @@ static int q6afe_probe(struct apr_device *adev)
  {
  	struct q6afe *afe;
  	struct device *dev = &adev->dev;

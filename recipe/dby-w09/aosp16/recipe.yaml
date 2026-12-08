@@ -462,11 +462,15 @@ inputs:
       target: firmware-venus/lib/firmware/qcom/sm8250/dby-w09/
       tree: sha256:2cf40140be37269fdc39532e525cbde52d181699843a8ba9200d51b4c96d9636
 
-    # 音频校准块与拓扑表：路径写在音频补丁的 Q6*_FW_* 宏里，四个文件进 audio/ 子目录
+    # 音频校准块与拓扑表：路径写在音频补丁的 Q6*_FW_* 宏里，六个文件进 audio/ 子目录
     - id: core-custom-topologies
       from: file:blobs/audio/odm/etc/audio/cal-blocks/core_custom_topologies.bin
       target: firmware/lib/firmware/qcom/sm8250/dby-w09/audio/core_custom_topologies.bin
       hash: sha256:36c28497ce0e48aec182668387c5cacd92242fa1c992517bb5853b140aeb223f
+    - id: afe-custom-topologies
+      from: file:blobs/audio/odm/etc/audio/cal-blocks/topos_combined_0x87b2_84.bin
+      target: firmware/lib/firmware/qcom/sm8250/dby-w09/audio/afe_custom_topologies.bin
+      hash: sha256:61295abdfd8c58cfe90fc137373cc88e59031729c5d5951e802e4fac03fa129b
     - id: afe-common-rx
       from: file:blobs/audio/odm/etc/audio/cal-blocks/afe_common_rx_acdb210_48k.bin
       target: firmware/lib/firmware/qcom/sm8250/dby-w09/audio/afe_common_rx_acdb210_48k.bin
