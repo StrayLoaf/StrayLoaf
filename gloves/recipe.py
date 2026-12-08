@@ -30,7 +30,11 @@ SLICE_EXTENSIONS = {
     "dtbo": "img",
     "vbmeta": "img",
     "super": "img",
+    "edk2": "img",
 }
+# EDK2 引导镜像固定使用头版本 1：ABL 认 edk2-msm 自带的写法，设备树追加在 gzip 流之后，
+# 头版本 2 加独立 dtb 段的镜像在 DBY-W09 上不被接受（上机实测）
+EDK2_HEADER_VERSION = 1
 SLICE_FORMATS = tuple(SLICE_EXTENSIONS)
 # 切片未声明 size 时的镜像尺寸缺省值；bake 建镜像与空间预检估算共用同一处数值
 DEFAULT_IMAGE_SIZE = "512M"
@@ -305,6 +309,8 @@ def validate_slices(recipe: Recipe) -> None:
             raise RecipeError(f"slice {name} 的引导镜像格式需要 header_version")
         if "android-boot" in possible and not spec.get("kernel"):
             raise RecipeError(f"slice {name} 的 android-boot 格式需要 kernel")
+        if "edk2" in possible:
+            _validate_edk2(name, spec)
         # dtbo 与 vendor_boot 都按声明顺序写入一串 dtb，列表为空说明只写了名字
         if possible & {"dtbo", "vendor_boot"}:
             _validate_dtb(name, spec)
@@ -347,6 +353,25 @@ def _validate_labels(name: str, spec: dict, possible: set[str]) -> None:
         raise RecipeError(
             f"slice {name} 的 file_contexts 需要绝对路径的 mount（e2fsdroid 的挂载点）"
         )
+
+
+def _validate_edk2(name: str, spec: dict) -> None:
+    """edk2 切片：BootShim 与 FD 拼成内核段，设备树追加在其后，头版本固定。"""
+    for key, what in (("fd", "固件"), ("bootshim", "BootShim"), ("dtb", "设备树")):
+        value = spec.get(key)
+        if not isinstance(value, str) or not value:
+            raise RecipeError(f"slice {name} 的 edk2 格式需要 {key}（{what}）")
+    header = spec.get("header_version")
+    if header is not None and str(header) != str(EDK2_HEADER_VERSION):
+        raise RecipeError(
+            f"slice {name} 的 edk2 格式头版本固定为 {EDK2_HEADER_VERSION}: {header!r}"
+        )
+    pagesize = spec.get("pagesize")
+    if pagesize is not None:
+        try:
+            int(str(pagesize))
+        except ValueError as exc:
+            raise RecipeError(f"slice {name} 的 pagesize 须为整数: {pagesize!r}") from exc
 
 
 def _validate_dtb(name: str, spec: dict) -> None:

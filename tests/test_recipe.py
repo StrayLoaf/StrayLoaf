@@ -319,3 +319,30 @@ def test_build_args_只用于_script(tmp_path: Path, capsys) -> None:
     recipe(tmp_path, "", head=head)
     assert fetch(tmp_path) == 1
     assert "build.args 只用于 build.script" in capsys.readouterr().err
+
+
+def test_edk2_缺_fd_时终止(tmp_path: Path, capsys) -> None:
+    """edk2 切片的三件输入都得声明，拼不出镜像时在开烤前报出。"""
+    recipe(tmp_path, "slices:\n  - {name: edk2, format: edk2, bootshim: s, dtb: d}\n")
+    assert bake(tmp_path, "--dry-run") == 1
+    assert "edk2 格式需要 fd" in capsys.readouterr().err
+
+
+def test_edk2_头版本固定为_1(tmp_path: Path, capsys) -> None:
+    """ABL 只认头版本 1 加尾部追加设备树的写法，写别的值在开烤前终止。"""
+    recipe(
+        tmp_path,
+        "slices:\n  - {name: edk2, format: edk2, fd: f, bootshim: s, dtb: d, header_version: 2}\n",
+    )
+    assert bake(tmp_path, "--dry-run") == 1
+    assert "edk2 格式头版本固定为 1" in capsys.readouterr().err
+
+
+def test_edk2_不接受_avb(tmp_path: Path, capsys) -> None:
+    """固件切片没有 AVB footer 的位置，声明 avb 段直接报错。"""
+    recipe(
+        tmp_path,
+        "slices:\n  - {name: edk2, format: edk2, fd: f, bootshim: s, dtb: d, avb: {size: 1M}}\n",
+    )
+    assert bake(tmp_path, "--dry-run") == 1
+    assert "avb 只适用于" in capsys.readouterr().err

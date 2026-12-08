@@ -90,6 +90,7 @@ FORMAT_TOOLS = {
     "dtbo": ("mkdtboimg",),
     "vbmeta": ("avbtool",),
     "super": ("lpmake",),
+    "edk2": ("mkbootimg",),
 }
 # 阶段划分只影响何时用得上：pack 不碰编译器，prepare 不碰打包工具
 BUILD_STAGES = ("prepare", "mix")

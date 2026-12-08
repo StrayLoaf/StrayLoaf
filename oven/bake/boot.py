@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""引导类 payload：FIT、android-boot、vendor_boot 与 dtbo。
+"""引导类 payload：FIT、android-boot、vendor_boot、dtbo 与 edk2。
 
 部件由配方声明，来源统一交给 ``bake.source`` 解析。
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 from gloves import place
 from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
-from gloves.recipe import Recipe
+from gloves.recipe import EDK2_HEADER_VERSION, Recipe
 from gloves.ui import Ui
 from oven import crumb as crumb_mod
 
@@ -41,6 +41,16 @@ VENDOR_BOOT_TEXT = (
     ("os_patch_level", "--os_patch_level"),
     ("pagesize", "--pagesize"),
 )
+# edk2 切片的头部：地址取 mkbootimg 的缺省基址，三个偏移全 0，与 edk2-msm 自带的打包脚本
+# （Silicon/platform.sh.inc）逐项相同。设备树追加在 gzip 流之后，不放进 dtb 段。
+EDK2_ADDRESSES = (
+    ("--base", "0x10000000"),
+    ("--kernel_offset", "0"),
+    ("--ramdisk_offset", "0"),
+    ("--tags_offset", "0"),
+)
+# 头版本 1 的缺省页大小，与 edk2-msm 产出的镜像一致；头部里记着它，ABL 按它切分各段
+EDK2_PAGESIZE = 2048
 
 
 def fit(
@@ -250,6 +260,72 @@ def dtbo(
         label=f"mkdtboimg {name}",
     )
     ui.debug(f"slice {name} 的 dtbo 表含 {len(dtbs)} 项，页大小 {page_size}")
+
+
+def edk2(
+    layout: Layout,
+    recipe: Recipe,
+    spec: dict,
+    payload: Path,
+    built: dict[str, Path],
+    stage_dir: Path,
+    ui: Ui,
+) -> None:
+    """EDK2 固件：BootShim 接 FD、gzip，再追加设备树，交给 mkbootimg 拼头版本 1 的镜像。
+
+    ABL 只认 edk2-msm 自带的这套写法：kernel 段是 gzip 的 BootShim + FD，设备树的字节接在
+    gzip 流之后；头部地址取 mkbootimg 的缺省基址、三个偏移全 0，头版本 1。头版本 2 加独立
+    dtb 段的镜像在 DBY-W09 上不被 ABL 接受（上机实测），因此这里沿用头版本 1。
+    BootShim 负责从镜像入口跳进 FD，只有一百多字节，拼在前面；ramdisk 段必须是空行文件，
+    少了它 mkbootimg 会拒绝拼装。
+    """
+    name = str(spec.get("name"))
+    shim = source_mod.source_path(layout, recipe, spec, "bootshim", built=built)
+    firmware = source_mod.source_path(layout, recipe, spec, "fd", built=built)
+    dtb = source_mod.source_path(layout, recipe, spec, "dtb", built=built)
+    work = stage_dir / "edk2" / name
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+
+    # gzip 头部记着时间戳，缺省取当前时刻会让同一输入的 payload 哈希每次都变
+    kernel = work / "kernel"
+    packed = gzip.compress(shim.read_bytes() + firmware.read_bytes(), compresslevel=9, mtime=0)
+    kernel.write_bytes(packed + dtb.read_bytes())
+    # build.sh 拼镜像时同样写一个换行当作空 ramdisk
+    ramdisk = work / "ramdisk"
+    ramdisk.write_bytes(b"\n")
+
+    argv = [
+        "mkbootimg",
+        "--kernel",
+        str(kernel),
+        "--ramdisk",
+        str(ramdisk),
+    ]
+    for flag, value in EDK2_ADDRESSES:
+        argv += [flag, value]
+    argv += [
+        "--pagesize",
+        str(spec.get("pagesize", EDK2_PAGESIZE)),
+        "--header_version",
+        str(EDK2_HEADER_VERSION),
+    ]
+    for key, flag in (
+        ("cmdline", "--cmdline"),
+        ("os_version", "--os_version"),
+        ("os_patch_level", "--os_patch_level"),
+    ):
+        if spec.get(key) is not None:
+            argv += [flag, str(spec[key])]
+    argv += ["-o", str(payload)]
+    if payload.exists():
+        payload.unlink()
+    tools.run(argv, crumb_mod.repro_env(), label=f"mkbootimg {name}")
+    ui.debug(
+        f"slice {name} 的内核段 {kernel.stat().st_size} 字节，"
+        f"设备树 {dtb.stat().st_size} 字节追加在其后"
+    )
 
 
 def _boot_ramdisk(
