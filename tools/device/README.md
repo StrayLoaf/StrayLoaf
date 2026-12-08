@@ -1,6 +1,6 @@
 # 设备侧工具
 
-更新时间：2026-12-06 12:41 +08:00
+更新时间：2026-12-08 19:08 +08:00
 
 本目录的 C 程序在设备上运行，需要交叉编译后复制到设备。
 
@@ -228,3 +228,49 @@ adb shell /data/local/tmp/airoha-probe
 230400 与 9600 都没有字节，退出码 1。
 
 `adb root` 之后 shell 域是 permissive 的 `su`，新节点与串口不需要额外 SELinux 策略。
+
+## airoha-download
+
+把 AG3335 的引导程序、固件与配置经 SE0 串口下发给芯片。芯片 flash 里只有 bootloader 时，
+通电后串口只输出引导阶段日志，末行 `System halt!`，等待主机接管；本工具按其升级文档的
+时序握手、关看门狗、送 DA、跳转 DA、与 DA 同步，再按 4 KiB 分块写三段镜像，最后断开让
+芯片复位。
+
+```bash
+aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static \
+  tools/device/airoha-download.c -o airoha-download
+adb root && adb push airoha-download /data/local/tmp/
+adb push <原厂 vendor 分区>/bin/airoha /data/local/tmp/airoha/
+adb shell chmod +x /data/local/tmp/airoha-download
+adb shell /data/local/tmp/airoha-download --dir /data/local/tmp/airoha
+```
+
+`--dir` 下的四份文件与写入地址：
+
+| 文件 | 地址 | 说明 |
+|:--|:--|:--|
+| `slave_da_UART.bin` | 0x04204000 | 下载代理，只在本次下发期间驻留 RAM |
+| `ag3335_bootloader.bin` | 0x08003000 | 引导程序 |
+| `gnss_demo.bin` | 0x08013000 | 固件 |
+| `gnss_config.bin` | 0x083ff000 | 配置 |
+
+常用开关：
+
+```bash
+# 只走到 DA 报告的 flash 基址与容量，不擦除也不写镜像
+/data/local/tmp/airoha-download --no-write
+
+# 只写引导程序，不动固件与配置
+/data/local/tmp/airoha-download --bootloader-only
+
+# 打印收发字节
+/data/local/tmp/airoha-download -v
+```
+
+工具先经 `/dev/airoha_gps` 断电再上电，并用 `0xc0ad`、`0xc0ae` 两个 ioctl 控制电源与唤醒
+线；芯片已由别处供电时用 `--no-power` 跳过这一步。握手阶段固定 115200，与 DA 同步之后改用
+`--download-baud` 的取值，只接受 115200 与 921600，缺省 921600。退出码 0 表示三段镜像写完，
+1 表示芯片回报的 flash 基址与预期不符或某条命令失败，2 是用法错误。
+
+`--format` 会整片擦除 0x08000000 起的 4 MiB，分区表随之消失，之后要另写
+`partition_table.bin`。整片擦除只在 flash 内容不可信时使用，常规重写走缺省的按段写入。
