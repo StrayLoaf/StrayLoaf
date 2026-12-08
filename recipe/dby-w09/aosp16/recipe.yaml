@@ -339,8 +339,9 @@ inputs:
 
     # 固件覆盖层：只在第二阶段才请求的固件，ramdisk 段以 overlay 整目录合入。
     # 目标路径写成固件根下的 lib/firmware/...，与设备上的 /lib/firmware 对应。
-    # 只在首阶段 probe 时请求一次的（GPU、ath11k）留在 ramdisk；切换根之后仍可能
-    # 请求的（触摸、蓝牙、DSP、音频校准块）另由 vendor 段铺一份到 /vendor/firmware。
+    # 只在首阶段 probe 时请求一次的（GPU）留在 ramdisk；切换根之后仍可能请求的
+    # （触摸、蓝牙、DSP、音频校准块，以及 resume 与 SSR 时重新下载固件的 ath11k）
+    # 另由 vendor 段铺一份到 /vendor/firmware。
 
     # 触摸控制器的 AFE 固件，IC 自身不保存，每次面板上电由驱动写入 SRAM
     - id: novatek-thp
@@ -718,11 +719,12 @@ vendor:
     - {from: "pantry:selinux/plat_pub_versioned.cil", to: etc/selinux/plat_pub_versioned.cil, label: vendor_configs_file}
 
   # 内核固件：首阶段 ramdisk 里的 /lib/firmware 在切换根之后不可见，第二阶段仍可能
-  # 请求的固件（触摸 AFE、蓝牙 NVM、DSP、venus 与音频校准块）再铺一份到 /vendor/firmware，
-  # 内核命令行用 firmware_class.path 指到这里。只在首阶段 probe 时请一次的（GPU 与
-  # ath11k）留在 ramdisk，不重复占镜像空间。venus 只走这条路：驱动是 vendor_dlkm
-  # 模块，probe 时 /vendor 已挂载，ramdisk 里不需要副本。标签用 vendor 策略里自建的
-  # vendor_firmware_file：平台策略没有固件类型，而 kernel 域对 vendor_file 没有读许可
+  # 请求的固件（触摸 AFE、蓝牙 NVM、DSP、venus、音频校准块与 ath11k）再铺一份到
+  # /vendor/firmware，内核命令行用 firmware_class.path 指到这里。只在首阶段 probe 时
+  # 请求一次的 GPU 固件留在 ramdisk，不重复占镜像空间。venus 只走这条路：驱动是
+  # vendor_dlkm 模块，probe 时 /vendor 已挂载，ramdisk 里不需要副本。标签用 vendor
+  # 策略里自建的 vendor_firmware_file：平台策略没有固件类型，而 kernel 域对
+  # vendor_file 没有读许可
   trees:
     - {from: ["pantry:firmware/lib/firmware", "pantry:firmware-adsp/lib/firmware",
                "pantry:firmware-slpi/lib/firmware", "pantry:firmware-venus/lib/firmware"],
