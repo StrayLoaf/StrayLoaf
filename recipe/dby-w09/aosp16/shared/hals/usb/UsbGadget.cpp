@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// android.hardware.usb.gadget.IUsbGadget/default 的实现。
+//
+// 框架把功能组合以位图交到这里，本实现负责 configfs 的全部操作：清空旧组合、
+// 按组合链接函数、等 FunctionFS 端点就位、写 UDC 完成绑定。函数目录与
+// functionfs 挂载由 usb-gadget.rc 在 on fs 建好，本服务不创建它们。
+//
+// 与 init.usb.configfs.rc 的差别：那边由属性触发器按固定组合写死链接与 UDC，
+// 每加一种组合就要加一段动作；这里按 GadgetFunction 的位图现算，midi、rndis
+// 与两者的 ,adb 组合因此不需要各自的触发器。
+#include "UsbGadget.h"
+
+#include <android-base/file.h>
+#include <android-base/logging.h>
+#include <android-base/strings.h>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstring>
+#include <thread>
+
+namespace aidl::android::hardware::usb::gadget {
+
+namespace {
+
+constexpr char kGadgetDir[] = "/config/usb_gadget/g1";
+constexpr char kUdcClassDir[] = "/sys/class/udc";
+constexpr char kFfsRoot[] = "/dev/usb-ffs";
+constexpr char kVendorId[] = "0x18D1";
+// 配置里最多链几个函数：MTP/PTP/MIDI/RNDIS 中最多取一个，再加 ADB。
+// 拆解时按这个上限清链接，多余的一格写不到就报 ENOENT。
+constexpr int kMaxFunctions = 4;
+// 框架给 setCurrentUsbFunctions 的预算是 2500 ms，回调须在此之前返回。
+constexpr int64_t kDefaultTimeoutMs = 2000;
+// 轮询端点与 UDC 的间隔。
+constexpr auto kPollInterval = std::chrono::milliseconds(50);
+// 拆下 gadget 与重新绑定之间留出的时间，让主机观察到断开。
+constexpr auto kDisconnectWait = std::chrono::milliseconds(100);
+// 写 UDC 的重试次数与间隔：解绑是异步完成的，紧接着的绑定偶尔拿到 EBUSY。
+constexpr int kUdcWriteRetries = 20;
+constexpr auto kUdcRetryInterval = std::chrono::milliseconds(60);
+
+// 一条函数实例的描述。ffs_prefix 非空的函数由用户态进程写描述符，端点文件出现
+// 之后才能绑 UDC；midi 与 rndis 是内核函数，链接后立即可绑。
+struct FunctionSpec {
+    int64_t bit;
+    const char* instance;
+    const char* ffs_prefix;
+    int endpoints;
+};
+
+// 链接顺序决定主机看到的接口顺序：mtp/ptp 与 midi 在前，adb 在后。与 GSI 的
+// init.usb.configfs.rc 以及 Pixel 的 gadget HAL 一致，宿主侧的驱动绑定不受影响。
+constexpr FunctionSpec kFunctions[] = {
+    {GadgetFunction::MTP, "ffs.mtp", "mtp", 3},
+    {GadgetFunction::PTP, "ffs.ptp", "ptp", 3},
+    {GadgetFunction::MIDI, "midi.gs5", nullptr, 0},
+    {GadgetFunction::RNDIS, "rndis.gs4", nullptr, 0},
+    {GadgetFunction::ADB, "ffs.adb", "adb", 2},
+};
+
+// 每个组合对应的 VID/PID、配置字符串与 OS 描述符开关。PID 沿用 AOSP 设备树与
+// Pixel HAL 的取值，Windows 的 MTP 与 ADB 驱动按这一组识别用途；MIDI 与 RNDIS
+// 不需要 OS 描述符，打开反而多出一段主机必须解析的 BOS。
+struct Combination {
+    int64_t functions;
+    const char* product;
+    const char* configuration;
+    bool os_descriptor;
+};
+
+constexpr Combination kCombinations[] = {
+    {GadgetFunction::ADB, "0x4EE7", "adb", true},
+    {GadgetFunction::MTP, "0x4EE1", "mtp", true},
+    {GadgetFunction::MTP | GadgetFunction::ADB, "0x4EE2", "mtp_adb", true},
+    {GadgetFunction::PTP, "0x4EE5", "ptp", true},
+    {GadgetFunction::PTP | GadgetFunction::ADB, "0x4EE6", "ptp_adb", true},
+    {GadgetFunction::MIDI, "0x4EE8", "midi", false},
+    {GadgetFunction::MIDI | GadgetFunction::ADB, "0x4EE9", "midi_adb", true},
+    {GadgetFunction::RNDIS, "0x4EE3", "rndis", false},
+    {GadgetFunction::RNDIS | GadgetFunction::ADB, "0x4EE4", "rndis_adb", true},
+};
+
+std::string gadgetPath(const std::string& relative) {
+    return std::string(kGadgetDir) + "/" + relative;
+}
+
+bool writeFile(const std::string& path, const std::string& value) {
+    if (::android::base::WriteStringToFile(value, path)) {
+        return true;
+    }
+    PLOG(ERROR) << "写 " << path << " 失败，值 " << value;
+    return false;
+}
+
+// 与 writeFile 相同，但保留 errno 给调用者：写 UDC 要按错误码判断是否重试。
+bool writeFileErrno(const std::string& path, const std::string& value) {
+    int fd = TEMP_FAILURE_RETRY(open(path.c_str(), O_WRONLY | O_CLOEXEC));
+    if (fd < 0) {
+        return false;
+    }
+    ssize_t written = TEMP_FAILURE_RETRY(write(fd, value.c_str(), value.size()));
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return written >= 0;
+}
+
+bool unlinkIfExists(const std::string& path) {
+    if (unlink(path.c_str()) == 0 || errno == ENOENT) {
+        return true;
+    }
+    PLOG(ERROR) << "删除 " << path << " 失败";
+    return false;
+}
+
+// 枚举 /sys/class/udc 取唯一的控制器名。dwc3 的 probe 晚于本服务启动，调用点
+// 因此都带等待预算，拿不到就等到超时。
+bool findUdc(std::string* name, std::chrono::steady_clock::duration budget) {
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (true) {
+        DIR* dir = opendir(kUdcClassDir);
+        if (dir != nullptr) {
+            bool found = false;
+            while (dirent* entry = readdir(dir)) {
+                if (entry->d_name[0] == '.') {
+                    continue;
+                }
+                *name = entry->d_name;
+                found = true;
+                break;
+            }
+            closedir(dir);
+            if (found) {
+                return true;
+            }
+        } else {
+            PLOG(ERROR) << "打开 " << kUdcClassDir << " 失败";
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(kPollInterval);
+    }
+}
+
+// 端点文件出现即说明描述符已经写入：FunctionFS 的 epN 由 ep0 上的描述符创建，
+// 与 UDC 是否绑定无关，解绑后 adbd 与 MtpServer 会重新写入。
+// 用 access() 而不是 stat()：SELinux 对 functionfs 只授了 read，stat 需要的
+// getattr 没有给。
+bool endpointsOf(const FunctionSpec& spec) {
+    for (int index = 1; index <= spec.endpoints; ++index) {
+        const std::string path = std::string(kFfsRoot) + "/" + spec.ffs_prefix + "/ep" +
+                                 std::to_string(index);
+        if (access(path.c_str(), R_OK) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool functionsHaveFfs(int64_t functions) {
+    for (const auto& spec : kFunctions) {
+        if ((functions & spec.bit) != 0 && spec.endpoints > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool endpointsReady(int64_t functions, std::chrono::steady_clock::duration budget) {
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (true) {
+        bool pending = false;
+        for (const auto& spec : kFunctions) {
+            if ((functions & spec.bit) == 0 || spec.endpoints == 0) {
+                continue;
+            }
+            if (!endpointsOf(spec)) {
+                pending = true;
+                break;
+            }
+        }
+        if (!pending) {
+            return true;
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(kPollInterval);
+    }
+}
+
+const Combination* findCombination(int64_t functions) {
+    for (const auto& combination : kCombinations) {
+        if (combination.functions == functions) {
+            return &combination;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+ndk::ScopedAStatus UsbGadget::setCurrentUsbFunctions(
+    int64_t functions, const std::shared_ptr<IUsbGadgetCallback>& callback, int64_t timeoutMs,
+    int64_t transactionId) {
+    std::lock_guard<std::mutex> lock(mMutex);
+
+    Status status = Status::SUCCESS;
+    if (functions == GadgetFunction::NONE) {
+        if (mFunctions == GadgetFunction::NONE && !mApplied) {
+            // 开机阶段框架会先要一次 NONE 再要实际组合，重复拆解没有意义
+            LOG(INFO) << "gadget 已经是拆下状态";
+        } else {
+            status = tearDown();
+            if (status == Status::SUCCESS) {
+                mFunctions = GadgetFunction::NONE;
+            }
+        }
+    } else if (functions == mFunctions && mApplied) {
+        // usbd 与框架在开机阶段各要一次同一组合，重复拆装只让主机多看到一轮枚举
+        LOG(INFO) << "组合没有变化，跳过重新装配";
+    } else {
+        status = applyFunctions(functions, timeoutMs);
+    }
+
+    if (callback != nullptr) {
+        auto ret = callback->setCurrentUsbFunctionsCb(functions, status, transactionId);
+        if (!ret.isOk()) {
+            LOG(ERROR) << "setCurrentUsbFunctionsCb 失败: " << ret.getDescription();
+        }
+    }
+    return ndk::ScopedAStatus::ok();
+}
+
+Status UsbGadget::applyFunctions(int64_t functions, int64_t timeoutMs) {
+    const Combination* combination = findCombination(functions);
+    if (combination == nullptr) {
+        LOG(ERROR) << "不支持的组合 0x" << std::hex << functions;
+        return Status::CONFIGURATION_NOT_SUPPORTED;
+    }
+
+    const auto budget = std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : kDefaultTimeoutMs);
+    Status status = tearDown();
+    if (status != Status::SUCCESS) {
+        return status;
+    }
+
+    if (!writeFile(gadgetPath("idVendor"), kVendorId)) {
+        return Status::ERROR;
+    }
+    if (!writeFile(gadgetPath("idProduct"), combination->product)) {
+        return Status::ERROR;
+    }
+
+    int lane = 1;
+    for (const auto& spec : kFunctions) {
+        if ((functions & spec.bit) == 0) {
+            continue;
+        }
+        const std::string function = gadgetPath(std::string("functions/") + spec.instance);
+        const std::string link = gadgetPath("configs/b.1/f" + std::to_string(lane));
+        if (symlink(function.c_str(), link.c_str()) != 0) {
+            PLOG(ERROR) << "链接 " << function << " 到 " << link << " 失败";
+            return Status::ERROR;
+        }
+        ++lane;
+    }
+
+    if (!writeFile(gadgetPath("configs/b.1/strings/0x409/configuration"),
+                   combination->configuration)) {
+        return Status::ERROR;
+    }
+    if (!writeFile(gadgetPath("os_desc/use"), combination->os_descriptor ? "1" : "0")) {
+        return Status::ERROR;
+    }
+
+    // 只有 ffs 函数需要等描述符；midi 与 rndis 是内核函数，可以直接绑
+    if (functionsHaveFfs(functions) && !endpointsReady(functions, budget)) {
+        LOG(ERROR) << "端点未在超时内就位，放弃绑定";
+        return Status::ERROR;
+    }
+
+    if (!findUdc(&mUdc, budget)) {
+        LOG(ERROR) << "没有可用的 UDC，dwc3 尚未 probe";
+        return Status::ERROR;
+    }
+    status = writeUdc(mUdc);
+    if (status != Status::SUCCESS) {
+        return status;
+    }
+
+    LOG(INFO) << "已绑定 " << combination->configuration << " 到 UDC " << mUdc;
+    mFunctions = functions;
+    mApplied = true;
+    return Status::SUCCESS;
+}
+
+Status UsbGadget::tearDown() {
+    // 未绑定时写 "none" 会得到 EINVAL，这是正常状态，不当失败处理
+    if (!writeFileErrno(gadgetPath("UDC"), "none")) {
+        LOG(INFO) << "gadget 本来就没有绑定 UDC";
+    } else if (mApplied) {
+        // 解绑是异步的，留一段时间让主机感知断开，也避开紧接着的绑定
+        std::this_thread::sleep_for(kDisconnectWait);
+    }
+
+    // MTP 与 PTP 按接口类描述，设备类保持 0；切换组合时复位，避免上一轮的值残留
+    for (const char* attribute : {"bDeviceClass", "bDeviceSubClass", "bDeviceProtocol"}) {
+        if (!writeFile(gadgetPath(attribute), "0")) {
+            return Status::ERROR;
+        }
+    }
+    if (!writeFile(gadgetPath("os_desc/use"), "0")) {
+        return Status::ERROR;
+    }
+    for (int lane = 1; lane <= kMaxFunctions; ++lane) {
+        if (!unlinkIfExists(gadgetPath("configs/b.1/f" + std::to_string(lane)))) {
+            return Status::ERROR;
+        }
+    }
+    mApplied = false;
+    return Status::SUCCESS;
+}
+
+Status UsbGadget::writeUdc(const std::string& value) {
+    for (int attempt = 1; attempt <= kUdcWriteRetries; ++attempt) {
+        if (writeFileErrno(gadgetPath("UDC"), value)) {
+            return Status::SUCCESS;
+        }
+        const int error = errno;
+        // EBUSY 是解绑尚未完成；ENODEV 是控制器在复位，两者重试即可
+        if (error != EBUSY && error != ENODEV) {
+            LOG(ERROR) << "写 UDC " << value << " 失败: " << strerror(error);
+            return Status::ERROR;
+        }
+        std::this_thread::sleep_for(kUdcRetryInterval);
+    }
+    LOG(ERROR) << "写 UDC " << value << " 重试 " << kUdcWriteRetries << " 次仍未成功";
+    return Status::ERROR;
+}
+
+ndk::ScopedAStatus UsbGadget::getCurrentUsbFunctions(
+    const std::shared_ptr<IUsbGadgetCallback>& callback, int64_t transactionId) {
+    if (callback == nullptr) {
+        return ndk::ScopedAStatus::fromExceptionCode(EX_NULL_POINTER);
+    }
+
+    int64_t functions = GadgetFunction::NONE;
+    bool applied = false;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        functions = mFunctions;
+        applied = mApplied;
+    }
+    const Status status = applied ? Status::FUNCTIONS_APPLIED : Status::FUNCTIONS_NOT_APPLIED;
+    auto ret = callback->getCurrentUsbFunctionsCb(functions, status, transactionId);
+    if (!ret.isOk()) {
+        LOG(ERROR) << "getCurrentUsbFunctionsCb 失败: " << ret.getDescription();
+    }
+    return ndk::ScopedAStatus::ok();
+}
+
+ndk::ScopedAStatus UsbGadget::getUsbSpeed(const std::shared_ptr<IUsbGadgetCallback>& callback,
+                                          int64_t transactionId) {
+    UsbSpeed speed = UsbSpeed::UNKNOWN;
+    std::string udc;
+    {
+        std::lock_guard<std::mutex> lock(mMutex);
+        udc = mUdc;
+    }
+    if (udc.empty()) {
+        // 还没装配过时现查一次，构造函数里 dwc3 可能尚未 probe
+        findUdc(&udc, std::chrono::milliseconds(0));
+    }
+
+    std::string value;
+    if (!udc.empty() &&
+        ::android::base::ReadFileToString("/sys/class/udc/" + udc + "/current_speed", &value)) {
+        // libbase 的 Trim 返回新字符串，不再接受输出参数
+        value = ::android::base::Trim(value);
+        if (value == "low-speed") {
+            speed = UsbSpeed::LOWSPEED;
+        } else if (value == "full-speed") {
+            speed = UsbSpeed::FULLSPEED;
+        } else if (value == "high-speed") {
+            speed = UsbSpeed::HIGHSPEED;
+        } else if (value == "super-speed") {
+            speed = UsbSpeed::SUPERSPEED;
+        } else if (value == "super-speed-plus") {
+            speed = UsbSpeed::SUPERSPEED_10Gb;
+        }
+        LOG(INFO) << "当前速率 " << value;
+    } else {
+        LOG(WARNING) << "读不到 UDC 的 current_speed";
+    }
+
+    if (callback != nullptr) {
+        auto ret = callback->getUsbSpeedCb(speed, transactionId);
+        if (!ret.isOk()) {
+            LOG(ERROR) << "getUsbSpeedCb 失败: " << ret.getDescription();
+        }
+    }
+    return ndk::ScopedAStatus::ok();
+}
+
+ndk::ScopedAStatus UsbGadget::reset(const std::shared_ptr<IUsbGadgetCallback>& callback,
+                                    int64_t transactionId) {
+    std::lock_guard<std::mutex> lock(mMutex);
+
+    // 数据连接复位：拆下再按原组合绑回，不改变功能组合
+    Status status = Status::SUCCESS;
+    if (mApplied) {
+        const std::string udc = mUdc;
+        if (!writeFileErrno(gadgetPath("UDC"), "none")) {
+            PLOG(ERROR) << "复位时拆下 gadget 失败";
+            status = Status::ERROR;
+        } else {
+            std::this_thread::sleep_for(kDisconnectWait);
+            status = writeUdc(udc);
+        }
+    }
+
+    if (callback != nullptr) {
+        auto ret = callback->resetCb(status, transactionId);
+        if (!ret.isOk()) {
+            LOG(ERROR) << "resetCb 失败: " << ret.getDescription();
+        }
+    }
+    return ndk::ScopedAStatus::ok();
+}
+
+}  // namespace aidl::android::hardware::usb::gadget

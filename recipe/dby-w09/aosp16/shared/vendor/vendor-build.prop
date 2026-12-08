@@ -147,3 +147,14 @@ debug.sf.prime_shader_cache.edge_extension_shader=0
 # not found"），system_server 不会启动。vendor 的 build.prop 在 system 之后
 # 加载，ro 属性首次设置仍然有效；system 自带该值时这里不覆盖。
 ro.zygote=zygote64_32
+
+# USB 的默认功能组合。框架的 UsbHandlerHal 从 AdbService 取 USB 调试是否开启，
+# 而 AdbService 在 systemReady 里按 persist.sys.usb.config 是否含 adb 决定；这一项
+# 为空时开机只给 MTP，adb 要进开发者选项手动打开。此前由 vendor_init 在
+# on boot 里 setprop sys.usb.config adb 直接拉起 adbd，改走 gadget HAL 之后那条
+# 属性不再参与装配，默认值改在这里给出。
+#
+# 写在 /vendor/build.prop：persist 属性在 /data/property 里没有记录时以 build.prop
+# 的值为初值，init 读这份文件不受 vendor_init 的属性写许可限制（usb_config_prop
+# 是 system_prop，vendor_init 写不了）。已有 /data 的设备沿用盘上那份。
+persist.sys.usb.config=adb

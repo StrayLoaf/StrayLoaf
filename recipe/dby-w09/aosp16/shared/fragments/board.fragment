@@ -93,12 +93,21 @@ CONFIG_SCSI_UFS_QCOM=m
 CONFIG_PHY_QCOM_QMP=m
 CONFIG_PHY_QCOM_QMP_UFS=m
 
-# USB：外设模式用 DWC3 的 HS 通路建 adb gadget。dwc3 核心与 qcom glue 由 GKI
+# USB：外设模式用 DWC3 的 HS 通路建 gadget。dwc3 核心与 qcom glue 由 GKI
 # 内建，设备树给 dwc3 挂的 usb_1_hsphy 却是独立驱动，GKI 默认关闭。缺它时
 # devm_phy_get 永远返回 -EPROBE_DEFER，dwc3 停在 probe 之前，/sys/class/udc 里
-# 一个控制器都不出现，init 也就无从写 UDC 装配 gadget。SS 通路不接：设备树只留
-# usb2-phy，速率限在 high-speed，UTMI 直接充当 PIPE 时钟，QMP USB3 PHY 用不到。
+# 一个控制器都不出现，init 与 gadget HAL 也就无从写 UDC 装配 gadget。SS 通路
+# 不接：设备树只留 usb2-phy，速率限在 high-speed，UTMI 直接充当 PIPE 时钟，
+# QMP USB3 PHY 用不到。
 CONFIG_PHY_QCOM_USB_SNPS_FEMTO_V2=m
+
+# RNDIS 函数（USB 网络共享）。gki_defconfig 只开了 NCM、ECM、EEM 与 MIDI，
+# 把 RNDIS 留成未设置；而盖序列表的“USB 网络共享”项发的就是 FUNCTION_RNDIS，
+# 内核里没有 rndis 函数时 configfs 建不出 functions/rndis.gs4。函数集是 USB
+# gadget 框架下的 bool，只能内建，不能按 vendor_dlkm 模块提供。MIDI 已在
+# gki_defconfig 里打开（CONFIG_USB_CONFIGFS_F_MIDI），系统侧的 ALSA 卡由 f_midi
+# 在 bind 时按 /sys/class/udc/<名>/gadget/sound/cardN 暴露给框架。
+CONFIG_USB_CONFIGFS_RNDIS=y
 
 # 总线
 CONFIG_I2C_QCOM_GENI=m

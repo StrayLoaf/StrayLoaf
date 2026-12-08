@@ -214,10 +214,11 @@
 ; /dev/ashmem 可退，这条属性需要设置到位，libcutils 的 has_memfd_support() 才会改用 memfd。
 (allow vendor_init use_memfd_prop (property_service (set)))
 
-; usb-bind.sh 由 init 的 oneshot 服务执行，seclabel 写的是 init。平台策略给了 init
-; 对 shell_exec 的 read/getattr/map/execute/open，缺 execute_no_trans，于是
-; /system/bin/sh 在 init 域里直接执行被拒（2026-11-23 04:32 那轮的 avc 12 号）。这份
-; 脚本目前是 USB 绑定失败的探针，等 vendor 分区带正式策略后改成独立域再删除。
+; init 以 oneshot 服务执行 /system/bin/sh 的脚本（dby-crashdump，以及 OneUI 配方里的
+; dby-usb-bind），seclabel 写的是 init。平台策略给了 init 对 shell_exec 的
+; read/getattr/map/execute/open，缺 execute_no_trans，于是 /system/bin/sh 在 init
+; 域里直接执行被拒（2026-11-23 04:32 那轮的 avc 12 号）。aosp16 改走 IUsbGadget HAL
+; 之后不再需要 dby-usb-bind，这条规则留给崩溃采集与 OneUI 配方。
 (allow init shell_exec (file (execute_no_trans)))
 
 ; keystore2 以 SIGABRT 退出时由 crash_dump64 拿 tombstone，平台策略没有给
@@ -798,6 +799,32 @@
 (allow init hal_usb_default (process (transition siginh rlimitinh)))
 (dontaudit init hal_usb_default (process (noatsecure)))
 (allow hal_usb_default hal_usb_default_exec (file (read getattr map execute open entrypoint)))
+
+; USB gadget HAL：android.hardware.usb.gadget.IUsbGadget/default。框架在 VINTF 里
+; 看到这个实例后把功能组合交给它，实现直接读写 configfs。平台策略 private/hal_usb_gadget.te
+; 已把 configfs 的目录、文件与链接操作，functionfs 的读，proc_interrupts 与两个 USB
+; 属性授给 hal_usb_gadget / hal_usb_gadget_server 属性；服务名的标签在
+; plat_service_contexts 里也有映射。这里补本仓自建的域与 exec 类型、init 到该域的过渡，
+; 以及读 /sys/class/udc 的许可：全局属性要求这个目录可读，实现从它枚举 UDC 名与当前速率。
+(type hal_usb_gadget_default)
+(typeattributeset domain (hal_usb_gadget_default))
+(typeattributeset halserverdomain (hal_usb_gadget_default))
+(typeattributeset hal_usb_gadget (hal_usb_gadget_default))
+(typeattributeset hal_usb_gadget_server (hal_usb_gadget_default))
+(roletype object_r hal_usb_gadget_default)
+(type hal_usb_gadget_default_exec)
+(typeattributeset file_type (hal_usb_gadget_default_exec))
+(typeattributeset exec_type (hal_usb_gadget_default_exec))
+(typeattributeset vendor_file_type (hal_usb_gadget_default_exec))
+(roletype object_r hal_usb_gadget_default_exec)
+(typetransition init hal_usb_gadget_default_exec process hal_usb_gadget_default)
+(allow init hal_usb_gadget_default_exec (file (read getattr map execute open)))
+(allow init hal_usb_gadget_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_usb_gadget_default (process (noatsecure)))
+(allow hal_usb_gadget_default hal_usb_gadget_default_exec (file (read getattr map execute open entrypoint)))
+(allow hal_usb_gadget_default sysfs_udc (dir (search open read getattr)))
+(allow hal_usb_gadget_default sysfs_udc (file (open read getattr)))
+(allow hal_usb_gadget_default sysfs_udc (lnk_file (open read getattr)))
 
 ; 开发者选项里的 logpersistd 面板。Settings 的
 ; AbstractLogpersistPreferenceController.isAvailable() 按 ro.debuggable 判定，载荷把它置 1

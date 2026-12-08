@@ -1,7 +1,7 @@
-# 第二阶段的挂载触发与 USB 配置。本文件位于 vendor 镜像的 /vendor/etc/init/dby-w09.rc，
+# 第二阶段的挂载触发。本文件位于 vendor 镜像的 /vendor/etc/init/dby-w09.rc，
 # 由 vendor 段铺入；init 扫描 /vendor/etc/init 下的 *.rc。
-# vendor 在首阶段就已挂好，所以文件里引用的 /vendor/etc/fstab.qcom、
-# /vendor/etc/dby-usb-bind.sh 与 /vendor/etc/adb_keys 都在位。
+# vendor 在首阶段就已挂好，所以文件里引用的 /vendor/etc/fstab.qcom 与
+# /vendor/etc/adb_keys 都在位。
 #
 # mount_all：GSI 的 init.rc 只在注释里提到 mount_all，实际的挂载命令由设备侧的
 # init.<hardware>.rc 提供。这里显式给出 fstab 路径，避免依赖默认路径的查找顺序。
@@ -11,22 +11,8 @@
 # late-fs 动作按解析顺序先于本文件，若把 --late 留在 late-fs，keystore2 会先于
 # /data 挂载启动并以 SIGABRT 退出。
 #
-# USB：GSI 的 init.usb.configfs.rc 只负责属性触发，gadget 的目录与 FunctionFS
-# 挂载在厂商的 init.<hardware>.usb.rc 里。本项目自建 adb、mtp 与 ptp 三个函数，
-# 全部走通用的 FunctionFS。ACK 6.18 已经没有 f_mtp 与 f_ptp，GSI 的 rc 里链接
-# mtp.gs0 与 ptp.gs1 的动作在当前内核上注定失败，理由与补法写在下方的触发器旁边。
-# 框架起来后 UsbDeviceManager 按 persist.sys.usb.config 切换组合，缺省仍是 adb。
-#
-# 绑定时序：三个环节需按这个顺序就位。adbd 是 APEX 里的 updatable 服务，apexd
-# 加载完 APEX 之前 init 拒绝启动它，因此它要等到 post-fs-data 之后；functionfs 在
-# adbd 打开 ep0 并写入描述符之前是空的，此时绑 UDC 会得到 -ENODEV；两者都就绪后
-# adbd 置 sys.usb.ffs.ready，再写 UDC 完成枚举。
-#
-# 2026-11-23 03:06 的启动日志里，`on fs` 里设过的 sys.usb.config 没能触发
-# init.usb.configfs.rc 的 `on property:` 动作（sys.usb.config 相关动作只出现了 29.5 秒
-# 那条 none），adbd 因此从未启动。同一份 rc 把三个属性改到 `on boot` 设置后触发器
-# 正常执行，adbd 与 gadget 都在 17 秒就位（主机侧枚举为 18d1:4ee7），所以这里保持
-# `on boot`。usb-bind.sh 作为后备兼探针：触发器未运行时由它自行绑定并写日志。
+# USB 不在这里：gadget 的 configfs 骨架与 FunctionFS 挂载在 usb-gadget.rc，
+# 功能组合的装配由 IUsbGadget HAL 负责（usb-gadget-hal.rc）。
 #
 # 顺序：USB 在前，mount_all 在后。两者任一环节卡住都会占住整条动作队列，
 # 而 adb 是排查这些卡死的手断。
@@ -43,41 +29,6 @@ on fs
     # 并确保不 panic：panic 会停掉其他 CPU，trace 就落不了盘。
     write /proc/sys/kernel/hung_task_timeout_secs 15
     write /proc/sys/kernel/hung_task_panic 0
-
-    mkdir /config/usb_gadget 0770 shell shell
-    mkdir /config/usb_gadget/g1 0770 shell shell
-    write /config/usb_gadget/g1/idVendor 0x18D1
-    write /config/usb_gadget/g1/idProduct 0x4EE7
-    mkdir /config/usb_gadget/g1/strings/0x409 0770 shell shell
-    write /config/usb_gadget/g1/strings/0x409/serialnumber StrayLoaf-DBY-W09
-    write /config/usb_gadget/g1/strings/0x409/manufacturer AOSP
-    write /config/usb_gadget/g1/strings/0x409/product StrayLoaf-DBY-W09
-    mkdir /config/usb_gadget/g1/configs/b.1 0770 shell shell
-    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 shell shell
-    mkdir /config/usb_gadget/g1/functions/ffs.adb
-    # 0775 而非 0770：打开 mtp 与 ptp 的 ep0 的是 system_server（uid 1000），它在
-    # 0770 的 /dev/usb-ffs 上没有执行位，open 直接得到 EACCES。2026-12-07 实测该目录为
-    # 0770 shell shell 时 UsbDeviceManagerJNI 报 `could not open control for mtp
-    # Permission denied`，框架侧看不到 MTP 的控制 fd。
-    mkdir /dev/usb-ffs 0775 shell shell
-    mkdir /dev/usb-ffs/adb 0770 shell shell
-    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
-
-    # MTP 与 PTP 走通用的 FunctionFS。框架在 nativeOpenControl() 里打开
-    # /dev/usb-ffs/mtp/ep0 或 /dev/usb-ffs/ptp/ep0 并写各自的描述符
-    # （MtpDescriptors.cpp 的 writeDescriptors），对应的是 ffs 函数而不是内核里的
-    # f_mtp 与 f_ptp。挂载必须先于 UsbService 构造 UsbDeviceManager：控制 fd 在构造时
-    # 打开一次，晚于这一刻就只剩空 fd，本次启动内无法补上。uid/gid 取 1024（AID_MTP）：
-    # ep0 由 system_server 打开，ep1 至 ep3 由 android.process.media 里的 MtpServer
-    # 打开，两个进程都在 mtp 组里。取 system 时后半段被 DAC 拦住，日志报
-    # `MtpServer: Failed to start usb driver!`。
-    # no_disconnect 让解绑之后 ffs 仍然保留已写入的描述符，切换用途时不必重新挂载。
-    mkdir /config/usb_gadget/g1/functions/ffs.mtp
-    mkdir /dev/usb-ffs/mtp 0770 system system
-    mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
-    mkdir /config/usb_gadget/g1/functions/ffs.ptp
-    mkdir /dev/usb-ffs/ptp 0770 system system
-    mount functionfs ptp /dev/usb-ffs/ptp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
 
     mount_all /vendor/etc/fstab.qcom --early
     mount_all /vendor/etc/fstab.qcom --late
@@ -112,88 +63,15 @@ on post-fs-data
     restorecon /data/misc/adb/adb_keys
 
 on boot
-    # gadget 的父设备是设备树里的 dwc3 核心节点 usb@a600000，UDC 名字来自这个
-    # 平台设备的 kobject，因此是 a600000.usb。
-    #
-    # 三个属性放在 boot 而不是 fs：dwc3 的探测被 arm-smmu 的 deferred probe 拖到
-    # 约 14.8 秒，adbd 要等 APEX 配置加载完（各轮在 16 至 23 秒之间），fs（8.5 秒）
-    # 时两件事都还没就位；更关键的是 on fs 设的属性没能触发平台的动作。
-    setprop sys.usb.controller a600000.usb
-    setprop sys.usb.configfs 1
-    setprop sys.usb.config adb
-    # 平台触发器的 start adbd 与这里重复，多这一条是为了不依赖它。
-    start adbd
-    start dby-usb-bind
     # 崩溃证据采集：system_server 反复崩溃而 adb 未通时，把 logd 的 crash 缓冲写进内核日志，
     # 由 rawdump_log 落盘后经 EDL 拿回。见 crashdump.sh。
     start dby-crashdump
-    # persist.sys.usb.config 不在这里写：/vendor/etc/init 下的 rc 动作运行在 vendor_init
-    # 域，而它是 system_prop，平台策略只给 init 与 system_server 写（实测被拒）；
-    # 框架起来后 UsbDeviceManager 自己会写，本次启动的 gadget 靠上面三个 sys.usb.* 就够。
 
-# [OEM:OneUI] USB 的链接与绑定交给 init 自己做。AOSP 在 init.usb.configfs.rc 里用
-# 这组命令，Samsung 把那份动作整套注释掉、改由闭源的 usbd 管理，这里补上。toybox 的
-# ln 在 configfs 上返回 1（`b.1` 下只有 MaxPower、bmAttributes 与 strings），内核
-# 因此报 `Config b/1 of g1 needs at least one function`；usb-bind.sh 保留作后备。
-# 触发器挂在 sys.usb.ffs.ready 上：adbd 写完描述符才置位，早于这一刻绑 UDC 得 -ENODEV。
-#
-# 这三项在 AOSP 的 system 上用不上（它的 init.usb.configfs.rc 自己做同一件事），
-# 留着只是多绑一次同一个 UDC。
-#
-# 2026-11-29 那轮这两个动作一行日志都没有（kmsg 里既没有 processing action，也没有
-# 命令失败），而 usb-bind.sh 在同一时刻读到三个属性都已就位。为分辨「属性没有同时
-# 成立」与「动作没有进队列」，下面各置一个探针属性，由 usb-bind.sh 读出来写进内核日志。
-on property:sys.usb.ffs.ready=1
-    setprop vendor.dby.ffs_seen 1
-
-on property:sys.usb.ffs.ready=1 && property:sys.usb.config=adb && property:sys.usb.configfs=1
-    setprop vendor.dby.trigger_seen 1
-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration adb
-    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f1
-    write /config/usb_gadget/g1/UDC a600000.usb
-    setprop sys.usb.state adb
-
-# MTP 与 PTP 的链接在这里补齐：GSI 的 init.usb.configfs.rc 链接 functions/mtp.gs0
-# 与 functions/ptp.gs1，而 ACK 6.18 没有 f_mtp 与 f_ptp，目标不存在，链接与随后的
-# UDC 写入都会失败。这两个用途实际走上面 on fs 挂好的 ffs.mtp 与 ffs.ptp。
-#
-# 时序：框架切换用途时先把 sys.usb.config 写成 none（GSI 的动作解绑 UDC、删掉 f1 至
-# f3、停 adbd），再写目标值；同一属性上 system 侧的动作先执行、vendor 侧后执行。所以
-# 这里只在 f1 上补 ffs 函数：,adb 组合随后由 GSI 的 sys.usb.ffs.ready 动作补 ffs.adb、
-# 写 UDC 并置 sys.usb.state；mtp 与 ptp 没有 adbd 参与，GSI 那一轮写 UDC 时配置里
-# 一个函数都没有（被内核拒绝），补链后由这里自己写 UDC 完成绑定。
-#
-# sys.usb.state 只由 GSI 的动作写：vendor_init 对它没有写许可。
-on property:sys.usb.config=mtp && property:sys.usb.configfs=1
-    rm /config/usb_gadget/g1/configs/b.1/f1
-    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
-    write /config/usb_gadget/g1/UDC a600000.usb
-
-on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=1
-    rm /config/usb_gadget/g1/configs/b.1/f1
-    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
-
-on property:sys.usb.config=ptp && property:sys.usb.configfs=1
-    rm /config/usb_gadget/g1/configs/b.1/f1
-    symlink /config/usb_gadget/g1/functions/ffs.ptp /config/usb_gadget/g1/configs/b.1/f1
-    write /config/usb_gadget/g1/UDC a600000.usb
-
-on property:sys.usb.config=ptp,adb && property:sys.usb.configfs=1
-    rm /config/usb_gadget/g1/configs/b.1/f1
-    symlink /config/usb_gadget/g1/functions/ffs.ptp /config/usb_gadget/g1/configs/b.1/f1
-
-# 绑定 UDC 的辅助进程，时序与理由见 usb-bind.sh 文件头。不放进任何 class：
-# 由上面 on boot 里的 start 拉起。seclabel 写 init：/system/bin/sh 的 shell_exec 到
-# shell 没有从 init 出发的域转换，不写这一行时 init 直接拒绝启动该服务。
-service dby-usb-bind /system/bin/sh /vendor/etc/dby-usb-bind.sh
-    user root
-    group root
-    seclabel u:r:init:s0
-    oneshot
-
-# 崩溃证据采集脚本，由上面 on boot 里的 start 拉起。与 dby-usb-bind 同理需要 seclabel。
+# 崩溃证据采集脚本，由上面 on boot 里的 start 拉起。与其它 shell 服务同理需要
+# seclabel：/system/bin/sh 的 shell_exec 到 shell 没有从 init 出发的域转换。
 service dby-crashdump /system/bin/sh /vendor/etc/dby-crashdump.sh
     user root
     group root
     seclabel u:r:init:s0
     oneshot
+

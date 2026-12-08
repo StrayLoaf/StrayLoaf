@@ -512,8 +512,11 @@ vendor:
     # ro.adb.secure=1，ro.debuggable 为 0 时 adbd 对每次连接都要求公钥），
     # rc 在 post-fs-data 把它拷进 /data/misc/adb/adb_keys
     - {from: "~/.android/adbkey.pub", to: etc/adb_keys, label: vendor_configs_file}
-    # 第二阶段的挂载触发与 USB 配置
+    # 第二阶段的挂载触发；USB 的 configfs 骨架与 FunctionFS 挂载在 usb-gadget.rc，
+    # 链接与 UDC 绑定由 usb-legacy.rc 的属性触发器补齐（这一套 system 没有 gadget HAL）
     - {from: ../aosp16/shared/vendor/dby-w09.rc, to: etc/init/dby-w09.rc, label: vendor_configs_file}
+    - {from: ../aosp16/shared/vendor/usb-gadget.rc, to: etc/init/usb-gadget-dby-w09.rc, label: vendor_configs_file}
+    - {from: ../aosp16/shared/vendor/usb-legacy.rc, to: etc/init/usb-legacy-dby-w09.rc, label: vendor_configs_file}
     - {from: ../aosp16/shared/vendor/usb-bind.sh, to: etc/dby-usb-bind.sh, label: vendor_configs_file}
     # 崩溃证据采集：system_server 起不来而 adb 未通时，靠它把 logd 的 crash 缓冲
     # 转进内核日志

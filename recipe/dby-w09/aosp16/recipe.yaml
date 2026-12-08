@@ -246,11 +246,17 @@ inputs:
       build:
         soong:
           stage: device/strayloaf/dby-w09/hals/usb
+          # 两个服务共用一个阶段目录：IUsb/default 的端口 HAL 与
+          # IUsbGadget/default 的 gadget HAL，各一份可执行文件与各自的 AIDL 库。
           modules:
             - {name: android.hardware.usb-service.dby,
                to: bin/hw/android.hardware.usb-service.dby}
+            - {name: android.hardware.usb.gadget-service.dby,
+               to: bin/hw/android.hardware.usb.gadget-service.dby}
             - {name: android.hardware.usb-V3-ndk,
                to: lib64/android.hardware.usb-V3-ndk.so}
+            - {name: android.hardware.usb.gadget-V1-ndk,
+               to: lib64/android.hardware.usb.gadget-V1-ndk.so}
     health:
       version: dby-w09
       source: local
@@ -624,9 +630,8 @@ vendor:
     # ro.adb.secure=1，ro.debuggable 为 0 时 adbd 对每次连接都要求公钥），
     # rc 在 post-fs-data 把它拷进 /data/misc/adb/adb_keys
     - {from: "~/.android/adbkey.pub", to: etc/adb_keys, label: vendor_configs_file}
-    # 第二阶段的挂载触发与 USB 配置
+    # 第二阶段的挂载触发
     - {from: shared/vendor/dby-w09.rc, to: etc/init/dby-w09.rc, label: vendor_configs_file}
-    - {from: shared/vendor/usb-bind.sh, to: etc/dby-usb-bind.sh, label: vendor_configs_file}
     # 崩溃证据采集：system_server 起不来而 adb 未通时，靠它把 logd 的 crash 缓冲
     # 转进内核日志
     - {from: shared/vendor/crashdump.sh, to: etc/dby-crashdump.sh, label: vendor_configs_file}
@@ -683,10 +688,14 @@ vendor:
     - {from: shared/vendor/vintf/android.hardware.light.xml, to: etc/vintf/manifest/android.hardware.light.xml, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.vibrator.xml, to: etc/vintf/manifest/android.hardware.vibrator.xml, label: vendor_configs_file}
 
-    # USB 端口 HAL：框架据此判断端口的 data role，Settings 的 USB 偏好设置页只在
-    # dataRole 为 device 时允许切换用途。二进制与 AIDL 库在 vendor-hal.list。
+    # USB：configfs 骨架与 FunctionFS 挂载在 usb-gadget.rc，两个用途组合的装配
+    # 交给 IUsbGadget HAL（usb-gadget-hal.rc）；端口 HAL 只回答数据角色。二进制与
+    # AIDL 库在 vendor-hal.list。三份 rc 同源，各自的 VINTF 片段分开声明。
+    - {from: shared/vendor/usb-gadget.rc, to: etc/init/usb-gadget-dby-w09.rc, label: vendor_configs_file}
     - {from: shared/vendor/usb-port.rc, to: etc/init/usb-port-dby-w09.rc, label: vendor_configs_file}
+    - {from: shared/vendor/usb-gadget-hal.rc, to: etc/init/usb-gadget-hal-dby-w09.rc, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.usb.xml, to: etc/vintf/manifest/android.hardware.usb.xml, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.usb.gadget.xml, to: etc/vintf/manifest/android.hardware.usb.gadget.xml, label: vendor_configs_file}
 
     # VINTF 设备清单。libvintf 只在这份文件存在时才去合并 etc/vintf/manifest/ 下的片段，
     # 缺它时 servicemanager 报 NULL VINTF MANIFEST

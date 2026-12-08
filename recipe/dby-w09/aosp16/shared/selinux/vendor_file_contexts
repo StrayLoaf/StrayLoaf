@@ -106,9 +106,10 @@
 /(vendor|system/vendor)/bin/hw/android\.hardware\.lights-service\.dby	u:object_r:hal_light_default_exec:s0
 /(vendor|system/vendor)/bin/hw/android\.hardware\.vibrator-service\.dby	u:object_r:hal_vibrator_default_exec:s0
 
-# USB 端口 HAL 的 exec 类型。域与 exec 类型同样在 vendor_sepolicy.cil 里声明，
-# 属性 hal_usb 与服务名映射由平台的 vendor 策略提供。
+# USB 端口 HAL 与 gadget HAL 的 exec 类型。域与 exec 类型同样在 vendor_sepolicy.cil
+# 里声明，属性 hal_usb 与 hal_usb_gadget 及两个服务名的映射由平台的 vendor 策略提供。
 /(vendor|system/vendor)/bin/hw/android\.hardware\.usb-service\.dby	u:object_r:hal_usb_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.usb\.gadget-service\.dby	u:object_r:hal_usb_gadget_default_exec:s0
 
 # [OEM:OneUI] display quality 桩的 exec 类型。这一条漏掉时 init 因为拿不到从 init
 # 到该域的过渡而拒绝启动服务，日志报「labeled u:object_r:vendor_file:s0 has

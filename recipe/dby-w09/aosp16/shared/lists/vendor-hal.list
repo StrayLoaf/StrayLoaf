@@ -290,9 +290,18 @@ lib64/android.hardware.light-V2-ndk.so	vendor_file	lights-root
 bin/hw/android.hardware.vibrator-service.dby	hal_vibrator_default_exec	vibrator-root
 lib64/android.hardware.vibrator-V4-ndk.so	vendor_file	vibrator-root
 
-# USB 端口 HAL（``usb-root``）：android.hardware.usb.IUsb/default。框架的
-# UsbPortManager 读端口的 data role，Settings 的 USB 偏好设置页据此决定功能选项
-# 是否可点；没有这个服务时选项全部灰显（2026-12-06 实测）。实现见 shared/hals/usb，
-# 只上报固定的 UFP/sink 端口。AIDL 接口库不是 LLNDK，必须随本单元落进 /vendor。
+# USB HAL（``usb-root``）：端口 HAL 与 gadget HAL 两个服务。
+#
+# IUsb/default：框架的 UsbPortManager 读端口的 data role，Settings 的 USB 偏好
+# 设置页据此决定功能选项是否可点；没有这个服务时选项全部灰显（2026-12-06 实测）。
+# 实现只上报固定的 UFP/sink 端口。
+#
+# IUsbGadget/default：声明之后框架走 UsbHandlerHal 分支，功能组合、函数链接与 UDC
+# 绑定交给它，sys.usb.config 系列属性不再参与；adb、MTP、PTP、MIDI 与 RNDIS 及其
+# ,adb 组合都由它按位图现算。
+#
+# 两个 AIDL 接口库不是 LLNDK，必须随本单元落进 /vendor。
 bin/hw/android.hardware.usb-service.dby	hal_usb_default_exec	usb-root
 lib64/android.hardware.usb-V3-ndk.so	vendor_file	usb-root
+bin/hw/android.hardware.usb.gadget-service.dby	hal_usb_gadget_default_exec	usb-root
+lib64/android.hardware.usb.gadget-V1-ndk.so	vendor_file	usb-root

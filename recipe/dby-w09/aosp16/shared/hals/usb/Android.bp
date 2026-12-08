@@ -1,9 +1,14 @@
-// android.hardware.usb.IUsb/default 的端口 HAL。
+// android.hardware.usb.IUsb/default 的端口 HAL，以及
+// android.hardware.usb.gadget.IUsbGadget/default 的 gadget HAL。
 //
-// 框架用它判断端口的当前数据角色：Settings 的 USB 偏好设置页只在 dataRole 为
-// device 时允许切换用途，没有端口时所有选项保持灰显（2026-12-06 实测）。本机的
-// dwc3 只有 peripheral 模式，PM8150B 的 typec 区未启用，/sys/class/usb_role 也
-// 没有端口，因此实现按固定能力上报，见 UsbPorts.h 的说明。
+// 端口 HAL：框架用它判断端口的当前数据角色，Settings 的 USB 偏好设置页只在
+// dataRole 为 device 时允许切换用途，没有端口时所有选项保持灰显（2026-12-06 实测）。
+// 本机的 dwc3 只有 peripheral 模式，PM8150B 的 typec 区未启用，/sys/class/usb_role
+// 也没有端口，因此实现按固定能力上报，见 UsbPorts.h 的说明。
+//
+// gadget HAL：框架在 VINTF 里看到 IUsbGadget/default 后走 UsbHandlerHal 分支，
+// 功能组合、函数链接与 UDC 绑定交给它，sys.usb.config 系列属性不再参与。实现见
+// UsbGadget.h，两个服务分成两个进程，SELinux 域也各一份。
 //
 // 不写 default_applicable_licenses：上游的 hardware_interfaces_license 只对
 // hardware/interfaces 下的模块可见，从 device/ 引用会被 soong 的可见性检查挡下来。
@@ -20,5 +25,26 @@ cc_binary {
         "libbase",
         "libbinder_ndk",
         "liblog",
+    ],
+}
+
+cc_binary {
+    name: "android.hardware.usb.gadget-service.dby",
+    vendor: true,
+    relative_install_path: "hw",
+    srcs: [
+        "UsbGadget.cpp",
+        "gadget_main.cpp",
+    ],
+    shared_libs: [
+        "android.hardware.usb.gadget-V1-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+    // 与上游参考实现一致：告警按错误处理，configfs 的漏写不容忍
+    cflags: [
+        "-Wall",
+        "-Werror",
     ],
 }

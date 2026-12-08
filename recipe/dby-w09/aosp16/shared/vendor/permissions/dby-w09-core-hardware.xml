@@ -107,7 +107,17 @@
          缺少这一项时的现场（2026-12-06 实测）：`dumpsys usb` 返回
          `Can't find service: usb`，`pm list features` 里找不到任何 usb 项。
 
-         本项只解决框架侧的入口。MTP、PTP、MIDI 与仅充电这些组合还需要 gadget 里
-         有对应的函数目录与 functionfs 挂载，见 dby-w09.rc 的 USB 段。 -->
+         本项只解决框架侧的入口，功能组合由 IUsbGadget HAL 与 usb-gadget.rc 提供。 -->
     <feature name="android.hardware.usb.accessory" />
+
+    <!-- MIDI：UsbAlsaManager 构造时读这一项（mHasMidiFeature），为假时
+         setPeripheralMidiState() 直接返回，USB MIDI 功能不会交给 MidiService；
+         Settings 的 USB 偏好设置页也按它决定要不要显示 MIDI 选项（UsbBackend 的
+         mMidiSupported）。
+
+         本机走 gadget 侧的 f_midi：内核在函数 bind 时注册 ALSA 卡，节点在
+         /sys/class/udc/a600000.usb/gadget/sound/cardN/midiCNDM，框架按这个路径
+         认出卡号与设备号，再打开 /dev/snd/midiCNDM 交给 MidiDeviceServer。
+         GSI 的 system 分区不带这条特性，只能由 vendor 声明。 -->
+    <feature name="android.software.midi" />
 </permissions>

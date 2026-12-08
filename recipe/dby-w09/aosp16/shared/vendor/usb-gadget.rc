@@ -1,0 +1,64 @@
+# USB gadget 的 configfs 骨架与 FunctionFS 挂载，两个配方共用。
+#
+# 本文件只建目录与挂载：gadget 目录、函数实例、functionfs，以及框架侧识别 MIDI
+# 所需的控制器名属性。功能组合的链接、OS 描述符开关与 UDC 绑定不在
+# 这里：aosp16 交给 android.hardware.usb.gadget.IUsbGadget/default（见
+# usb-gadget-hal.rc），OneUI 那套没有 gadget HAL 的 system 由 usb-legacy.rc 的
+# 属性触发器补上。
+#
+# 目录属主写成 root。configfs 里由内核创建出来的属性文件默认就是 root 属主，
+# 而 mkdir 时给出的属主决定后续能否在目录里创建条目；gadget HAL 以 root 运行，
+# 目录因此也给 root。此前全部写操作由 init 执行，写成 shell:shell 只是为了
+# 配合 adb 的调试习惯。
+on fs
+    mkdir /config/usb_gadget 0770 root root
+    mkdir /config/usb_gadget/g1 0770 root root
+    write /config/usb_gadget/g1/idVendor 0x18D1
+    mkdir /config/usb_gadget/g1/strings/0x409 0770 root root
+    write /config/usb_gadget/g1/strings/0x409/serialnumber StrayLoaf-DBY-W09
+    write /config/usb_gadget/g1/strings/0x409/manufacturer AOSP
+    write /config/usb_gadget/g1/strings/0x409/product StrayLoaf-DBY-W09
+    mkdir /config/usb_gadget/g1/configs/b.1 0770 root root
+    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 root root
+
+    # MS OS 描述符。Windows 按它把 MTP 与 ADB 认成对应驱动，use 由装配方在
+    # 每个组合里开关（MTP/PTP/ADB 为 1，MIDI 与 RNDIS 为 0）。
+    mkdir /config/usb_gadget/g1/os_desc 0770 root root
+    write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
+    write /config/usb_gadget/g1/os_desc/qw_sign MSFT100
+    symlink /config/usb_gadget/g1/configs/b.1 /config/usb_gadget/g1/os_desc/b.1
+
+    # 函数实例。ffs.* 走通用的 FunctionFS，由用户态进程写描述符：adb 由 adbd 写，
+    # MTP 与 PTP 由 system_server 里的 MtpServer 写。ACK 6.18 没有 f_mtp 与 f_ptp，
+    # GSI 的 init.usb.configfs.rc 链接 mtp.gs0 与 ptp.gs1 的动作在当前内核上注定
+    # 失败。midi 与 rndis 是内核函数（CONFIG_USB_CONFIGFS_F_MIDI 与
+    # CONFIG_USB_CONFIGFS_RNDIS），实例名里点号前的类型由内核匹配。
+    mkdir /config/usb_gadget/g1/functions/ffs.adb
+    mkdir /config/usb_gadget/g1/functions/ffs.mtp
+    mkdir /config/usb_gadget/g1/functions/ffs.ptp
+    mkdir /config/usb_gadget/g1/functions/midi.gs5
+    mkdir /config/usb_gadget/g1/functions/rndis.gs4
+
+    # FunctionFS 挂载。0775 而非 0770：打开 mtp 与 ptp 的 ep0 的是 system_server
+    # （uid 1000），它在 0770 的 /dev/usb-ffs 上没有执行位，open 直接得到 EACCES。
+    #
+    # 挂载必须先于 UsbService 构造 UsbDeviceManager：控制 fd 在构造时打开一次，
+    # 晚于这一刻就只剩空 fd，本次启动内无法补上。
+    mkdir /dev/usb-ffs 0775 root root
+    mkdir /dev/usb-ffs/adb 0770 shell shell
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+
+    # MTP 与 PTP 的 uid/gid 取 1024（AID_MTP）：ep0 由 system_server 打开，ep1 至
+    # ep3 由 android.process.media 里的 MtpServer 打开，两个进程都在 mtp 组里。取
+    # system 时后半段被 DAC 拦住，日志报 `MtpServer: Failed to start usb driver!`。
+    # no_disconnect 让解绑之后 ffs 保留已写入的描述符，切换用途时不必重新挂载。
+    mkdir /dev/usb-ffs/mtp 0770 system system
+    mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
+    mkdir /dev/usb-ffs/ptp 0770 system system
+    mount functionfs ptp /dev/usb-ffs/ptp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
+
+on boot
+    # 控制器名。框架识别 MIDI 时按它拼 /sys/class/udc/<name>/gadget/sound，MIDI
+    # 功能的 sysfs 探测依赖这一条；gadget HAL 自己枚举 /sys/class/udc，不读它。
+    # dwc3 的父设备是设备树里的 usb@a600000，UDC 名字来自这个平台设备的 kobject。
+    setprop sys.usb.controller a600000.usb
