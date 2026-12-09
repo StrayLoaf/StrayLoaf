@@ -10,6 +10,7 @@ import gzip
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 from gloves import command, place
@@ -18,6 +19,7 @@ from gloves import toolchain as toolchain_mod
 from gloves.digest import sha256_bytes, sha256_file, tree_digest
 from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
+from gloves.progress import human_duration
 from gloves.recipe import Recipe, expand_vars, resolve_file, resolve_repo_file
 from gloves.ui import Ui
 
@@ -91,6 +93,9 @@ def run(
             for name, unit in units.items()
             if isinstance(unit.get("soong"), dict)
         }
+        # 本轮真正编译的单元与它们的用时，阶段收尾时按耗时排序汇报
+        built: list[dict] = []
+        reused_units = 0
         if soong_units:
             soong_mod.preanalyze(layout, recipe, soong_units, stage.dir, ui, jobs)
         for role, spec_unit in units.items():
@@ -106,18 +111,32 @@ def run(
                 artifacts.extend(previous.get("artifacts") or [])
                 if previous.get("kmi"):
                     kmi[role] = previous["kmi"]
+                reused_units += 1
                 continue
             target = stage.dir / "artifacts" / role
             if target.exists():
                 shutil.rmtree(target)
             ui.task(f"mix: 编译 ingredient/{role}/{recipe.ingredient_version(role)}（-j{jobs}）")
+            started = time.monotonic()
+            # 缓存计数只对声明 cache 的单元取，两次 ``ccache --print-stats`` 的差就是该单元的量
+            stats_before = _ccache_stats(layout) if cache and role in cached else {}
             found, check = _build_one(
                 layout, recipe, role, spec_unit, stage.dir, ui, jobs, chain, values, cache
             )
+            elapsed = round(time.monotonic() - started, 1)
+            entry: dict = {
+                "digest": digest,
+                "artifacts": found,
+                "kmi": check,
+                "elapsed_s": elapsed,
+            }
+            if stats_before:
+                entry["cache"] = _cache_delta(stats_before, _ccache_stats(layout))
             artifacts.extend(found)
             if check is not None:
                 kmi[role] = check
-            done[role] = {"digest": digest, "artifacts": found, "kmi": check}
+            done[role] = entry
+            built.append({"unit": role, "elapsed_s": elapsed, "cache": entry.get("cache")})
             _write_units(stage.dir, done)
 
         _prune_units(stage.dir, set(units))
@@ -156,6 +175,7 @@ def run(
         record = _cache_record(layout, cached, cache, before_stats) if cached else {}
         if record:
             extra["cache"] = record
+        _report_units(ui, built, reused_units)
         payload = stage.finish(**extra)
         message = f"mix: 完成，{len(artifacts)} 个产物，用时 {payload['elapsed_s']} 秒"
         if "hits" in record:
@@ -234,16 +254,40 @@ def _ccache_stats(layout: Layout) -> dict[str, int]:
     return stats
 
 
+def _cache_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
+    """两次快照之间的命中与未命中数；分不出归属时记 0。"""
+    hits = sum(after.get(name, 0) for name in CCACHE_HITS) - sum(
+        before.get(name, 0) for name in CCACHE_HITS
+    )
+    return {"hits": hits, "misses": after.get("cache_miss", 0) - before.get("cache_miss", 0)}
+
+
+def _report_units(ui: Ui, built: list[dict], reused: int) -> None:
+    """单元耗时排序：只在 ``-v`` 下输出，完整记录在 mix 目录的 ``units.json``。
+
+    一次烘焙的耗时集中在少数几个单元上，逐个列全不如按耗时降序列前几项。
+    """
+    if not ui.verbose or not (built or reused):
+        return
+    ui.debug("单元度量")
+    for item in sorted(built, key=lambda entry: entry["elapsed_s"], reverse=True)[:5]:
+        line = f"  {item['unit']:<18} {human_duration(item['elapsed_s']).rjust(7)}"
+        cache = item.get("cache")
+        if cache:
+            total = cache["hits"] + cache["misses"]
+            line += f"  编译缓存 命中 {cache['hits']}/{total}"
+        ui.debug(line)
+    if reused:
+        ui.debug(f"  复用 {reused} 个单元")
+
+
 def _cache_record(layout: Layout, roles: list[str], enabled: bool, before: dict[str, int]) -> dict:
     record: dict = {"units": roles, "dir": "cache/ccache"}
     if not enabled:
         record["skipped"] = "--no-cache"
         return record
     after = _ccache_stats(layout)
-    hits_before = sum(before.get(name, 0) for name in CCACHE_HITS)
-    hits_after = sum(after.get(name, 0) for name in CCACHE_HITS)
-    record["hits"] = hits_after - hits_before
-    record["misses"] = after.get("cache_miss", 0) - before.get("cache_miss", 0)
+    record |= _cache_delta(before, after)
     record["size"] = after.get("cache_size_kibibyte", 0) << 10
     return record
 

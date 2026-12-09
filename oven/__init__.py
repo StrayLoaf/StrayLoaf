@@ -2,6 +2,7 @@
 """oven：加工段各阶段。
 
 每个阶段暴露 ``run(layout, recipe, ui, reuse, jobs)``，返回是否复用上次结果。
+``oven.run`` 依次执行阶段，把每个阶段的度量记录交给命令层汇总。
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from gloves.recipe import Recipe
 from gloves.ui import Ui
 
 from . import apk, bake, mix, pack, prebuilt, prepare, ramdisk, rootfs, soong, vendor
+from . import crumb as crumb_mod
 from .crumb import STAGES
 
 IMPLEMENTED = {
@@ -52,7 +54,8 @@ def run(
     answers: dict[str, str] | None = None,
     passwords: Path | None = None,
     cache: bool = True,
-) -> None:
+) -> list[dict]:
+    """依次执行阶段，返回每个阶段的度量记录供命令层汇总。"""
     # 阶段名先查，拼错的名字在核对宿主依赖之前报出
     for stage in stages:
         if stage not in STAGES:
@@ -65,6 +68,7 @@ def run(
     space.preflight(layout, recipe, stages, ui, pinned=answers)
     # 每机占位值同样在动手之前问清：带着占位值编译出来的镜像不能用
     values = placeholder_mod.resolve(recipe, answers or {}, ui)
+    stages_run: list[dict] = []
     for stage in stages:
         handler = IMPLEMENTED.get(stage)
         if handler is None:
@@ -79,4 +83,19 @@ def run(
                 "placeholders": values,
                 "cache": cache,
             }
-        handler(layout, recipe, ui, **options)
+        reused = bool(handler(layout, recipe, ui, **options))
+        crumb = (
+            crumb_mod.read_crumb(
+                crumb_mod.stage_dir(layout, recipe.name, stage) / crumb_mod.CRUMB_NAME
+            )
+            or {}
+        )
+        stages_run.append(
+            {
+                "stage": stage,
+                "reused": reused,
+                "elapsed_s": crumb.get("elapsed_s"),
+                "metrics": crumb.get("metrics") or {},
+            }
+        )
+    return stages_run

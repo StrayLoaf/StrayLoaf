@@ -5,7 +5,8 @@ gloves <operation> [...options]
 ```
 
 全局选项：`-r/--root <dir>` 指定仓库根目录（缺省为 `STRAYLOAF_ROOT` 或当前目录），
-`--color auto|always|never`，`-q/--quiet`，`-v/--verbose`，`-V/--version`。
+`--color auto|always|never`，`-q/--quiet`，`-v/--verbose`，`-V/--version`。`-v` 输出调试
+细节，并在烘烤结束时打印阶段度量表。
 
 不带操作运行 `gloves` 时打印自我介绍：版本、用途、仓库位置、已有配方与产物概况、操作
 清单与常用命令，退出码为 0。操作名打错时提示最接近的一个。
@@ -33,6 +34,20 @@ gloves bake <recipe> [--resume] [-j <n>] [--stage <stage>] [--dry-run]
 `prepare`、`mix`、`bake` 或 `pack`；`--dry-run` 打印阶段检查点、每机占位值、切片计划、宿主
 依赖与磁盘空间估算后退出；`--answer` 预置交互项与每机占位值，`--passwords` 提供
 `账号:crypt哈希` 文件。
+
+``--no-cache`` 本轮不注入配方声明的编译缓存，用于核对编译差异；开关与命中数照常写进 mix 的
+crumb。缓存本体在仓库根的 `cache/ccache/`，上限与压缩写在其中的 `ccache.conf`。
+
+带上 `-v/--verbose` 时，开烤结束多打一张阶段度量表：每个阶段的用时、CPU 占用核数、进程树
+读写字节与阶段目录的实占增量，各阶段均复用时不列数字。mix 另外按用时降序列出本轮最慢的
+五个单元与各自的编译缓存命中数。
+
+阶段度量总是采集并写进 `out/oven/<设备>/<系统>/<阶段>/crumb.json` 的 `metrics` 字段，单元
+用时写进 `mix/units.json` 的 `elapsed_s`，与 `-v` 开关无关。读这些数字时记得三条口径：CPU
+时间取自 `getrusage`，覆盖全部子进程，是精确的一项；读写字节按 0.5 秒一次采样本进程的进程
+树，`/proc/<pid>/io` 的计数器随进程退出消失，存活期短于采样间隔的进程漏记；`rchar` 与
+`wchar` 是逻辑字节，`read_bytes` 与 `write_bytes` 是块层字节，经 iSCSI 或 NFS 挂载的原料树
+只在逻辑字节里出现。
 
 ## list
 

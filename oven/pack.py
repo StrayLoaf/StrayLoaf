@@ -28,7 +28,7 @@ def run(
     layout: Layout, recipe: Recipe, ui: Ui, reuse: bool = False, jobs: int | None = None
 ) -> bool:
     tools = crumb_mod.tools_snapshot()
-    with crumb_mod.stage_run(layout, recipe.name, "pack", tools) as stage:
+    with crumb_mod.stage_run(layout, recipe.name, "pack", tools, watch=[layout.loaves]) as stage:
         # 印章在开工前定下来：密钥缺失或权限过宽时一个文件都不写
         stamp = stamp_mod.declared(layout, recipe)
         bake_crumb = crumb_mod.read_crumb(

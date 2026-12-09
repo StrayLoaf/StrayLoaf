@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import oven
-from gloves import placeholders, space, toolchain
+from gloves import meter, placeholders, space, toolchain
 from gloves.errors import UsageError
 from gloves.layout import Layout
 from gloves.lock import build_lock
@@ -103,7 +103,7 @@ def run(layout: Layout, ui: Ui, args) -> int:
             _plan(layout, recipe, ui, stages, answers)
             ui.task("dry-run: 到此为止")
             return 0
-        oven.run(
+        reports = oven.run(
             layout,
             recipe,
             ui,
@@ -114,4 +114,6 @@ def run(layout: Layout, ui: Ui, args) -> int:
             passwords=passwords,
             cache=not args.no_cache,
         )
+    # 度量已经在各阶段 crumb 里，终端只在 -v 下汇总一遍
+    meter.report(ui, reports)
     return 0

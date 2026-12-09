@@ -154,6 +154,11 @@ def test_mix_编译并收集产物(tmp_path: Path, capsys) -> None:
         "marker.txt",
     }
     assert all(len(item["sha256"]) == 64 for item in crumb["artifacts"])
+    units = json.loads(
+        (tmp_path / "out/oven/testdev/mainline/mix/units.json").read_text(encoding="utf-8")
+    )
+    # 单元用时总是记进 units.json：一次烘烤的耗时集中在少数单元上
+    assert units["tool"]["elapsed_s"] >= 0
     assert "编译 ingredient/tool/1.0" in capsys.readouterr().out
 
 

@@ -9,12 +9,13 @@ import os
 import shutil
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from gloves import __version__
+from gloves import meter as meter_mod
 from gloves.digest import sha256_bytes, sha256_file, tree_digest
 from gloves.errors import GlovesError
 from gloves.layout import Layout
@@ -26,6 +27,9 @@ SCHEMA = 1
 SOURCE_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_PACKAGES = ("gloves", "oven")
 SOURCE_SUFFIXES = frozenset({".py", ".sh"})
+# 只做度量的模块不进源码指纹：调整采样口径与加一个计数器不该让内核重编一遍。
+# 排除的条件是它的内容影响不到 payload 的字节，meter.py 改完之后 crumb 里的数字照旧重新采集。
+SOURCE_EXCLUDES = frozenset({"gloves/meter.py"})
 # 可复现构建的时间戳：FIT 的 timestamp、mkfs 的 superblock 时间与归档的 --mtime 都用它。
 # SOURCE_DATE_EPOCH 是跨工具的通用约定，缺省 0。
 REPRO_EPOCH = 0
@@ -137,6 +141,8 @@ class Stage:
     dir: Path
     tools: dict
     started: float
+    # 度量器随阶段开工，收尾时读数；复用路径没有 finish，由 stage_run 补一次读数
+    measure: meter_mod.Meter | None = None
     inputs: list[dict] = field(default_factory=list)
     digest: str = ""
     # 失败 crumb 里的附加字段（例如 mix 的 jobs），由阶段在开工前登记
@@ -145,6 +151,12 @@ class Stage:
     @property
     def crumb_path(self) -> Path:
         return self.dir / CRUMB_NAME
+
+    def metrics(self) -> dict:
+        """本阶段的度量；幂等，多次调用返回同一份结果。"""
+        if self.measure is None:
+            return {}
+        return self.measure.stop()
 
     def plan(self, inputs: list[dict]) -> bool:
         """记下输入并算指纹，返回上次成功的产物可否复用。"""
@@ -167,6 +179,7 @@ class Stage:
             "inputs_digest": self.digest,
             "tools": self.tools,
             **extra,
+            "metrics": self.metrics(),
             "elapsed_s": round(time.monotonic() - self.started, 1),
         }
         write_crumb(self.crumb_path, payload)
@@ -174,13 +187,25 @@ class Stage:
 
 
 @contextmanager
-def stage_run(layout: Layout, recipe: str, stage: str, tools: dict) -> Iterator[Stage]:
-    """阶段执行的外壳：失败时留痕并原样抛出，成功路径由阶段自己调 ``finish``。"""
+def stage_run(
+    layout: Layout,
+    recipe: str,
+    stage: str,
+    tools: dict,
+    watch: Sequence[Path] | None = None,
+) -> Iterator[Stage]:
+    """阶段执行的外壳：失败时留痕并原样抛出，成功路径由阶段自己调 ``finish``。
+
+    ``watch`` 是额外统计实占增量的目录，缺省只看阶段目录。``pack`` 的产物写在
+    ``out/loaf/`` 下，只盯着阶段目录会得出零写入。
+    """
+    directory = stage_dir(layout, recipe, stage)
     state = Stage(
         name=stage,
-        dir=stage_dir(layout, recipe, stage),
+        dir=directory,
         tools=tools,
         started=time.monotonic(),
+        measure=meter_mod.Meter([directory, *(watch or [])]),
     )
     try:
         yield state
@@ -194,8 +219,12 @@ def stage_run(layout: Layout, recipe: str, stage: str, tools: dict) -> Iterator[
             started=state.started,
             error=exc,
             extra=state.failure_extra or None,
+            metrics=state.metrics(),
         )
         raise
+    finally:
+        # 复用路径不调 finish，采样线程与计数器在这里收尾；metrics 幂等
+        state.metrics()
 
 
 def describe_error(exc: BaseException) -> str:
@@ -214,8 +243,13 @@ def write_failure(
     started: float,
     error: BaseException,
     extra: dict | None = None,
+    metrics: dict | None = None,
 ) -> None:
-    """写一份失败 crumb，供下次 ``--resume`` 看出终止在哪个阶段、原因为何。"""
+    """写一份失败 crumb，供下次 ``--resume`` 看出终止在哪个阶段、原因为何。
+
+    终止的现场也要度量：反复失败在同一处、又一个字节都没写进去，说明卡在等待而不是卡在
+    编译，这是排查时最先要看的一条。
+    """
     payload = {
         "schema": SCHEMA,
         "stage": stage,
@@ -224,6 +258,7 @@ def write_failure(
         "inputs_digest": digest,
         "tools": tools,
         "error": describe_error(error),
+        "metrics": metrics or {},
         "elapsed_s": round(time.monotonic() - started, 1),
     }
     payload.update(extra or {})
@@ -268,7 +303,8 @@ def source_digest() -> str:
     """gloves 与 oven 源码的内容指纹。
 
     ``__version__`` 只在发布时变化，日常修改实现时由源码内容反映出来。只看 ``.py`` 与
-    ``.sh``，``__pycache__`` 里的字节码随解释器与路径变化，不纳入指纹。
+    ``.sh``，``__pycache__`` 里的字节码随解释器与路径变化，不纳入指纹；只做度量的模块
+    按 ``SOURCE_EXCLUDES`` 排除。
     """
     digest = hashlib.sha256()
     for package in SOURCE_PACKAGES:
@@ -276,6 +312,8 @@ def source_digest() -> str:
             if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
                 continue
             relative = path.relative_to(SOURCE_ROOT).as_posix()
+            if relative in SOURCE_EXCLUDES:
+                continue
             digest.update(f"{relative}:{sha256_file(path)}\n".encode())
     return digest.hexdigest()[:16]
 

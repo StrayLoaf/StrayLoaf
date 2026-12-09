@@ -28,6 +28,7 @@ PRINTGPT = (
     "Flags 0x0, UUID x, Type 0x3, Active False\n"
 )
 
+# 局部写用例把 super 放在偏移 0：假 EDL 的内存镜像只覆盖元数据区，按 LBA 0 读写
 PRINTGPT_AT_ZERO = PRINTGPT.replace("Offset 0x0000000100000000", "Offset 0x0000000000000000")
 
 LPDUMP = """Slot 0:

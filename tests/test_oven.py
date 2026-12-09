@@ -136,7 +136,31 @@ def test_prepare_应用补丁并写阶段_crumb(tmp_path: Path, capsys) -> None:
     assert crumb["output"]["units"]["kernel"]
     assert any(item["path"].startswith("patch/") for item in crumb["inputs"])
     assert any(item["path"] == "ingredient/kernel/1.0" for item in crumb["inputs"])
-    assert "应用补丁" in capsys.readouterr().out
+    # 度量总是写进 crumb，终端上默认不展示
+    assert set(crumb["metrics"]) >= {"cpu_self_s", "cpu_children_s", "rchar", "wchar"}
+    assert crumb["metrics"]["out_bytes"] >= 0
+    out = capsys.readouterr().out
+    assert "应用补丁" in out
+    assert "阶段度量" not in out
+
+
+def test_调试模式打印阶段度量(tmp_path: Path, capsys) -> None:
+    make_tree(tmp_path, PATCH)
+    argv = [
+        "-r",
+        str(tmp_path),
+        "--color",
+        "never",
+        "-v",
+        "bake",
+        "testdev/mainline",
+        "--stage",
+        "prepare",
+    ]
+    assert main(argv) == 0
+    out = capsys.readouterr().out
+    assert "阶段度量" in out
+    assert "CPU" in out
 
 
 def test_复用时不重做(tmp_path: Path, capsys) -> None:
