@@ -1,0 +1,16 @@
+diff --git a/Platform/Qualcomm/sm8250/Apriori.fdf.inc b/Platform/Qualcomm/sm8250/Apriori.fdf.inc
+--- a/Platform/Qualcomm/sm8250/Apriori.fdf.inc
++++ b/Platform/Qualcomm/sm8250/Apriori.fdf.inc
+@@ -209,12 +209,6 @@ APRIORI DXE {
+   INF MdeModulePkg/Bus/Usb/UsbKbDxe/UsbKbDxe.inf
+   INF MdeModulePkg/Bus/Usb/UsbMassStorageDxe/UsbMassStorageDxe.inf
+ 
+-  FILE DRIVER = cd823a4d-7dec-4531-ae5d-4134fa4127b8 {
+-    SECTION DXE_DEPEX = Platform/EFI_Binaries/Drivers/sm8250/UsbConfigDxe/UsbConfigDxe.depex
+-    SECTION PE32 = Platform/EFI_Binaries/Drivers/sm8250/UsbConfigDxe/UsbConfigDxe.efi
+-    SECTION UI = "UsbConfigDxe"
+-  }
+-
+   FILE DRIVER = 5bd181db-0487-4f1a-ae73-820e165611b3 {
+     SECTION DXE_DEPEX = Platform/EFI_Binaries/Drivers/sm8250/ButtonsDxe/ButtonsDxe.depex
+     SECTION PE32 = Platform/EFI_Binaries/Drivers/sm8250/ButtonsDxe/ButtonsDxe.efi

@@ -38,8 +38,37 @@ inputs:
           # SimpleInit 的静态配置由 FDF 打进固件卷，confd 按固定文件名从卷根加载
           - {from: files/simpleinit.static.uefi.cfg,
              to: Platform/Huawei/sm8250/dby-w09.simpleinit.static.uefi.cfg}
+          # USB 设备模式：厂商 UsbInitDxe 的实例接口在入口处装出，本驱动按设备模式启动主核心
+          - {from: drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.c,
+             to: Platform/Huawei/sm8250/Drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.c}
+          - {from: drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.inf,
+             to: Platform/Huawei/sm8250/Drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.inf}
+          # USB CDC-ACM 串口驱动，由补丁 0007 引进 DSC 与 FDF
+          - {from: drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.c,
+             to: Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.c}
+          - {from: drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.inf,
+             to: Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.inf}
+          # 串口调试 Shell：启动项按 efi_fv_guid 装载本程序，它把固件卷里的 Shell 接到
+          # USB ACM 终端上；补丁 0013 把它接进 DSC 与 FDF
+          - {from: apps/SerialShell/SerialShell.c,
+             to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.c}
+          - {from: apps/SerialShell/SerialShell.inf,
+             to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.inf}
         script: tools/host/qcom/edk2-build.sh
-        args: ["-d", "dby-w09"]
+        # UsbfnDwc3Dxe 的厂商 depex 要求 gQcomPmicSmbbProtocolGuid（充电器协议），
+        # 而它的 PE32 里没有这个 GUID 的引用，本机 PmicDxe 也不产出该协议；
+        # 删掉这一项，设备模式栈才会派发
+        args:
+          - "-d"
+          - "dby-w09"
+          - "--drop-depex"
+          - "UsbfnDwc3Dxe=76b95dad-1e66-4d98-9ce7-b294d9596895"
+          # UsbConfigDxe 在入口处用 LocateProtocol 查 gChargerExProtocolGuid（ChargerExDxe 提供），
+          # 厂商 depex 缺这一项；缺提供者时驱动先装 USB_CONFIG、再因查询失败被卸载，协议条目
+          # 留下悬空指针。补 0010 已把它从 Apriori 清单移出：Apriori 里的驱动不评估 depex，
+          # 直接进派发队列，缺的这一项在那里不起作用；移出之后由 depex 决定启动顺序
+          - "--add-depex"
+          - "UsbConfigDxe=6edc8a6d-2663-43cd-90ff-4621ffd10df5"
         # build.sh 把 WORKSPACE 定成 <OUTDIR>/workspace，固件因此在 workspace/Build 下
         outputs:
           - {from: workspace/Build/dby-w09/RELEASE_CLANG38/FV/SM8250_UEFI.fd,

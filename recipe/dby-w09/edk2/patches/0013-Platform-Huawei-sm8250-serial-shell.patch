@@ -1,0 +1,24 @@
+diff --git a/Platform/Huawei/sm8250/dby-w09.dsc b/Platform/Huawei/sm8250/dby-w09.dsc
+--- a/Platform/Huawei/sm8250/dby-w09.dsc
++++ b/Platform/Huawei/sm8250/dby-w09.dsc
+@@ -48,3 +48,7 @@
+   # USB 串口：厂商 USBFN 栈之上叠 CDC-ACM 函数；TerminalDxe 已在 QcomCommonDsc.inc
+   # 与 sm8250.fdf 里，无需重复引入
+   Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.inf
++
++  # 串口调试 Shell：启动项按 efi_fv_guid 装载本程序，它把固件卷里的 Shell 接到 ACM
++  # 终端上，屏幕不参与这条通道
++  Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.inf
+diff --git a/Platform/Huawei/sm8250/dby-w09.fdf.inc b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+--- a/Platform/Huawei/sm8250/dby-w09.fdf.inc
++++ b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+@@ -16,6 +16,9 @@
+ // TerminalDxe 由 sm8250.fdf 自带，本驱动装好串口它就自行绑定
+ INF Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.inf
+ 
++// 串口调试 Shell：Shell 的输入输出只走 USB ACM 终端，屏幕保持 SimpleInit 的菜单
++INF Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.inf
++
+ // 文件系统驱动：SimpleInit 读 SD 卡上的 ext4/f2fs 根文件系统
+ FILE DRIVER = 7DDA7772-B8F5-4859-9DBA-0D6F2DBA4AF1 {
+   SECTION PE32 = Platform/EFI_Binaries/Drivers/fsdrivers/ext2_aa64.efi

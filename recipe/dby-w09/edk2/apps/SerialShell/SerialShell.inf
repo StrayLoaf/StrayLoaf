@@ -1,0 +1,41 @@
+## @file
+#  串口调试 Shell：把固件卷里的 UEFI Shell 挂到 USB CDC-ACM 终端上运行。
+#
+#  由 SimpleInit 的启动项按 efi_fv_guid 装载；屏幕不参与这条通道。
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = SerialShell
+  FILE_GUID                      = 7c1d5a93-2e64-4b0f-8d38-95a1c6e07f42
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SerialShellMain
+
+[Sources]
+  SerialShell.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  ShellPkg/ShellPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DevicePathLib
+  MemoryAllocationLib
+  PrintLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+
+[Protocols]
+  gEfiDevicePathProtocolGuid
+  gEfiLoadedImageProtocolGuid
+  gEfiSimpleTextInProtocolGuid
+  gEfiSimpleTextOutProtocolGuid
+
+[Guids]
+  gUefiShellFileGuid

@@ -1,0 +1,31 @@
+## @file
+#  USB 设备模式的启动点，按厂商 UsbInitDxe 的实例接口把主核心切到设备模式。
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = UsbDeviceModeDxe
+  FILE_GUID                      = 5e0c7a41-3b8d-4f26-9a71-2c6d48e5b903
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UsbDeviceModeEntry
+
+[Sources]
+  UsbDeviceModeDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+
+[LibraryClasses]
+  BaseLib
+  DebugLib
+  MemoryAllocationLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+
+[Depex]
+  # 实例协议的 GUID 没有登记在任何 .dec 里，[Depex] 写不出这一项（BaseTools 报 4000）；
+  # 驱动在入口注册协议通知，因此 depex 取真，等 UsbInitDxe 装出实例时再启动主核心
+  TRUE

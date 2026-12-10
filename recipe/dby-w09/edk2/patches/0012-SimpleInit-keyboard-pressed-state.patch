@@ -1,0 +1,11 @@
+diff --git a/GPLDrivers/Library/SimpleInit/src/gui/drivers/uefi_keyboard.c b/GPLDrivers/Library/SimpleInit/src/gui/drivers/uefi_keyboard.c
+--- a/GPLDrivers/Library/SimpleInit/src/gui/drivers/uefi_keyboard.c
++++ b/GPLDrivers/Library/SimpleInit/src/gui/drivers/uefi_keyboard.c
+@@ -57,6 +57,6 @@
+ 		}
+ 		if(EFI_ERROR(kd->kbd->ReadKeyStroke(kd->kbd,&p)))continue;
+-		data->state=0;
++		data->state=LV_INDEV_STATE_PR;
+ 		if(p.ScanCode!=0){
+ 			if(lv_group_get_editing(gui_grp))switch(p.ScanCode){
+ 				// why UP and DOWN map to LEFT and RIGHT?

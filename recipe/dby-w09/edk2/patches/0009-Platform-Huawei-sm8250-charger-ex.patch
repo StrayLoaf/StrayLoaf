@@ -1,0 +1,16 @@
+diff --git a/Platform/Huawei/sm8250/dby-w09.fdf.inc b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+--- a/Platform/Huawei/sm8250/dby-w09.fdf.inc
++++ b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+@@ -72,3 +72,12 @@ FILE DRIVER = 0a134f0e-075e-40b3-9c63-3b3906804663 {
+   SECTION PE32 = Platform/EFI_Binaries/Drivers/sm8250/UsbInitDxe/UsbInitDxe.efi
+   SECTION UI = "UsbInitDxe"
+ }
++
++// 关机充电状态：UsbConfigDxe 在入口处查询 gChargerExProtocolGuid 的 IsOffModeCharging，
++// 为真时跳过 USB 核心启动，把控制器留给充电流程。厂商 ChargerExDxe 的 depex 为 TRUE，
++// 从本机 xbl.img 提取后随 FDF 打进固件卷。
++FILE DRIVER = 2E3042F3-2BB9-463F-8866-56D75B7C4AB0 {
++  SECTION DXE_DEPEX = Platform/EFI_Binaries/Drivers/sm8250/ChargerExDxe/ChargerExDxe.depex
++  SECTION PE32 = Platform/EFI_Binaries/Drivers/sm8250/ChargerExDxe/ChargerExDxe.efi
++  SECTION UI = "ChargerExDxe"
++}
