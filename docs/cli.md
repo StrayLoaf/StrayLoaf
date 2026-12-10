@@ -94,6 +94,50 @@ gloves taste <loaf> [--check <name>]... [--dry-run]
 按配方的 `taste` 段在设备上执行检查项。`--check` 只执行指定项；单项失败不打断后续检查，
 退出码按有无失败给出。
 
+## console
+
+```
+gloves console [--shell | --exec <命令> | --read <秒>] [--port <路径>]
+               [--expect <正则>] [--timeout <秒>] [--list] [--json]
+```
+
+把设备的串口当作调试通道。设备侧固件把 UEFI Shell 挂在 USB CDC-ACM 终端上，屏幕不
+参与这条通道，开机之后主机随时连上就是 Shell 提示符。
+
+不带操作（或给出 `--shell`）时把本机终端接到设备侧的 Shell，等同 `adb shell`：行编辑、
+历史与 Ctrl-C 都由设备侧的 EFI Shell 处理，本机终端只搬运字节。按 Ctrl-] 断开并恢复本机
+终端的属性。设备侧终端按 80 列建模，本机终端也设成 80 列宽时显示才对齐。
+
+`--exec <命令>` 执行一条命令，输出写到标准输出，退出码取设备侧的 `lasterror`：
+`0x0` 返回 0，其余状态一律返回 1。命令回显、ANSI 光标序列与提示符都由这一层剥掉。
+发送之前先等一次 Shell 提示符，设备还没起 Shell 时按失败返回。命令自己读标准输入时
+（例如进入另一个交互程序），随后那行结束标记会被它吃掉，这类场景改用 `--shell`。
+
+`--expect <正则>` 改变停止条件：输出匹配该正则就立即返回，不取退出码；未命中时退出码
+为 1，已经收到的字节照常写出。`--timeout` 是等待提示符、命令与结束标记的上限，缺省
+10 秒。
+
+`--read <秒>` 只采集指定时长的输出，不发送任何内容，用于判断设备当下停在哪一步。
+
+`--list` 列出候选端口：`/dev/ttyACM*` 与 `/dev/ttyUSB*`，`/dev/serial/by-id` 的稳定别名
+一并打印。`--port` 缺省时要求候选唯一，多于一个时终止并打印全部候选，避免选到旁路设备。
+
+`--json` 把端口、别名、命令、输出与判定结果一次交出：
+
+```json
+{"port": "/dev/ttyACM0", "alias": "...", "command": "dh -p UsbAcmSerialDxe",
+ "output": "...", "matched": true, "timed_out": false, "status": "0x0"}
+```
+
+串口以 raw 模式打开，字节不做改写；会话模式只在本机终端上把 LF 补成 CRLF，行编辑与
+历史留给设备侧的 Shell；`--exec` 另外剥掉回显、ANSI 与提示符。
+
+设备侧入口在 `recipe/dby-w09/edk2/`：`SerialShell` 应用由 SimpleInit 的启动项按
+`efi_fv_guid` 装载，把固件卷里的 EFI Shell 接到 USB ACM 终端上。启动项见
+`files/simpleinit.static.uefi.cfg`：`boot.timeout = 0` 与 `boot.default = "serial-shell"`
+让设备上电直接进 Shell，`timeout` 改回 -1 则停在启动菜单。在 Shell 里执行 `exit` 回到
+启动菜单，串口这条通道随之关闭；要回到 Android 就在菜单里选对应启动项。
+
 ## 退出码
 
 | 码 | 含义 |

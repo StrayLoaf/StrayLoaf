@@ -8,7 +8,7 @@ import difflib
 import sys
 
 from . import __version__
-from .commands import bake, fetch, listing, prune, serve, taste, verify
+from .commands import bake, console, fetch, listing, prune, serve, taste, verify
 from .errors import GlovesError, UsageError
 from .layout import Layout
 from .loaf import CRUMB_NAME
@@ -23,6 +23,7 @@ OPERATIONS = {
     "prune": "按构建序号清理旧的 loaf，可一并清空编译缓存",
     "taste": "按配方的检查项在设备上执行验收",
     "serve": "把 loaf 写入介质或下发到设备",
+    "console": "发送命令到设备的串口控制台并收集输出",
 }
 
 HANDLERS = {
@@ -33,6 +34,7 @@ HANDLERS = {
     "prune": prune.run,
     "taste": taste.run,
     "serve": serve.run,
+    "console": console.run,
 }
 
 EPILOG = """示例:
@@ -51,6 +53,10 @@ EPILOG = """示例:
   gloves serve 3f9a1c02 --dry-run      只打印下发计划
   gloves taste 3f9a1c02                按配方的检查项在设备上验证
   gloves prune --keep 2                每个配方只留最新两份 loaf
+  gloves console                       把本机终端接到设备侧的 UEFI Shell
+  gloves console --exec "dh -p UsbAcmSerialDxe"
+                                       执行一条命令，输出与退出码一并取回
+  gloves console --read 3 --json       只采集三秒输出，结果按 JSON 交回
 
 serve 一次只执行一个通道：写 super 经 EDL，启动 FIT 经 fastboot，两者要求设备停在
 不同模式。配方字段见 docs/recipe.md。
@@ -216,6 +222,36 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         metavar="<路径>=<值>",
         help="覆写 serve 段的字段：路径相对 serve 段，值按 YAML 解析，可重复给出",
+    )
+
+    console_parser = add("console")
+    console_parser.add_argument(
+        "--port", metavar="<路径>", help="串口设备；缺省时在候选唯一的情况下自动选用"
+    )
+    console_parser.add_argument(
+        "--shell", action="store_true", help="把本机终端接到设备侧的 Shell（缺省操作）"
+    )
+    console_parser.add_argument(
+        "--exec", dest="command", metavar="<命令>", help="执行一条命令，输出并返回退出码"
+    )
+    console_parser.add_argument("--read", type=float, metavar="<秒>", help="只读取指定秒数")
+    console_parser.add_argument(
+        "--expect",
+        metavar="<正则>",
+        help="输出匹配该正则时立即返回；未命中时退出码为 1",
+    )
+    console_parser.add_argument(
+        "--timeout",
+        type=float,
+        default=10.0,
+        metavar="<秒>",
+        help="会话与命令的等待上限，默认 10 秒",
+    )
+    console_parser.add_argument(
+        "-l", "--list", dest="list_ports", action="store_true", help="列出候选串口"
+    )
+    console_parser.add_argument(
+        "--json", action="store_true", help="以 JSON 输出端口、命令、输出与退出码"
     )
 
     return parser

@@ -39,6 +39,9 @@ gloves list                         # 列出已产出的包
 gloves verify <loaf_id>             # 重算哈希并与记录对照
 gloves serve <loaf_id> --dry-run    # 打印烧写计划
 gloves taste <loaf_id>              # 在设备上执行检查项
+gloves console                      # 把本机终端接到设备的串口 Shell
+gloves console --exec "dh -p UsbAcmSerialDxe"
+                                    # 执行一条命令并取回输出与退出码
 ```
 
 `bake --stage` 只执行到指定阶段，`bake --resume` 复用输入未变的结果。
