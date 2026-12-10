@@ -22,6 +22,19 @@ gloves fetch <recipe> [--force] [--allow-unpinned] [--material <key=path>]...
 `--allow-unpinned` 放行未声明 `sha256` 或 `hash` 的 tarball 来源（滚动归档），该次同步的
 内容跳过校验；`--material` 预置材料路径，缺省时在终端询问。
 
+已有的 pantry 条目在跳过之前核对两件事：配方声明的 `hash` 或 `tree`，以及上一轮记在
+`pantry/<设备>/.state/<id>.json` 的步骤指纹。指纹覆盖条目定义与它引用的内容，因此改掉
+`op: command` 的 `run` 与 `args` 里指向的仓库文件后，下一轮 `fetch` 自动重建该条目，无需
+`--force`。
+
+`source: local` 的原料不复制到 `ingredient/`：`prepare` 直接从配方里的目录读取，源码树本身
+就是输入指纹。改了这份源码，`prepare` 与 `mix` 的复用判定随之失效并重做，不需要 `--force`。
+
+声明 `submodules: true` 的 `git` 来源在检出之后递归补齐子模组
+（`git submodule update --init --recursive --depth 1`），沿用外层仓库的低速中止判定与进度显示。
+判定先在本地做：`git submodule status` 里以 `-` 开头的行是尚未检出的项，全部就位时这一轮
+不访问远端。中断过的树重跑一次 `fetch` 即可补齐，已就位的部分照旧复用。
+
 ## bake
 
 ```

@@ -43,6 +43,7 @@
 | `url`、`ref`、`sha256` | 对应来源的定位与校验 |
 | `path` | `local` 来源的仓库内路径 |
 | `patches` | 补丁文件、通配符或目录，按声明顺序应用 |
+| `submodules` | `git` 来源的子模组，为真时递归检出，见 [cli.md](cli.md#fetch) |
 | `prebuilt` | 预制产物来源，与 `build` 并存时由 `--hal` 选择 |
 | `build` | 编译方式，见下 |
 
@@ -60,7 +61,13 @@
 | `outputs` | 从源码树解出的产物，`{from, to, gzip}` |
 | `install` | 装进 rootfs 的内容：`modules` 与 `tree` |
 | `make` | 替代的构建命令 |
+| `script` | 构建脚本，按配方目录、仓库根的顺序解析；与 `soong`、`apk` 及 make 系字段互斥 |
+| `args` | 传给 `build.script` 的参数列表 |
 | `soong` | 改由 AOSP 树的 soong 编，见 [oven.md](oven.md) |
+
+`build.script` 把整套构建交给脚本：`mix` 铺好源码树之后执行 `bash <脚本> <args...>`，脚本自己
+完成配置、编译与安装，`outputs` 照常收集产物。脚本内容计入单元与阶段指纹，改一行脚本即重做
+mix。EDK2 固件使用这条途径，脚本为 `tools/host/qcom/edk2-build.sh`。
 
 `inputs.material` 的 `images`、`files`、`edl`、`ota`、`host`、`upstream` 给出各类材料的目录，
 `pantry` 列表声明要抽出的条目。
@@ -98,7 +105,7 @@ inputs:
 | 字段 | 含义 |
 |:--|:--|
 | `name` | 切片名，也是 loaf 内的目录名；声明 `slots` 时展开为 `<name>_a`、`<name>_b` |
-| `format` | `fit`、`ext4`、`f2fs`、`image`、`android-boot`、`vendor_boot`、`dtbo`、`vbmeta`、`super`，或 `@<键>` 读交互结果 |
+| `format` | `fit`、`ext4`、`f2fs`、`image`、`android-boot`、`edk2`、`vendor_boot`、`dtbo`、`vbmeta`、`super`，或 `@<键>` 读交互结果 |
 | `source` | 内容来源，见下 |
 | `size` | 镜像尺寸，如 `16M`、`8G`，或 `auto` 按内容推算 |
 | `margin` | 相对来源镜像尺寸的余量，`10%` 或 `128M` |
@@ -108,7 +115,18 @@ inputs:
 | `file_contexts`、`labels`、`mount` | 带 SELinux 标签的 ext4 |
 | `its`、`data` | `fit` 的模板与 incbin 部件 |
 | `kernel`、`ramdisk`、`dtb`、`cmdline_files`、`os_version`、`page_size` | 引导类切片 |
+| `fd`、`bootshim`、`dtb`、`cmdline`、`pagesize` | `edk2` 切片：固件卷、跳板、设备树与命令行 |
 | `members` | `super` 的子分区表 |
+
+`edk2` 切片拼一份头版本 1 的 boot image：`bootshim` 接 `fd` 经 mtime 归零的 gzip 压缩，`dtb` 的
+字节接在 gzip 流之后，ramdisk 段留一个空行文件。头部地址取 mkbootimg 的缺省基址、三个偏移
+全 0，页大小缺省 2048，头版本固定为 1；这套写法与 `edk2-msm` 自带的打包脚本一致，也是 ABL
+唯一接受的形态（头版本 2 加独立 dtb 段的镜像在 DBY-W09 上不会被加载）。该格式没有 AVB footer
+的位置，`avb` 段对它报错。
+
+`super` 成员每项给出 `partition`、`group`、`source`，可选 `size`、`margin`、`readonly`。
+`readonly` 缺省为 `true`；开发期写 `false` 时设备上的 dm 设备可写，配合手动 remount 推送
+文件，发布载荷前恢复缺省值。
 
 `source` 的显式引用有四种：`@rootfs` 指 mix 组装的根文件系统，`@ramdisk@`（可写
 `@ramdisk:lz4`）指 bake 合成的归档，`@ingredient:<角色>[/<成员>]` 指原料目录，

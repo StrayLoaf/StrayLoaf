@@ -40,6 +40,18 @@
 `build.apk`，由 aapt2、zipalign 与 apksigner 产出。两者皆接受 `--hal prebuilt`，此时不编译，
 改从配方声明的 `prebuilt` 目录导入。
 
+`build.script` 的单元把整套构建交给配方给的脚本：`mix` 在铺好的源码树里以
+`bash <脚本> <参数...>` 执行，工作目录为源码树根，环境由 `crumb.kernel_env()`、工具链与
+`build.env` 合并而成，日志写 `log/<单元>.log`。脚本以非零退出时终止并附日志尾部，`outputs`
+与 `build.cache` 的用法与其他单元相同。脚本路径先按配方目录、再按仓库根解析，
+`tools/host/qcom/edk2-build.sh` 这类仓库内共用的脚本因此不必复制进配方目录。脚本内容与
+`build.files` 的来源内容一起计入单元与阶段指纹，改一行脚本即重做 mix。
+
+声明 `build.cache: true` 的 make 类单元走 `cache/` 下的共享 ccache：`cache/ccache-bin/` 是伪装
+目录，编译器名指向 ccache，内核 Makefile 里写死的 `CC` 与 `HOSTCC` 不用改。缓存上限与压缩在
+`cache/ccache/ccache.conf`，首次使用时铺默认值；命中与未命中数记进 mix crumb 的 `cache`
+字段。`--no-cache` 临时关掉，`gloves prune --cache` 清空缓存。
+
 ## 交付包
 
 ```
