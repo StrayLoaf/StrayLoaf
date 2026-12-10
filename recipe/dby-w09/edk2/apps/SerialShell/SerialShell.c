@@ -4,8 +4,11 @@
   板子只有 Type-C 口，主机侧把它当作一条串口。本程序由 SimpleInit 的启动项按
   ``efi_fv_guid`` 装载，先把 gST 的 ConIn/ConOut/StdErr 换成 USB ACM 终端，再装载
   固件卷里的 Shell。屏幕因此不参与这条通道：Shell 的输入只来自串口，输出只写到
-  串口，SimpleInit 的菜单留在屏幕上不动。Shell 退出后恢复原来的控制台，启动流程
-  继续。
+  串口。Shell 退出后恢复原来的控制台，启动流程继续。
+
+  接管之前先往屏幕写上一段 ASCII 美术字，告诉现场的人屏幕已被主机拿走，Shell 在
+  USB CDC-ACM 口上。屏幕侧的文本控制台只有 8x16 的 ASCII 字形表，中文在那里只会
+  是空白或 mojibake，因此这段文字全用 ASCII。
 
   串口终端由 TerminalDxe 在 UsbAcmSerialDxe 的串口句柄下装出，本程序按设备路径里
   的厂商节点认出它。厂商节点 GUID 与 UsbAcmSerialDxe.c 的 mAcmeDeviceGuid 一致，
@@ -39,6 +42,22 @@ STATIC CONST EFI_GUID  mSerialVendorGuid = {
 
 /* Shell 启动参数：不跑 startup.nsh，跳过缺省的按键等待 */
 STATIC CONST CHAR16  mShellOptions[] = L"-nostartup -delay 0";
+
+/*
+  接管之前留在屏幕上的一段。此时 gST->ConOut 还是 ConSplitter，屏幕与 USB ACM 终端
+  都收得到，接管之后屏幕不再参与。屏幕侧是 GraphicsConsoleDxe 的 8x16 字形表，覆盖
+  ASCII 与 Latin-1，中文落到这里只会是空白或 mojibake，美术字因此只用 ASCII。
+  每行以 \r\n 收尾：该驱动的换行只换行，回车才把光标折回行首。宽度 60 列，
+  在 80 列的文本模式下放得下。
+*/
+STATIC CONST CHAR16  mScreenBanner[] =
+  L"\r\n"
+  L" _  _  ___  ___ _____    _____   _____ ___ ___ ___ ___  ___\r\n"
+  L"| || |/ _ \\/ __|_   _|  / _ \\ \\ / / __| _ \\ _ \\_ _|   \\| __|\r\n"
+  L"| __ | (_) \\__ \\ | |   | (_) \\ V /| _||   /   /| || |) | _|\r\n"
+  L"|_||_|\\___/|___/ |_|    \\___/ \\_/ |___|_|_\\_|_\\___|___/|___|\r\n"
+  L"host override: this screen is held by the host, the UEFI Shell runs\r\n"
+  L"on the USB CDC-ACM port (1209:0001), exit the shell to return\r\n";
 
 /*
   设备路径是否带有串口驱动的厂商节点。终端句柄的路径由厂商节点、UART 节点与
@@ -250,9 +269,12 @@ SerialShellMain (
   Status = SerialShellFindTerminal (&Input, &Output);
   if (EFI_ERROR (Status)) {
     /* 这一行落在屏幕控制台上：串口终端不在了才走到这里 */
-    Print (L"SerialShell: 未找到 USB ACM 终端: %r\n", Status);
+    Print (L"SerialShell: USB ACM terminal not found: %r\r\n", Status);
     return Status;
   }
+
+  /* 屏幕还在 ConSplitter 上，这之后 SimpleInit 的日志与 Shell 输出都走串口 */
+  Print (L"%s", mScreenBanner);
 
   OldInput  = gST->ConIn;
   OldOutput = gST->ConOut;
@@ -265,7 +287,8 @@ SerialShellMain (
 
   Status = SerialShellRun ();
   if (EFI_ERROR (Status)) {
-    Print (L"SerialShell: 装载 Shell 失败: %r\n", Status);
+    /* 终端按 7 位 ASCII 转换，中文在这里只会被丢掉 */
+    Print (L"SerialShell: failed to start the shell: %r\r\n", Status);
   }
 
   gST->ConIn  = OldInput;
