@@ -12,9 +12,11 @@ xbl.img 是 AArch64 ELF64，一个 PT_LOAD 段里放着固件卷；FV 中
     <out-dir>/<UI>/<UI>.efi
     <out-dir>/<UI>/<UI>.depex       # 厂商镜像带 DXE_DEPEX 节时写出
 
-期望清单来自 edk2-msm ``e1952621f419`` 的 ``Platform/Qualcomm/sm8250/dxe.fdf.inc`` 28 项与
-``Platform/Huawei/sm8250/dby-w09.fdf.inc`` 的 ``ButtonsDxe``。清单写在下面，导出时逐条比对，
-缺项或 GUID 不符时终止并列出差异。
+期望清单来自 edk2-msm ``e1952621f419`` 的 ``Platform/Qualcomm/sm8250/dxe.fdf.inc`` 28 项，
+加上 ``Platform/Huawei/sm8250/dby-w09.fdf.inc`` 里的 ``ButtonsDxe``、``UsbInitDxe`` 与
+``ChargerExDxe``。``UsbInitDxe`` 负责把 USB 核心配置成设备模式，``ChargerExDxe`` 提供
+``UsbConfigDxe`` 在入口处查询的 ``gChargerExProtocolGuid``；两者在 edk2-msm 的 sm8250 清单里
+都没有，本机 XBL 的固件卷里有。清单写在下面，导出时逐条比对，缺项或 GUID 不符时终止并列出差异。
 
 内容未变时不重写目标文件，同一份 xbl.img 反复提取的产物 mtime 与字节都不变，构建结果因此
 与执行次数无关。配方以 ``python3`` 直接调用本脚本，依赖只有标准库。
@@ -34,6 +36,7 @@ import sys
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Never
 
 # 固件卷与 FFS 的头部字段位置，定义见 PI 规范卷 3
 FV_SIGNATURE = b"_FVH"
@@ -72,6 +75,7 @@ SPMI_GUID = "FA5F306B-F47D-4AC4-A47D-882F8204EC30"
 
 DRIVERS: tuple[tuple[str, str], ...] = (
     ("ButtonsDxe", "5BD181DB-0487-4F1A-AE73-820E165611B3"),
+    ("ChargerExDxe", "2E3042F3-2BB9-463F-8866-56D75B7C4AB0"),
     ("ChipInfo", "10E193DF-9966-44E7-B17C-59DD831E20FC"),
     ("ClockDxe", "4DB5DEA6-5302-4D1A-8A82-677A683B0D29"),
     ("CmdDbDxe", "ABA01FF8-2CCB-4E12-8B2E-CD3F4A742993"),
@@ -96,6 +100,7 @@ DRIVERS: tuple[tuple[str, str], ...] = (
     ("ULogDxe", "E43128A8-8692-42B6-8AFA-676158578D18"),
     ("UsbConfigDxe", "CD823A4D-7DEC-4531-AE5D-4134FA4127B8"),
     ("UsbfnDwc3Dxe", "94F8A6A7-DC34-4101-88C1-99179CCEAE83"),
+    ("UsbInitDxe", "0A134F0E-075E-40B3-9C63-3B3906804663"),
     ("UsbPwrCtrlDxe", "11FAED4C-B21F-4D88-8E48-C4C28A1E50DF"),
     ("VcsDxe", "8BD3B475-401A-4B0B-9315-EDEE61A1EAE5"),
     ("XhciDxe", "B7F50E91-A759-412C-ADE4-DCD03E7F7C28"),
@@ -103,7 +108,7 @@ DRIVERS: tuple[tuple[str, str], ...] = (
 )
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> Never:
     raise SystemExit(f"xbl-fv: {message}")
 
 

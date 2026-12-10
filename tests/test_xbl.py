@@ -23,12 +23,23 @@ SMEM = bytes.fromhex("d0c7e5f439d2cb47aacd7f66ef763238")
 SPMI = bytes.fromhex("6b305ffa7df4c44aa47d882f8204ec30")
 UFS_DEPEX = b"\x02" + SMEM + b"\x02" + SPMI + b"\x03\x08"
 
-# 三个驱动的 FFS GUID，取自 edk2-msm 的 dxe.fdf.inc 与 dby-w09.fdf.inc
+# 五个驱动的 FFS GUID，取自 edk2-msm 的 dxe.fdf.inc 与 dby-w09.fdf.inc
 KNOWN_GUIDS = {
     "ButtonsDxe": "5BD181DB-0487-4F1A-AE73-820E165611B3",
+    "ChargerExDxe": "2E3042F3-2BB9-463F-8866-56D75B7C4AB0",
     "UFSDxe": "0D35CD8E-97EA-4F9A-96AF-0F0D89F76567",
+    "UsbInitDxe": "0A134F0E-075E-40B3-9C63-3B3906804663",
     "XhciPciEmulation": "BEB12BEE-F6E1-11E1-9FB8-6C626DE4AEB1",
 }
+
+# UsbInitDxe 的依赖表达式只有 USB_CONFIG：它要在 UsbConfigDxe 装好协议之后
+# 才能把核心配置成设备模式
+USB_CONFIG = bytes.fromhex("3fb022e750b2ce428ebd5bd51812d037")
+USB_INIT_DEPEX = b"\x02" + USB_CONFIG + b"\x08"
+
+# ChargerExDxe 的依赖表达式是 TRUE，任何时刻都可以派发；它提供 UsbConfigDxe
+# 在入口处查询的 gChargerExProtocolGuid
+CHARGER_EX_DEPEX = b"\x06\x08"
 
 
 def run(out: Path, meta: Path, manifest: Path) -> subprocess.CompletedProcess[str]:
@@ -62,21 +73,23 @@ def extract(tmp_path: Path) -> tuple[Path, Path, Path, subprocess.CompletedProce
 def test_提取的驱动与_FDF_清单一致(tmp_path: Path) -> None:
     out, meta, manifest, result = extract(tmp_path)
     assert result.returncode == 0, result.stderr
-    assert "驱动 87 个，清单内 29 个" in result.stdout
+    assert "驱动 87 个，清单内 31 个" in result.stdout
 
     folders = sorted(path.name for path in out.iterdir() if path.is_dir())
-    assert len(folders) == 29
+    assert len(folders) == 31
     for name in folders:
         assert (out / name / f"{name}.efi").is_file(), name
 
-    # 侧键驱动没有依赖表达式，其余 28 个都有，与两份 FDF 的 SECTION 写法一致
+    # XhciDxe 没有依赖表达式，其余 30 个都有，与两份 FDF 的 SECTION 写法一致
     depex = sorted(path.stem for path in out.glob("*/*.depex"))
-    assert len(depex) == 28
+    assert len(depex) == 30
     assert "XhciDxe" not in depex
     assert (out / "UFSDxe/UFSDxe.depex").read_bytes() == UFS_DEPEX
+    assert (out / "UsbInitDxe/UsbInitDxe.depex").read_bytes() == USB_INIT_DEPEX
+    assert (out / "ChargerExDxe/ChargerExDxe.depex").read_bytes() == CHARGER_EX_DEPEX
 
     rows = [line.split("\t") for line in manifest.read_text(encoding="utf-8").splitlines()[1:]]
-    assert len(rows) == 29
+    assert len(rows) == 31
     by_ui = {row[1]: row for row in rows}
     for ui, guid in KNOWN_GUIDS.items():
         assert by_ui[ui][0] == guid
