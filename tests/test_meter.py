@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -115,3 +116,105 @@ def test_实占为负时保留符号(tmp_path: Path) -> None:
     (watched / "big.bin").unlink()
     metrics = gauge.stop()
     assert metrics["out_bytes"] < 0
+
+
+def test_时序与进程明细写进_profile(tmp_path: Path) -> None:
+    watched = tmp_path / "stage"
+    watched.mkdir()
+
+    gauge = meter.Meter([watched])
+    probe = "open('probe.bin','wb').write(b'\\0' * (4 << 20)); __import__('time').sleep(0.9)"
+    subprocess.run([sys.executable, "-c", probe], cwd=watched, check=True)
+    metrics = gauge.stop()
+    reference = gauge.write_profile(watched, stage="mix")
+
+    assert reference["dir"] == "profile"
+    lines = [
+        json.loads(line)
+        for line in (watched / "profile" / "samples.ndjson")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    assert len(lines) >= 2
+    # 时刻只往前走，采样数记在 metrics 里，与文件行数对得上
+    assert lines[0]["t"] <= lines[-1]["t"]
+    assert metrics["samples"] == len(lines)
+    assert {"procs", "rss", "cpu", "rchar", "wchar"} <= set(lines[-1])
+    # 每行是相对上一次采样的增量，子进程的写入落在各段之和里
+    assert sum(line["wchar"] for line in lines) >= 4 * MIB
+
+    summary = json.loads((watched / "profile" / "processes.json").read_text(encoding="utf-8"))
+    assert summary["stage"] == "mix"
+    assert summary["samples"] == len(lines)
+    names = {row["name"] for row in summary["processes"]}
+    # 按进程名归并，解释器的名字（python3 或 python）在表里
+    assert any(name.startswith("python") for name in names)
+    assert metrics["top"] == summary["processes"][: meter.TOP_PROCESSES]
+
+
+def test_压力读数写进度量与采样(tmp_path: Path) -> None:
+    gauge = meter.Meter()
+    metrics = gauge.stop()
+    gauge.write_profile(tmp_path, stage="mix")
+
+    # 内核没有 CONFIG_PSI 时两项都为空，有则逐项给出秒数
+    pressure = metrics["pressure"]
+    assert all(value >= 0 for value in pressure.values())
+    sample = json.loads(
+        (tmp_path / "profile" / "samples.ndjson").read_text(encoding="utf-8").splitlines()[-1]
+    )
+    if pressure:
+        assert any(key.startswith("wait_io") for key in sample)
+        assert any(key.startswith("wait_memory") for key in sample)
+
+
+def test_命令记录挂在当前阶段(tmp_path: Path) -> None:
+    from gloves import command
+
+    gauge = meter.Meter()
+    with meter.watching(gauge):
+        result = command.execute([sys.executable, "-c", "print('hi')"])
+        assert result.stdout.strip() == "hi"
+
+    assert len(gauge.commands) == 1
+    item = gauge.commands[0]
+    assert item.code == 0
+    assert item.elapsed_s > 0
+    assert item.cpu_s >= 0
+    assert item.rss_peak_bytes > 0
+
+    gauge.write_profile(tmp_path, stage="mix")
+    lines = (tmp_path / "profile" / "commands.ndjson").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["argv"][0] == sys.executable
+
+
+def test_汇总表列出前三名与等待(capsys) -> None:
+    ui = Ui(color="never", verbose=True)
+    meter.report(
+        ui,
+        [
+            {
+                "stage": "mix",
+                "reused": False,
+                "elapsed_s": 60.0,
+                "metrics": {
+                    "cpu_self_s": 1.0,
+                    "cpu_children_s": 119.0,
+                    "rss_peak_bytes": 3 * 1024 * MIB,
+                    "rchar": MIB,
+                    "wchar": MIB,
+                    "out_bytes": MIB,
+                    "pressure": {"io_some_s": 372.0},
+                    "top": [{"name": "clang", "cpu_s": 4112.0, "wchar": MIB}],
+                },
+                "profile": {"dir": "profile", "samples": "profile/samples.ndjson"},
+                "dir": "out/oven/testdev/mainline/mix",
+            }
+        ],
+    )
+    out = capsys.readouterr().out
+    assert "CPU 前三 clang 1:08:32" in out
+    assert "等待 IO" in out
+    assert "内存 3.0 GiB" in out
+    assert "明细 out/oven/testdev/mainline/mix/profile" in out

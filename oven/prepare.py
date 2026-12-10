@@ -4,10 +4,9 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
-from gloves import pantry, place, sandbox
+from gloves import command, pantry, place, sandbox
 from gloves.digest import sha256_file, tree_digest
 from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
@@ -178,14 +177,12 @@ def _apply_patches(
             continue
         for patch in _patch_files(recipe, spec):
             ui.task(f"prepare: 应用补丁 {patch.name} → ingredient/{name}")
-            result = subprocess.run(
+            result = command.execute(
                 ["git", "apply", "-p1", "--whitespace=nowarn", str(patch)],
                 cwd=tree,
-                capture_output=True,
-                text=True,
-                check=False,
+                label=f"git apply {patch.name} → {name}",
             )
-            if result.returncode != 0:
+            if not result.ok:
                 raise GlovesError(
                     f"补丁应用失败: {patch.name}: {(result.stderr or result.stdout).strip()}"
                 )

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""加工段的通用件：阶段目录、阶段 crumb 读写、输入指纹与工具版本快照。"""
+"""加工段的通用件：阶段目录、阶段 crumb 与度量明细的读写、输入指纹与工具版本快照。"""
 
 from __future__ import annotations
 
@@ -158,6 +158,15 @@ class Stage:
             return {}
         return self.measure.stop()
 
+    def profile(self) -> dict:
+        """把度量明细写进 ``<阶段目录>/profile/``，返回 crumb 里的引用。
+
+        只在真的执行过的路径上调用：复用路径留着上一轮的明细，与 crumb 的做法一致。
+        """
+        if self.measure is None:
+            return {}
+        return self.measure.write_profile(self.dir, stage=self.name)
+
     def plan(self, inputs: list[dict]) -> bool:
         """记下输入并算指纹，返回上次成功的产物可否复用。"""
         self.inputs = inputs
@@ -171,6 +180,7 @@ class Stage:
 
     def finish(self, **extra: object) -> dict:
         """写成功 crumb 并返回内容，调用方从中拿耗时与统计。"""
+        metrics = self.metrics()
         payload = {
             "schema": SCHEMA,
             "stage": self.name,
@@ -179,9 +189,13 @@ class Stage:
             "inputs_digest": self.digest,
             "tools": self.tools,
             **extra,
-            "metrics": self.metrics(),
+            "metrics": metrics,
             "elapsed_s": round(time.monotonic() - self.started, 1),
         }
+        # 明细写在取度量之后：out_bytes 量的是阶段目录的实占增量，先写会把明细算成产物
+        profile = self.profile()
+        if profile:
+            payload["profile"] = profile
         write_crumb(self.crumb_path, payload)
         return payload
 
@@ -200,15 +214,18 @@ def stage_run(
     ``out/loaf/`` 下，只盯着阶段目录会得出零写入。
     """
     directory = stage_dir(layout, recipe, stage)
+    measure = meter_mod.Meter([directory, *(watch or [])])
     state = Stage(
         name=stage,
         dir=directory,
         tools=tools,
         started=time.monotonic(),
-        measure=meter_mod.Meter([directory, *(watch or [])]),
+        measure=measure,
     )
     try:
-        yield state
+        # 阶段内结算的外部命令都记在这个度量器名下
+        with meter_mod.watching(measure):
+            yield state
     except Exception as exc:
         write_failure(
             state.crumb_path,
@@ -220,6 +237,7 @@ def stage_run(
             error=exc,
             extra=state.failure_extra or None,
             metrics=state.metrics(),
+            profile=state.profile(),
         )
         raise
     finally:
@@ -244,6 +262,7 @@ def write_failure(
     error: BaseException,
     extra: dict | None = None,
     metrics: dict | None = None,
+    profile: dict | None = None,
 ) -> None:
     """写一份失败 crumb，供下次 ``--resume`` 看出终止在哪个阶段、原因为何。
 
@@ -261,6 +280,8 @@ def write_failure(
         "metrics": metrics or {},
         "elapsed_s": round(time.monotonic() - started, 1),
     }
+    if profile:
+        payload["profile"] = profile
     payload.update(extra or {})
     write_crumb(path, payload)
 

@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
+from gloves import command
 from gloves.digest import sha256_file
 from gloves.errors import GlovesError
 from gloves.ui import Ui
@@ -46,7 +46,7 @@ def _digest(name: str) -> str:
 
 
 def run(argv: list[str], env: dict[str, str], *, label: str) -> None:
-    result = subprocess.run(argv, capture_output=True, text=True, env=env, check=False)
-    if result.returncode != 0:
+    result = command.execute(argv, env=env, label=label)
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip().splitlines()[-5:]
         raise GlovesError(f"{label} 失败: {' '.join(detail)}")

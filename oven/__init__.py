@@ -96,6 +96,9 @@ def run(
                 "reused": reused,
                 "elapsed_s": crumb.get("elapsed_s"),
                 "metrics": crumb.get("metrics") or {},
+                # 明细的位置随 crumb 记下：复用阶段指向的是上一轮那份明细
+                "profile": crumb.get("profile") or {},
+                "dir": str(crumb_mod.stage_dir(layout, recipe.name, stage)),
             }
         )
     return stages_run

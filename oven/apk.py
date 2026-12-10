@@ -158,6 +158,7 @@ def build(
         log_path=log_path,
         ui=ui,
         failure=f"覆盖包的资源编译失败: {role}",
+        label=f"aapt2 compile {role}",
     )
     command.run(
         [
@@ -176,6 +177,7 @@ def build(
         log_path=log_path,
         ui=ui,
         failure=f"覆盖包的资源链接失败: {role}",
+        label=f"aapt2 link {role}",
     )
     # apksigner 的 v2 签名在 zipalign 之后进行
     command.run(
@@ -185,6 +187,7 @@ def build(
         log_path=log_path,
         ui=ui,
         failure=f"覆盖包对齐失败: {role}",
+        label=f"zipalign {role}",
     )
     command.run(
         [
@@ -203,6 +206,7 @@ def build(
         log_path=log_path,
         ui=ui,
         failure=f"覆盖包签名失败: {role}",
+        label=f"apksigner sign {role}",
     )
     # 签名结果当场复核：装进镜像之后再验一次要解出 ext4
     command.run(
@@ -212,6 +216,7 @@ def build(
         log_path=log_path,
         ui=ui,
         failure=f"覆盖包签名校验失败: {role}",
+        label=f"apksigner verify {role}",
     )
 
     root = stage_dir / "artifacts" / role

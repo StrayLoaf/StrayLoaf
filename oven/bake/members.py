@@ -6,10 +6,9 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
-from gloves import place
+from gloves import command, place
 from gloves.digest import sha256_file
 from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
@@ -76,10 +75,8 @@ def build(
     argv += ["--output", str(payload)]
     if payload.exists():
         payload.unlink()
-    result = subprocess.run(
-        argv, capture_output=True, text=True, env=crumb_mod.repro_env(), check=False
-    )
-    if result.returncode != 0:
+    result = command.execute(argv, env=crumb_mod.repro_env(), label=f"lpmake {spec.get('name')}")
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip()
         raise GlovesError(f"lpmake 失败: {spec.get('name')}: {detail}")
 
@@ -127,13 +124,11 @@ def member_source(
 def strip_footer(source: Path, target: Path, partition: str) -> Path:
     target.parent.mkdir(parents=True, exist_ok=True)
     place.place_file(source, target)
-    result = subprocess.run(
+    result = command.execute(
         ["avbtool", "erase_footer", "--image", str(target)],
-        capture_output=True,
-        text=True,
-        check=False,
+        label=f"avbtool erase_footer {partition}",
     )
-    if result.returncode != 0:
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip()
         raise GlovesError(f"avbtool erase_footer 失败: {partition}: {detail}")
     return target

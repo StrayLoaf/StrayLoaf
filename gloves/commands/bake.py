@@ -114,6 +114,6 @@ def run(layout: Layout, ui: Ui, args) -> int:
             passwords=passwords,
             cache=not args.no_cache,
         )
-    # 度量已经在各阶段 crumb 里，终端只在 -v 下汇总一遍
+    # 度量已经在各阶段 crumb 里，明细在同目录的 profile/，终端只在 -v 下汇总一遍
     meter.report(ui, reports)
     return 0

@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 from pathlib import Path
 
-from gloves import place
+from gloves import command, place
 from gloves.digest import sha256_file, tree_digest
 from gloves.errors import GlovesError, NotAvailable, RecipeError
 from gloves.layout import Layout
@@ -237,16 +236,15 @@ def _pack(root: Path, stage_dir: Path, modes_wanted: list[str], ui: Ui) -> list[
     # --reproducible 把 dev/ino 置零并固定序号：inode 每次创建都不同，不置零时归档字节
     # 随文件系统状态漂移，payload 哈希与 loaf_id 就不再可比
     argv = ["cpio", "-o", "-H", "newc", "--owner", "root:root", "--quiet", "--reproducible"]
-    result = subprocess.run(
+    result = command.run_to_file(
         argv,
-        input="".join(f"{name}\n" for name in entries).encode(),
+        target=archive,
         cwd=root,
-        capture_output=True,
-        check=False,
+        stdin_text="".join(f"{name}\n" for name in entries),
+        label=f"cpio {archive.name}",
     )
-    if result.returncode != 0:
-        raise GlovesError(f"cpio 打包失败: {result.stderr.decode(errors='replace').strip()}")
-    archive.write_bytes(result.stdout)
+    if not result.ok:
+        raise GlovesError(f"cpio 打包失败: {result.stderr.strip()}")
 
     packed: list[dict] = []
     for compress in modes_wanted:
@@ -279,8 +277,7 @@ def _compress(archive: Path, stage_dir: Path, compress: str, ui: Ui) -> Path:
     if shutil.which(tool) is None:
         raise NotAvailable(f"ramdisk 压缩需要 {tool}")
     ui.debug(f"压缩 ramdisk: {' '.join(argv)}")
-    result = subprocess.run(argv, capture_output=True, check=False)
-    if result.returncode != 0:
-        raise GlovesError(f"{tool} 压缩失败: {result.stderr.decode(errors='replace').strip()}")
-    target.write_bytes(result.stdout)
+    result = command.run_to_file(argv, target=target, label=f"{tool} {archive.name}")
+    if not result.ok:
+        raise GlovesError(f"{tool} 压缩失败: {result.stderr.strip()}")
     return target

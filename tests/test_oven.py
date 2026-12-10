@@ -139,6 +139,19 @@ def test_prepare_应用补丁并写阶段_crumb(tmp_path: Path, capsys) -> None:
     # 度量总是写进 crumb，终端上默认不展示
     assert set(crumb["metrics"]) >= {"cpu_self_s", "cpu_children_s", "rchar", "wchar"}
     assert crumb["metrics"]["out_bytes"] >= 0
+    assert crumb["metrics"]["samples"] >= 1
+    # 明细落在 profile/：时序、命令与按进程名归并的用量
+    stage = tmp_path / "out/oven/testdev/mainline/prepare"
+    assert crumb["profile"]["samples"] == "profile/samples.ndjson"
+    for name in ("samples.ndjson", "commands.ndjson", "processes.json"):
+        assert (stage / "profile" / name).is_file()
+    sample = json.loads(
+        (stage / "profile/samples.ndjson").read_text(encoding="utf-8").splitlines()[-1]
+    )
+    assert {"t", "procs", "rss", "cpu", "rchar", "wchar"} <= set(sample)
+    summary = json.loads((stage / "profile/processes.json").read_text(encoding="utf-8"))
+    assert summary["stage"] == "prepare"
+    assert summary["processes"]
     out = capsys.readouterr().out
     assert "应用补丁" in out
     assert "阶段度量" not in out
@@ -161,17 +174,24 @@ def test_调试模式打印阶段度量(tmp_path: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert "阶段度量" in out
     assert "CPU" in out
+    # 明细的位置随表给出，分析瓶颈时按路径取时间曲线与命令清单
+    assert "明细" in out
+    assert "prepare/profile" in out
 
 
 def test_复用时不重做(tmp_path: Path, capsys) -> None:
     make_tree(tmp_path, PATCH)
     assert bake(tmp_path) == 0
     before = stage_crumb(tmp_path)
+    samples = tmp_path / "out/oven/testdev/mainline/prepare/profile/samples.ndjson"
+    recorded = samples.read_text(encoding="utf-8")
     capsys.readouterr()
 
     assert bake(tmp_path, "--resume") == 0
     assert "复用" in capsys.readouterr().out
     assert stage_crumb(tmp_path) == before
+    # 复用路径不重写明细，上一轮的采样曲线与 crumb 对得上
+    assert samples.read_text(encoding="utf-8") == recorded
 
 
 def test_补丁变化时重做(tmp_path: Path) -> None:
@@ -192,7 +212,12 @@ def test_原料缺失时终止并留痕(tmp_path: Path, capsys) -> None:
     write(tmp_path, "recipe/testdev/mainline/recipe.yaml", RECIPE)
     assert bake(tmp_path) == 1
     assert "原料缺失" in capsys.readouterr().err
-    assert stage_crumb(tmp_path)["status"] == "failed"
+    crumb = stage_crumb(tmp_path)
+    assert crumb["status"] == "failed"
+    # 终止的现场同样留明细：没有写入字节、只剩采样，看出卡在等待而非编译
+    assert crumb["profile"]["samples"] == "profile/samples.ndjson"
+    stage = tmp_path / "out/oven/testdev/mainline/prepare"
+    assert (stage / "profile/samples.ndjson").is_file()
 
 
 def test_补丁无法应用时终止(tmp_path: Path, capsys) -> None:

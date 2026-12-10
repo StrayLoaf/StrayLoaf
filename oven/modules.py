@@ -4,10 +4,9 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from pathlib import Path
 
-from gloves import place
+from gloves import command, place
 from gloves.errors import GlovesError
 from gloves.ui import Ui
 
@@ -147,9 +146,7 @@ def _copy_index(tree: Path, target: Path) -> None:
 
 def _depmod(root: Path, release: str) -> None:
     """按 lib/modules/<release> 的布局重建索引。"""
-    result = subprocess.run(
-        ["depmod", "-b", str(root), release], capture_output=True, text=True, check=False
-    )
-    if result.returncode != 0:
+    result = command.execute(["depmod", "-b", str(root), release], label=f"depmod {release}")
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip()
         raise GlovesError(f"depmod 失败: {release}: {detail}")

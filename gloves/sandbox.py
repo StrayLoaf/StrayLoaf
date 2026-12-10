@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import os
 import pwd
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import command as command_mod
 from . import place, toolchain
 from .errors import GlovesError
 from .ui import Ui
@@ -145,18 +145,17 @@ def run(
 
     if ui:
         ui.debug(f"沙箱: {' '.join(command)}")
-    result = subprocess.run(
+    # 走 command 的结算通道：沙箱里的 pacman、tree 复制、chroot 执行同样进阶段明细
+    result = command_mod.execute(
         command,
-        input=stdin_text,
-        capture_output=True,
-        text=True,
         cwd=cwd,
         env={**os.environ, **(env or {})},
-        check=False,
+        stdin_text=stdin_text,
+        label=label or f"沙箱 {Path(argv[0]).name}",
     )
-    if result.returncode != 0:
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip()
         tail = "\n".join(detail.splitlines()[-12:])
         name = label or " ".join(argv[:2])
-        raise GlovesError(f"沙箱内执行失败: {name}（退出码 {result.returncode}）\n{tail}")
+        raise GlovesError(f"沙箱内执行失败: {name}（退出码 {result.code}）\n{tail}")
     return result.stdout

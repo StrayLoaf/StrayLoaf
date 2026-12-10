@@ -7,11 +7,10 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 from datetime import datetime
 from pathlib import Path
 
-from gloves import __version__, place
+from gloves import __version__, command, place
 from gloves import stamp as stamp_mod
 from gloves.digest import sha256_file, tree_digest
 from gloves.errors import CrumbError, GlovesError
@@ -252,7 +251,7 @@ def _archive(target: Path, archive: Path) -> None:
     同一份目录反复归档得到相同字节。``--format=gnu`` 固定格式：sparse 条目依赖这一格式，
     默认格式随发行版配置而变。
     """
-    result = subprocess.run(
+    result = command.execute(
         [
             "tar",
             "--format=gnu",
@@ -269,12 +268,10 @@ def _archive(target: Path, archive: Path) -> None:
             str(target.parent),
             target.name,
         ],
-        capture_output=True,
-        text=True,
         env=crumb_mod.repro_env(),
-        check=False,
+        label=f"tar {archive.name}",
     )
-    if result.returncode != 0:
+    if not result.ok:
         raise GlovesError(f"归档失败: {archive}: {result.stderr.strip()}")
 
 

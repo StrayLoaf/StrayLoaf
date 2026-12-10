@@ -51,16 +51,31 @@ gloves bake <recipe> [--resume] [-j <n>] [--stage <stage>] [--dry-run]
 ``--no-cache`` 本轮不注入配方声明的编译缓存，用于核对编译差异；开关与命中数照常写进 mix 的
 crumb。缓存本体在仓库根的 `cache/ccache/`，上限与压缩写在其中的 `ccache.conf`。
 
-带上 `-v/--verbose` 时，开烤结束多打一张阶段度量表：每个阶段的用时、CPU 占用核数、进程树
-读写字节与阶段目录的实占增量，各阶段均复用时不列数字。mix 另外按用时降序列出本轮最慢的
-五个单元与各自的编译缓存命中数。
+带上全局开关 `-v/--verbose`（位置在子命令之前，例如 `gloves -v bake dby-w09/aosp16`）时，
+开烤结束多打一张阶段度量表：每个阶段的用时、CPU 占用核数、内存峰值、进程树读写字节、IO 与
+内存的排队等待与阶段目录的实占增量，每个阶段下面一行列出 CPU 时间最多的三个进程名，末尾
+给出各阶段的明细目录；各阶段均复用时不列数字。mix 另外按用时降序列出本轮最慢的五个单元与
+各自的编译缓存命中数。
 
-阶段度量总是采集并写进 `out/oven/<设备>/<系统>/<阶段>/crumb.json` 的 `metrics` 字段，单元
-用时写进 `mix/units.json` 的 `elapsed_s`，与 `-v` 开关无关。读这些数字时记得三条口径：CPU
-时间取自 `getrusage`，覆盖全部子进程，是精确的一项；读写字节按 0.5 秒一次采样本进程的进程
-树，`/proc/<pid>/io` 的计数器随进程退出消失，存活期短于采样间隔的进程漏记；`rchar` 与
-`wchar` 是逻辑字节，`read_bytes` 与 `write_bytes` 是块层字节，经 iSCSI 或 NFS 挂载的原料树
-只在逻辑字节里出现。
+阶段度量总是采集并写进 `out/oven/<设备>/<系统>/<阶段>/crumb.json` 的 `metrics` 字段，命令
+级结算与时间曲线写进同目录的 `profile/`（`commands.ndjson`、`samples.ndjson`、
+`processes.json`），单元用时写进 `mix/units.json` 的 `elapsed_s`，与 `-v` 开关无关。读这些
+数字时记得四条口径：CPU 时间取自 `getrusage`，覆盖全部子进程，是精确的一项；读写字节与按
+进程的 CPU 时间按 0.5 秒一次采样进程树，`/proc/<pid>/io` 的计数器随进程退出消失，存活期短于
+采样间隔的进程漏记；单条外部命令的用时、CPU 时间与峰值内存取自 `os.wait4` 的 rusage，不受
+采样间隔影响；`rchar` 与 `wchar` 是逻辑字节，`read_bytes` 与 `write_bytes` 是块层字节，经
+iSCSI 或 NFS 挂载的原料树只在逻辑字节里出现。
+
+分析瓶颈时先看进程名与等待排在哪儿，再按时序看去在哪一段：
+
+```bash
+jq -r '.processes[] | [.name, .instances, .cpu_s, .wchar] | @tsv' \
+  out/oven/dby-w09/aosp16/mix/profile/processes.json | head -5
+jq -r 'select(.wait_io > 0) | [.t, .procs, .rss, .wait_io] | @tsv' \
+  out/oven/dby-w09/aosp16/mix/profile/samples.ndjson | head -5
+jq -sr 'sort_by(-.elapsed_s) | .[:5][] | [.elapsed_s, .rss_peak_bytes, .label] | @tsv' \
+  out/oven/dby-w09/aosp16/mix/profile/commands.ndjson
+```
 
 ## list
 

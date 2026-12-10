@@ -8,10 +8,9 @@ from __future__ import annotations
 
 import gzip
 import shutil
-import subprocess
 from pathlib import Path
 
-from gloves import place
+from gloves import command, place
 from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
 from gloves.recipe import EDK2_HEADER_VERSION, Recipe
@@ -82,16 +81,14 @@ def fit(
 
     for key, path in artifacts.items():
         ui.debug(f"可用产物 {key}: {path}")
-    result = subprocess.run(
+    result = command.execute(
         ["mkimage", "-f", str(rendered.name), str(payload)],
         cwd=work,
-        capture_output=True,
-        text=True,
         # mkimage 默认把当前时刻写进 FIT 的 timestamp，固定住才能跟构建比对
         env=crumb_mod.repro_env(),
-        check=False,
+        label=f"mkimage {name}",
     )
-    if result.returncode != 0:
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip()
         raise GlovesError(f"mkimage 失败: {name}: {detail}")
 
@@ -133,13 +130,11 @@ def image(
     if not spec.get("erase_footer"):
         return
     # avbtool 的 erase_footer 就地改写镜像，不给 --output
-    result = subprocess.run(
+    result = command.execute(
         ["avbtool", "erase_footer", "--image", str(payload)],
-        capture_output=True,
-        text=True,
-        check=False,
+        label=f"avbtool erase_footer {spec.get('name')}",
     )
-    if result.returncode != 0:
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip()
         raise GlovesError(f"avbtool erase_footer 失败: {spec.get('name')}: {detail}")
     ui.debug(f"slice {spec.get('name')} 已去掉 AVB footer")
@@ -178,10 +173,8 @@ def android_boot(
             argv += [flag, str(spec[key])]
     if payload.exists():
         payload.unlink()
-    result = subprocess.run(
-        argv, capture_output=True, text=True, env=crumb_mod.repro_env(), check=False
-    )
-    if result.returncode != 0:
+    result = command.execute(argv, env=crumb_mod.repro_env(), label=f"mkbootimg {spec.get('name')}")
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip()
         raise GlovesError(f"mkbootimg 失败: {spec.get('name')}: {detail}")
     ui.debug(f"slice {spec.get('name')} 的 cmdline 与 header 已写入")
@@ -226,10 +219,10 @@ def vendor_boot(
             argv += [flag, str(spec[key])]
     if payload.exists():
         payload.unlink()
-    result = subprocess.run(
-        argv, capture_output=True, text=True, env=crumb_mod.repro_env(), check=False
+    result = command.execute(
+        argv, env=crumb_mod.repro_env(), label=f"mkbootimg --vendor_boot {name}"
     )
-    if result.returncode != 0:
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip()
         raise GlovesError(f"mkbootimg --vendor_boot 失败: {name}: {detail}")
     ui.debug(f"slice {name} 已写入 {len(dtbs)} 份 dtb 与 bootconfig")
