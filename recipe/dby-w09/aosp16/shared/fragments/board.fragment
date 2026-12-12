@@ -156,7 +156,7 @@ CONFIG_LEDS_QCOM_FLASH=m
 # msm 的每个 component（DPU、两路 DSI、两路 PHY、面板、adreno）都要从 dispcc
 # 从 gpucc 拿时钟和 GDSC。两个 provider 缺席时全部停在 -EPROBE_DEFER，component
 # master 永远不 bind，连一行 [drm] Initialized msm 都不会出现，屏幕上只剩
-# simpledrm 接管 U-Boot framebuffer 的 dbyfb 控制台。
+# simpledrm 接管的帧缓冲，没有日志。
 #
 # refgen 是 DSI PHY 的参考电压源（sm8250.dtsi 的 mdss_dsi0/1 带 refgen-supply），
 # 缺它时 DSI 控制器在 probe 里拿不到 supply，上游板级内核的显示链路就是卡在这一项。
@@ -342,13 +342,13 @@ CONFIG_PSTORE_BLK=m
 # CONFIG_STRICT_DEVMEM 在 GKI 里本就是关的，这里只打开节点本身。
 CONFIG_DEVMEM=y
 
-# 面板上的内核日志。屏幕是阶段一唯一可见的输出通道，而 GKI 关掉了 VT 与
-# fbcon，DRM_MSM 又是模块，`console=tty0` 没有任何驱动接手。simpledrm 接管
-# U-Boot 留下的 chosen/framebuffer，作用是把卡号让给 hwc 期望的 card1；启动
-# 早期的日志由 0010 补丁的同步 console 直接写那块显存。DRM_CLIENT_LOG 留给
-# msm：它绑定后注册名为 drm_log 的 console，命令行同时选中它（见 boot/cmdline），
-# 日志接着画在 msm 自己的扫描缓冲上。0032 补丁让 simpledrm 不注册这条 console，
-# 并关掉启动后期注册时的整段回放。
+# 面板上的内核日志已随诊断补丁退出：0010 的 dbyfb 与 0032 调整过的 drm_log 都不在
+# 序列里，命令行也不再选 console=。GKI 关掉了 VT 与 fbcon，DRM_MSM 又是模块，
+# `console=tty0` 没有任何驱动接手，内核阶段屏幕因此没有日志。
+#
+# simpledrm 保留：它接管引导器留下的 chosen/framebuffer，作用是把卡号让给 hwc
+# 期望的 card1。DRM_CLIENT_LOG 与它的缺省后端一并保留，simpledrm 与 msm 共用这份
+# drm_client 实现，命令行不选 console=drm_log 时不注册 console。
 CONFIG_DRM_SIMPLEDRM=y
 CONFIG_DRM_CLIENT_LOG=y
 CONFIG_DRM_CLIENT_DEFAULT_LOG=y

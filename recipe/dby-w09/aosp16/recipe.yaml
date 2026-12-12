@@ -72,10 +72,9 @@ inputs:
              to: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09-probe.dts}
         defconfig: gki_defconfig
         # 板级 Kconfig 片段叠在 gki_defconfig 之上，其余符号由 olddefconfig 补齐；
-        # 诊断用的片段（debug、lockup、qcomtee、tzmem-shmbridge）按需临时声明。
-        # trace 片段当前为 venus 调试开着（CONFIG_DYNAMIC_DEBUG 才能看到固件日志），
-        # 交付的正式内核要把它从这一行去掉。
-        fragments: [shared/fragments/board.fragment, shared/fragments/board-trace.fragment]
+        # 诊断用的片段（debug、lockup、trace、qcomtee、tzmem-shmbridge）按需临时声明，
+        # 不进这一行。
+        fragments: [shared/fragments/board.fragment]
         # dtbs 不能省：设备树改动不触发 Image 重编，漏掉这一步会沿用上一轮的板级 dtb
         targets: [Image, modules, dtbs]
         # 内核是全仓最重的一次编译，开启共享 ccache
