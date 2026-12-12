@@ -241,6 +241,9 @@ inputs:
           modules: true
           tree:
             - {from: firmware, to: lib/firmware}
+            # 单个文件的两种落点：末字是斜线时铺进目录，否则整条当落点路径
+            - {from: firmware/novatek/panel.bin, to: lib/firmware/single/}
+            - {from: firmware/novatek/panel.bin, to: lib/firmware/renamed.bin}
   pantry: []
 rootfs:
   base: base
@@ -267,6 +270,8 @@ def test_安装内核模块与固件(tmp_path: Path, capsys) -> None:
     root = tmp_path / "out/oven/demo/mainline/mix/rootfs"
     assert (root / "lib/modules/demo/module.ko").read_text(encoding="utf-8") == "fake module\n"
     assert (root / "lib/firmware/novatek/panel.bin").read_text(encoding="utf-8") == "firmware\n"
+    assert (root / "lib/firmware/single/panel.bin").read_text(encoding="utf-8") == "firmware\n"
+    assert (root / "lib/firmware/renamed.bin").read_text(encoding="utf-8") == "firmware\n"
 
 
 def test_bake_按交互结果生成_ext4(tmp_path: Path, capsys) -> None:

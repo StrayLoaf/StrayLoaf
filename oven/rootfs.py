@@ -445,17 +445,34 @@ def _install_build_outputs(layout: Layout, recipe: Recipe, root: Path, ui: Ui, j
             )
         for entry in install.get("tree") or []:
             source = tree / str(entry.get("from", ""))
-            if not source.is_dir():
-                raise GlovesError(f"build.install.tree 来源缺失: {source}")
             target = root / str(entry.get("to", ""))
+            if source.is_dir():
+                sandbox.run(
+                    ["mkdir", "-p", str(target)],
+                    mounts=False,
+                    ui=ui,
+                    label="mkdir",
+                )
+                sandbox.run(
+                    place.tree_argv(source, target),
+                    mounts=False,
+                    ui=ui,
+                    label=f"安装 {source.name}",
+                )
+                continue
+            if not source.is_file():
+                raise GlovesError(f"build.install.tree 来源缺失: {source}")
+            # 单个文件：to 以斜线结尾时当作目录，否则整条当作落点路径
+            declared = str(entry.get("to", ""))
+            destination = target / source.name if declared.endswith("/") else target
             sandbox.run(
-                ["mkdir", "-p", str(target)],
+                ["mkdir", "-p", str(destination.parent)],
                 mounts=False,
                 ui=ui,
                 label="mkdir",
             )
             sandbox.run(
-                place.tree_argv(source, target),
+                place.file_argv(source, destination),
                 mounts=False,
                 ui=ui,
                 label=f"安装 {source.name}",
