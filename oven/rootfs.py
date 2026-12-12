@@ -79,10 +79,18 @@ def resolve_answers(
     overrides: dict[str, str],
     saved: dict,
 ) -> dict:
+    """解出 rootfs 交互项的结果。
+
+    命令行上的答案里还有每机占位值那一类别的键，它们不归这一段管：先按声明的选项名筛一道，
+    拼错的项仍在 ``prompt.resolve`` 里报出来。
+    """
     spec = declared(recipe)
     if spec is None:
         return {}
-    return prompt.resolve(spec.get("options") or [], overrides=overrides, saved=saved, ui=ui)
+    options = spec.get("options") or []
+    known = {str(option.get("key")) for option in options if isinstance(option, dict)}
+    scoped = {key: value for key, value in overrides.items() if key in known}
+    return prompt.resolve(options, overrides=scoped, saved=saved, ui=ui)
 
 
 def inputs(

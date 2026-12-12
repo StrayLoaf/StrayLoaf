@@ -188,6 +188,21 @@ def test_交互项缺失时终止(tmp_path: Path, capsys) -> None:
     assert "stdin 不是终端" in capsys.readouterr().err
 
 
+def test_占位值的答案不进_rootfs_交互项(tmp_path: Path) -> None:
+    """命令行上同时给出每机占位值时，rootfs 交互项只取自己声明的键。"""
+    make_tree(tmp_path)
+    layout = Layout(tmp_path)
+    recipe = load_recipe(layout, "demo/mainline")
+    answers = rootfs.resolve_answers(
+        recipe,
+        Ui(verbose=False),
+        overrides={"filesystem": "f2fs", "bd-address": "0e 2a 4b 6c 8d af"},
+        saved={},
+    )
+    assert answers["filesystem"] == "f2fs"
+    assert "bd-address" not in answers
+
+
 def test_密码文件拒绝明文(tmp_path: Path, capsys) -> None:
     make_tree(tmp_path)
     plain = write(tmp_path, "plain-passwords", "root:secret\n")
