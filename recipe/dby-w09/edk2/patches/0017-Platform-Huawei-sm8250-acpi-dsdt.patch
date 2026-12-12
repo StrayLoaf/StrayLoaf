@@ -1,0 +1,14 @@
+diff --git a/Platform/Huawei/sm8250/dby-w09.fdf.inc b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+--- a/Platform/Huawei/sm8250/dby-w09.fdf.inc
++++ b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+@@ -28,8 +28,9 @@
+ 
+-// ACPI：只用 sm8250 的通用表，DSDT 留到 Stage 4
++// ACPI：DSDT 取上游 elish 那份 SM8250 小表，其余用 sm8250 的通用表
+ FILE FREEFORM = 7E374E25-8E01-4FEE-87F2-390C23C606CD {
++  SECTION RAW = Platform/Xiaomi/sm8250/AcpiTables/elish/DSDT.aml
+   SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/Madt.aml
+   SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/Facp.aml
+   SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/Gtdt.aml
+   SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/bgrt.aml
+   SECTION UI = "AcpiTables"
