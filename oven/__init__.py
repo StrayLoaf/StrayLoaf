@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from gloves import esp as esp_mod
 from gloves import placeholders as placeholder_mod
 from gloves import recipe as recipe_mod
 from gloves import space, toolchain
@@ -41,6 +42,7 @@ def validate(layout: Layout, recipe: Recipe) -> None:
             prebuilt.dir(layout, recipe, role)
     recipe_mod.validate_stamp(recipe)
     recipe_mod.validate_slices(recipe)
+    esp_mod.validate(layout, recipe)
     placeholder_mod.declared(recipe)
 
 

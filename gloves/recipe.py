@@ -120,6 +120,11 @@ class Recipe:
         return self.data.get("slices", [])
 
     @property
+    def depends(self) -> tuple[str, ...]:
+        """本配方依赖的其它配方全名，按声明顺序。"""
+        return tuple(str(item) for item in self.data.get("depends") or ())
+
+    @property
     def taste(self) -> dict:
         return self.data.get("taste", {})
 
@@ -202,6 +207,7 @@ def load_recipe(layout: Layout, name: str, hal: str = "source") -> Recipe:
         if not isinstance(data.get(key), dict):
             raise RecipeError(f"配方卡缺少映射段 {key}: {path}")
     _check_ingredients(data, path)
+    _check_depends(data, path, f"{device}/{system}")
     return Recipe(device=device, system=system, path=path, data=data).with_hal(hal)
 
 
@@ -594,6 +600,32 @@ def _check_build(role: str, spec: dict, path: Path) -> None:
     cache = build.get("cache")
     if cache is not None and not isinstance(cache, bool):
         raise RecipeError(f"ingredient/{role} 的 build.cache 须为布尔值: {path}")
+
+
+def _check_depends(data: dict, path: Path, own: str) -> None:
+    """depends 段：每项是另一个配方的全名。
+
+    依赖只用于跨配方的文本引用（目前是 esp 表），不展开对方的阶段与产物；写错的名字与
+    指向自身的项在开烤之前就报出来。
+    """
+    depends = data.get("depends")
+    if depends is None:
+        return
+    if not isinstance(depends, list) or not depends:
+        raise RecipeError(f"depends 须为非空列表: {path}")
+    seen: set[str] = set()
+    for item in depends:
+        name = str(item)
+        device, sep, system = name.partition("/")
+        if not sep:
+            raise RecipeError(f"depends 的每项须为 <设备>/<系统>: {name!r}")
+        _check_token("depends 的设备代号", device)
+        _check_token("depends 的系统名", system)
+        if name == own:
+            raise RecipeError(f"depends 不能指向自身: {name}")
+        if name in seen:
+            raise RecipeError(f"depends 重复: {name}")
+        seen.add(name)
 
 
 def available_recipes(layout: Layout) -> list[str]:
