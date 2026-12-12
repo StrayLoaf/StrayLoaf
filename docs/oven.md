@@ -5,7 +5,7 @@
 | 阶段 | 动作 | 中间产物 |
 |:--|:--|:--|
 | `prepare` | 校验原料、展开源码、叠加补丁、生成配置 | `out/oven/<配方>/prepare/src/`、`patches.applied`、`crumb.json` |
-| `mix` | 编译内核、U-Boot、自编 HAL 与覆盖包，组装根文件系统 | `mix/build/`、`mix/artifacts/`、`mix/rootfs/`、`mix/log/` |
+| `mix` | 编译内核、U-Boot、树外模块、自编 HAL 与覆盖包，组装根文件系统 | `mix/build/`、`mix/artifacts/`、`mix/rootfs/`、`mix/log/` |
 | `bake` | 按 slice 打包各片 payload | `bake/payloads/<slice>/`、`bake/its/`、`bake/ramdisk*` |
 | `pack` | 组装 loaf、写成品 crumb、算 `loaf_id`、归档 | `out/loaf/<设备>-<系统>-<id8>/` 与同名 `.tar.zst` |
 
@@ -18,10 +18,27 @@
 指纹：改一个 HAL 的源码时只有这个单元重编。单元的完成记录另在 `mix/units.json`，中途终止
 后 `--resume` 接着用剩下的产物；每个单元另记自己的 `elapsed_s` 与这一次的编译缓存命中数。
 
-阶段的 `crumb.json` 带一份 `metrics`：CPU 时间、进程树读写字节、内存峰值与产物实占增量。
-这些数字只作观察，不参与复用判定；`-v` 下终端另打印一张汇总表。读写字节按固定间隔采样本
-进程的进程树，存活期短于采样间隔的进程漏记，经 iSCSI 或 NFS 挂载的原料树只体现在逻辑
-字节里。
+阶段的 `crumb.json` 带一份 `metrics`：CPU 时间、进程树读写字节、内存峰值、排队等待与产物
+实占增量。这些数字只作观察，不参与复用判定；`-v` 下终端另打印一张汇总表，列出 CPU 时间
+最多的三个进程与各阶段的明细位置。
+
+明细写在阶段目录的 `profile/` 下，供分析性能瓶颈：
+
+| 文件 | 内容 |
+|:--|:--|
+| `samples.ndjson` | 每行一次采样：进程数、常驻内存合计、CPU 与四个 IO 计数器的增量、各类等待的增量 |
+| `commands.ndjson` | 每行一条外部命令：标签、命令行、工作目录、起始偏移、用时、CPU 时间、子树峰值内存与退出码 |
+| `processes.json` | 按进程名归并的用量：出现次数、CPU 时间、读写字节与峰值内存，按 CPU 时间降序 |
+
+三条口径：CPU 时间与读写字节按 0.5 秒一次采样本进程的进程树，存活期短于采样间隔的进程
+漏记，经 iSCSI 或 NFS 挂载的原料树只体现在逻辑字节里；单条外部命令的用时、CPU 时间与峰值
+内存取自 `os.wait4` 的 rusage，不受采样间隔影响，峰值是子树里最大的那个进程；等待读本进程
+所在 cgroup 的 `*.pressure`，`some` 是至少一个任务在等的累计时间，`full` 是全部任务都在等的
+累计时间，IO 的 `some` 与内存的 `full` 最能说明瓶颈落在哪里。复用阶段的 crumb 与明细都留着
+上一轮那份，不重写。
+
+阶段内的外部命令统一经 `gloves/command.py` 执行，每个阶段收尾时一次性写出上述三份明细；
+只做逐文件探测的几条直调（例如 ext4 的 `debugfs` 查询）不进命令清单。
 
 `prepare` 先按 `pantry/<设备>/.state/` 的步骤指纹核对 pantry 条目：记录缺失或引用内容已变时
 终止，并提示先执行 `gloves fetch`。`op: command` 的产物由脚本现生成，只改脚本读的文件时
@@ -51,6 +68,20 @@
 目录，编译器名指向 ccache，内核 Makefile 里写死的 `CC` 与 `HOSTCC` 不用改。缓存上限与压缩在
 `cache/ccache/ccache.conf`，首次使用时铺默认值；命中与未命中数记进 mix crumb 的 `cache`
 字段。`--no-cache` 临时关掉，`gloves prune --cache` 清空缓存。
+
+树外包经 `build.dkms`：`mix` 按包的 `sources` 清单从内核原料的 prepare 产物里取出驱动源码，
+叠上用配方声明的板级补丁，再对那个内核单元的构建树交叉编译。构建树由该单元的
+`modules_prepare` 目标准备出来，`.config` 与 `Module.symvers` 取自发行版头文件包，因此
+编出的 `.ko` 与设备上运行的内核同一个版本串、同一份导出符号。
+
+每个树外包出两份产物：`artifacts/<角色>/modules/` 里的 `.ko` 与 `artifacts/<角色>/source/` 里
+的包源码。rootfs 装完包之后，前者铺进 `/usr/lib/modules/<版本>/updates/dkms/`，后者铺进
+`/usr/src/<包名>-<版本>/`，两边都完事之后跑一次 `depmod`。两份的版本串一致才动手：
+rootfs 里的发行版内核与模块头对不上时就在这一步终止，提示同步内核原料与头文件包。
+
+编译环境从内核单元的 `build.env` 继承，`ARCH` 与 `CROSS_COMPILE` 因此只在内核一处声明：
+这两项缺席时 kbuild 会改用宿主编译器与宿主头文件目录，直到编译阶段才以缺 `asm/compiler.h`
+一类错误暴露。
 
 ## 交付包
 
