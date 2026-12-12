@@ -18,7 +18,9 @@ def run(layout: Layout, ui: Ui, args) -> int:
     overrides = serve_mod.parse_overrides(args.override)
     recipe = serve_mod.overridden(load_recipe(layout, loaf.recipe), overrides)
     name = serve_mod.select(recipe, args.channel)
-    plan = serve_mod.build(layout, recipe, loaf, name)
+    plan = serve_mod.build(
+        layout, recipe, loaf, name, init_esp=args.init_esp, replace_files=args.replace
+    )
 
     ui.step(f"下发 {loaf.path.name} → {recipe.name}，通道 {name}")
     for parts, value in overrides:

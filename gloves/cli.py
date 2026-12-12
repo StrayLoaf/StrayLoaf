@@ -224,6 +224,16 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="<路径>=<值>",
         help="覆写 serve 段的字段：路径相对 serve 段，值按 YAML 解析，可重复给出",
     )
+    serve_parser.add_argument(
+        "--init-esp",
+        action="store_true",
+        help="抹掉 ESP 重建成 FAT32 再写本系统的文件，只在分区还未初始化时使用",
+    )
+    serve_parser.add_argument(
+        "--replace",
+        action="store_true",
+        help="让 esp 条目里的 keep 项也覆盖设备上已有的同名文件",
+    )
 
     console_parser = add("console")
     console_parser.add_argument(

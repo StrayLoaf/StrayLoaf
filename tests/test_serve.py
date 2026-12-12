@@ -34,6 +34,30 @@ serve:
     - {{reboot: system}}
 """
 
+# esp 的最小现场：表的归属在引导固件那一侧，本配方经 depends 引用它
+ESP_TABLE = """schema: 1
+partition: esp
+volume: ESP
+capacity: 512M
+owners:
+  - {prefix: /aosp/, system: aosp16}
+"""
+
+ESP_RECIPE = """
+depends: [dby-w09/edk2]
+esp:
+  entries:
+    - {to: /aosp/boot.img, from: "@slice:android_boot"}
+"""
+
+ESP_BODY = f"""
+serve:
+  loader: {LOADER}
+  edl:
+    - {{sync: esp}}
+    - {{reboot: system}}
+"""
+
 FASTBOOT_BODY = """
 serve:
   fastboot:
@@ -211,6 +235,90 @@ def test_切片不在_loaf_里时终止(tmp_path: Path, capsys) -> None:
     setup(tmp_path, EDL_BODY.replace("flash: vendor", "flash: vendor_dlkm"))
     assert serve(tmp_path) == 1
     assert "不在 loaf 里" in capsys.readouterr().err
+
+
+def test_flash_可以用_pantry_里的固件件(tmp_path: Path) -> None:
+    """原厂 ramdisk 分区镜像按约定留在 pantry，flash 写它的名字就行，不必先进 loaf。"""
+    body = EDL_BODY.replace(
+        '- {flash: vendor, partition: "super:vendor"}',
+        "- {flash: ramdisk.img, partition: ramdisk}",
+    )
+    setup(tmp_path, body)
+    firmware = tmp_path / "pantry/dby-w09/ramdisk.img"
+    firmware.write_bytes(b"ANDROID!" + bytes(8184))
+
+    plan = plan_for(tmp_path)
+    step = plan.steps[0]
+    assert step["payload"] == firmware
+    assert step["partition"] == "ramdisk"
+    # 计划行写出的是来源名字与目标分区，读一遍就能看出这一轮动了哪块
+    assert "flash  ramdisk.img" in serve_mod.describe(plan)[0]
+
+
+def test_flash_切片优先于_pantry_同名文件(tmp_path: Path) -> None:
+    """同名时用本次烤出的切片，厂商固件只在切片缺位时参与。"""
+    setup(tmp_path, EDL_BODY.replace("flash: vendor", "flash: fit"))
+    (tmp_path / "pantry/dby-w09/fit").write_bytes(b"stale")
+
+    plan = plan_for(tmp_path)
+    assert plan.steps[0]["payload"].name == "payload.fit"
+
+
+def setup_esp(root: Path, *, body: str = ESP_BODY, recipe_text: str = ESP_RECIPE) -> Path:
+    """esp 的最小现场：表在 edk2 配方目录，本配方经 depends 引用。"""
+    make_recipe(root, RECIPE, recipe_text + body)
+    table = root / "recipe/dby-w09/edk2/esp.yaml"
+    table.parent.mkdir(parents=True, exist_ok=True)
+    table.write_text(ESP_TABLE, encoding="utf-8")
+    loader = root / "pantry/dby-w09" / LOADER
+    loader.parent.mkdir(parents=True, exist_ok=True)
+    loader.write_bytes(b"programmer")
+    return make_loaf(root, RECIPE, {"android_boot": b"ANDROID!" + bytes(8192)})
+
+
+def test_sync_把切片写进_esp(tmp_path: Path) -> None:
+    setup_esp(tmp_path)
+    plan = plan_for(tmp_path)
+
+    assert plan.channel == "edl"
+    assert plan.tools == ("edl", "mcopy", "mmd", "mdir")
+    sync, reboot = plan.steps
+    assert sync["action"] == "sync"
+    assert sync["partition"] == "esp"
+    assert sync["volume"] == "ESP"
+    assert sync["capacity"] == 512 << 20
+    assert sync["init"] is False and sync["replace"] is False
+    files = sync["files"]
+    assert len(files) == 1
+    assert files[0].to == "/aosp/boot.img"
+    assert files[0].mode == "replace"
+    assert files[0].source.read_bytes() == b"ANDROID!" + bytes(8192)
+    assert reboot == {"action": "reboot", "target": "system"}
+    # 计划行写明要动的是设备上的卷，不是本地的整片镜像
+    assert "sync   esp" in serve_mod.describe(plan)[0]
+
+
+def test_sync_指向别的分区时终止(tmp_path: Path, capsys) -> None:
+    setup_esp(tmp_path, body=ESP_BODY.replace("{sync: esp}", "{sync: system}"))
+    assert serve(tmp_path, "--dry-run") == 1
+    assert "声明的分区是 'esp'" in capsys.readouterr().err
+
+
+def test_没有_esp_段时终止(tmp_path: Path, capsys) -> None:
+    setup_esp(tmp_path, recipe_text="")
+    assert serve(tmp_path, "--dry-run") == 1
+    assert "找不到 esp.yaml" in capsys.readouterr().err
+
+
+def test_init_esp_与_replace_写进计划行(tmp_path: Path) -> None:
+    setup_esp(tmp_path)
+    layout = Layout.discover(str(tmp_path))
+    loaf = find_loaf(layout, RECIPE.replace("/", "-"))
+    card = load_recipe(layout, RECIPE)
+    plan = serve_mod.build(layout, card, loaf, "edl", init_esp=True, replace_files=True)
+    line = serve_mod.describe(plan)[0]
+    assert "整片重建" in line and "覆盖 keep" in line
+    assert plan.steps[0]["init"] is True and plan.steps[0]["replace"] is True
 
 
 def test_缺少_loader_时下发终止(tmp_path: Path, capsys) -> None:

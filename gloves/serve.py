@@ -2,7 +2,9 @@
 """serve 段：把 loaf 写进设备。
 
 serve 段按通道分节，每次只执行其中一节：写 super 经 EDL，启动 FIT 经 fastboot。步骤类型
-有 ``flash``、``erase``、``set_active``、``reboot`` 与 ``boot``。
+有 ``flash``、``erase``、``set_active``、``reboot``、``boot`` 与 ``sync``；``erase`` 在 EDL 上
+用于清空分区，例如复位前抹掉 ``misc`` 里的 BCB。``sync`` 只用于多套系统共用的 ESP：读回
+设备上的分区，按本配方的条目补齐文件，只回写变更段。
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from pathlib import Path
 import yaml
 
 from . import channel, superpart, uboot
+from . import esp as esp_mod
 from . import recipe as recipe_mod
 from .errors import RecipeError, UsageError
 from .layout import Layout
@@ -22,10 +25,11 @@ from .loaf import Loaf
 from .recipe import Recipe, parse_size
 from .ui import Ui
 
+# 通道允许的步骤：EDL 支持写、抹、同步与复位，fastboot 支持全部五项
 CHANNELS = ("fastboot", "edl")
 STEP_ACTIONS = {
     "fastboot": ("flash", "erase", "set_active", "reboot", "boot"),
-    "edl": ("flash", "erase", "reboot"),
+    "edl": ("flash", "erase", "sync", "reboot"),
 }
 REBOOT_TARGETS = {
     "fastboot": ("system", "bootloader", "recovery", "fastbootd"),
@@ -151,8 +155,20 @@ def select(recipe: Recipe, wanted: str | None) -> str:
     return available[0]
 
 
-def build(layout: Layout, recipe: Recipe, loaf: Loaf, name: str) -> Plan:
-    """校验通道声明并展开成可执行的计划，payload 与文件在这里一次确定。"""
+def build(
+    layout: Layout,
+    recipe: Recipe,
+    loaf: Loaf,
+    name: str,
+    *,
+    init_esp: bool = False,
+    replace_files: bool = False,
+) -> Plan:
+    """校验通道声明并展开成可执行的计划，payload 与文件在这里一次确定。
+
+    ``init_esp`` 与 ``replace_files`` 是本次调用的开关，只作用于 ``sync`` 步骤：前者抹掉
+    整块 ESP 重建成 FAT32，后者让 keep 条目覆盖设备上已有的文件。
+    """
     declared = section(recipe)
     unknown = set(declared) - set(SECTION_KEYS) - set(CHANNELS)
     if unknown:
@@ -166,6 +182,9 @@ def build(layout: Layout, recipe: Recipe, loaf: Loaf, name: str) -> Plan:
     partial = False
     for index, raw in enumerate(steps):
         step = _step(layout, recipe, name, index, raw, payloads)
+        if step["action"] == "sync":
+            step["init"] = init_esp
+            step["replace"] = replace_files
         partial = partial or bool(step.get("logical"))
         normalized.append(step)
 
@@ -176,6 +195,14 @@ def build(layout: Layout, recipe: Recipe, loaf: Loaf, name: str) -> Plan:
     tools = ["fastboot"] if name == "fastboot" else ["edl"]
     if partial:
         tools.append("lpdump")
+    syncing = any(step["action"] == "sync" for step in normalized)
+    if syncing:
+        # 差异写要把文件写进读回的镜像，mtools 的这三件都在 serve 阶段核对
+        tools += ["mcopy", "mmd", "mdir"]
+    elif init_esp or replace_files:
+        raise RecipeError(
+            f"配方 {recipe.name} 的 serve.{name} 没有 sync 步骤，--init-esp 与 --replace 用不上"
+        )
     if any(step.get("env_part") for step in normalized):
         tools.append("mkenvimage")
     return Plan(channel=name, steps=tuple(normalized), loader=loader, tools=tuple(tools))
@@ -213,6 +240,7 @@ def _extra_keys(action: str) -> set[str]:
     return {
         "flash": {"partition", "disable_verification"},
         "erase": set(),
+        "sync": set(),
         "set_active": set(),
         "reboot": set(),
         "boot": {
@@ -229,12 +257,81 @@ def _extra_keys(action: str) -> set[str]:
     }[action]
 
 
-def _payload(where: str, payloads: dict[str, Path], declared: str) -> Path:
-    if declared not in payloads:
+def _payload(
+    layout: Layout, recipe: Recipe, where: str, payloads: dict[str, Path], declared: str
+) -> Path:
+    """flash 与 boot 的来源：先认 loaf 里的切片名，再按配方目录与 pantry 解析固件件。
+
+    原厂 ``ramdisk`` 分区的镜像由 ABL 做 AVB 校验，必须原样写回，这类厂商固件按约定留在
+    pantry，不随搬运进 loaf。解析顺序与材料的 ``files`` 一致，切片名仍然优先，因此同名时
+    以本次烤出的产物为准。
+    """
+    if declared in payloads:
+        return payloads[declared]
+    try:
+        return recipe_mod.resolve_file(layout, recipe, declared)
+    except RecipeError as exc:
         raise RecipeError(
-            f"{where} 引用的切片不在 loaf 里: {declared}（现有 {'、'.join(sorted(payloads))}）"
+            f"{where} 引用的切片不在 loaf 里: {declared}"
+            f"（切片现有 {'、'.join(sorted(payloads))}；"
+            f"固件件按配方目录与 pantry/{recipe.device}/ 解析）"
+        ) from exc
+
+
+def _sync(
+    layout: Layout,
+    recipe: Recipe,
+    channel_name: str,
+    where: str,
+    raw: dict,
+    payloads: dict[str, Path],
+) -> dict:
+    """ESP 的差异写：分区名取自表，条目逐条解析成本次可用的来源文件。"""
+    table = esp_mod.load_table(layout, recipe)
+    declared = str(raw["sync"])
+    if declared != table.partition:
+        raise RecipeError(
+            f"{where} 的 sync 指向 {declared!r}，而 {table.path.name} 声明的分区是 "
+            f"{table.partition!r}"
         )
-    return payloads[declared]
+    items = esp_mod.entries(recipe, table)
+    files: list[superpart.SyncFile] = []
+    for entry in items:
+        source = _esp_source(layout, recipe, where, entry, payloads)
+        files.append(superpart.SyncFile(to=entry.to, source=source, mode=entry.mode))
+    return {
+        "action": "sync",
+        "partition": table.partition,
+        "volume": table.volume,
+        "capacity": table.capacity,
+        "table": table.path,
+        "files": tuple(files),
+    }
+
+
+def _esp_source(
+    layout: Layout,
+    recipe: Recipe,
+    where: str,
+    entry: esp_mod.Entry,
+    payloads: dict[str, Path],
+) -> Path:
+    """条目来源：本次 loaf 的切片、pantry 里的对象，或配方目录内的文件。"""
+    name = entry.slice
+    if name is not None:
+        if name not in payloads:
+            raise RecipeError(
+                f"{where} 的条目 {entry.to} 引用的切片 {name} 不在 loaf 里；"
+                f"现有切片 {'、'.join(sorted(payloads))}"
+            )
+        return payloads[name]
+    if entry.source.startswith("pantry:"):
+        path = layout.pantry_dir(recipe.device) / entry.source[len("pantry:") :]
+    else:
+        path = recipe_mod.resolve_file(layout, recipe, entry.source)
+    if not path.is_file():
+        raise RecipeError(f"{where} 的条目 {entry.to} 的来源是目录或缺失: {path}")
+    return path
 
 
 def _check_partition(where: str, value: str) -> str:
@@ -252,7 +349,7 @@ def _flash(
     raw: dict,
     payloads: dict[str, Path],
 ) -> dict:
-    payload = _payload(where, payloads, str(raw["flash"]))
+    payload = _payload(layout, recipe, where, payloads, str(raw["flash"]))
     partition = _check_partition(where, str(raw["partition"]))
     if channel_name == "fastboot" and ":" in partition:
         raise RecipeError(f"{where} 的 super:<逻辑分区> 只在 edl 通道可用")
@@ -323,7 +420,7 @@ def _boot(
     raw: dict,
     payloads: dict[str, Path],
 ) -> dict:
-    fit = _payload(where, payloads, str(raw["boot"]))
+    fit = _payload(layout, recipe, where, payloads, str(raw["boot"]))
     addr = uboot.parse_addr(raw["addr"], f"{where} 的 addr") if "addr" in raw else None
     if addr is None:
         raise RecipeError(f"{where} 的 boot 需要 addr（FIT 的读入点）")
@@ -391,6 +488,7 @@ def _positive_int(value, what: str) -> int:
 _BUILDERS = {
     "flash": _flash,
     "erase": _erase,
+    "sync": _sync,
     "set_active": _set_active,
     "reboot": _reboot,
     "boot": _boot,
@@ -441,6 +539,18 @@ def describe(plan: Plan) -> list[str]:
             lines.append(f"flash  {step['slice']:12} → {target:16} {size} 字节")
         elif action == "erase":
             lines.append(f"erase  {step['partition']}")
+        elif action == "sync":
+            total = sum(item.source.stat().st_size for item in step["files"])
+            marks = []
+            if step.get("init"):
+                marks.append("整片重建")
+            if step.get("replace"):
+                marks.append("覆盖 keep")
+            suffix = f"，{'，'.join(marks)}" if marks else ""
+            lines.append(
+                f"sync   {step['partition']:12} → 设备上的 FAT32 卷，{len(step['files'])} 项 "
+                f"{total} 字节，卷标 {step['volume']}{suffix}"
+            )
         elif action == "set_active":
             lines.append(f"active 槽位 {step['slot']}")
         elif action == "reboot":
@@ -520,6 +630,19 @@ def _execute_edl(layout: Layout, plan: Plan, ui: Ui) -> None:
         elif action == "flash":
             ui.task(f"写入分区 {step['partition']}: {step['slice']}")
             superpart.write_partition(edl, step["partition"], step["payload"], ui, tmp=layout.tmp)
+        elif action == "sync":
+            ui.task(f"同步 {step['partition']} 的 {len(step['files'])} 项")
+            superpart.sync_partition(
+                edl,
+                step["partition"],
+                step["files"],
+                ui,
+                volume=step["volume"],
+                capacity=step["capacity"],
+                tmp=layout.tmp,
+                init=step["init"],
+                replace=step["replace"],
+            )
         elif action == "erase":
             ui.task(f"抹除分区 {step['partition']}")
             edl.erase(step["partition"])
