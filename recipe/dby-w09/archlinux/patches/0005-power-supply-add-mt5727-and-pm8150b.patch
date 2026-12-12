@@ -1711,7 +1711,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/power/supply/pm8150b_battery.c
-@@ -0,0 +1,813 @@
+@@ -0,0 +1,816 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Qualcomm PM8150B 电池与充电器驱动。
@@ -1738,6 +1738,9 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +#include <linux/of.h>
 +#include <linux/platform_device.h>
 +#include <linux/power_supply.h>
++
++/* 电池电压走 IIO 通道，消费端须显式声明符号命名空间，否则 modpost 拒绝加载 */
++MODULE_IMPORT_NS("IIO_CONSUMER");
 +#include <linux/regmap.h>
 +#include <linux/slab.h>
 +#include <linux/workqueue.h>

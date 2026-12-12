@@ -1,0 +1,13 @@
+[Unit]
+Description=把 DBY-W09 的树外包登记进 DKMS
+# 预编译的模块已随镜像装好，这里只做登记，内核升版那一轮的 dkms 钩子据此自动重编
+ConditionPathExists=/usr/src
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/dby-w09/dkms-register.sh
+
+[Install]
+WantedBy=multi-user.target

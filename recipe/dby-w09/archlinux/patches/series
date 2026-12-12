@@ -1,0 +1,39 @@
+# 板级补丁序列
+#
+# 每行一个补丁文件名，相对本目录，自上而下依次应用。空行与 # 开头的行忽略。
+#
+# 每行行尾的 `# kind:` 标注这条补丁与内核源码的耦合层次，取值见
+# tools/host/patch-kinds.py：dt、new-driver、driver-patch、core、diag，多重性质用
+# `+` 连接。`just kinds` 按层次计数。
+#
+# 消费方式由发行版内核的接入方式决定：内核不再自行编译，板级差异改为七个树外模块
+# （dkms/ 下各包）与一棵独立的设备树。0001 与 0002 由配方的内核原料取用，编出板级
+# 设备树；0003 至 0010 由各树外包的 build.dkms.patches 引用，补丁叠在从内核源码取来
+# 的驱动副本上。树外构建跳过补丁里的 Kconfig、Makefile 与绑定文档段。
+#
+# 0001 曾是 `firmware: psci` 的驱动改动（firmware/psci/psci.c 与绑定文档两段）。该文件
+# 内建在内核镜像里，发行版内核上的 s2ram 能力无从交付，原补丁随内核自编时代移出。
+# 设备树要用的 psci 标签单独留在这里。
+
+# psci 节点标签：板级设备树往这个节点写 arm,psci-s2ram-param，而 sm8250.dtsi 的节点没有标签。
+0001-arm64-dts-qcom-label-psci.patch    # kind: dt
+# 板级设备树登记与节点。DTS 由内核源码树里的 dtsi 编译，交付的是 dtb 产物。
+0002-arm64-dts-qcom-add-dby-w09.patch    # kind: dt
+# N9Z 触摸控制器：无自带固件，每次亮屏后由驱动下载 AFE 固件，通过
+# drm_panel_follower 跟随面板。
+0003-input-touchscreen-add-novatek-n9z.patch    # kind: new-driver
+# RT8555 背光升压驱动。
+0004-backlight-add-rt8555.patch    # kind: new-driver
+# PM8150B 电池与 MT5727 无线供电：前者在已有驱动上加板级配置，后者是新增驱动。
+0005-power-supply-add-mt5727-and-pm8150b.patch    # kind: new-driver+driver-patch
+# 面板驱动增加 190_20d 面板的初始化命令流与上电顺序。
+0006-drm-panel-nt36523-add-dby-w09.patch    # kind: driver-patch
+# DSI PHY 改为使用自身 PLL，并补齐上电与恢复顺序。7nm PHY 编在 msm.ko 里，整份重编。
+0007-drm-msm-dsi-phy-7nm-add-own-pll.patch    # kind: driver-patch
+# 音频链路：TDM 位时钟、四声道上混与麦克风。
+0008-sound-soc-qcom-add-speaker-tdm-and-mic.patch    # kind: driver-patch
+# Venus 的 EOS 缓冲区判据放宽到固件 1.0.96。这一段在 ACK 6.18 的序列里已撤回，
+# 依据见 recipe/dby-w09/aosp16/shared/patches/series 的 0026 注释。
+0009-media-venus-extend-eos-quirk-to-firmware-1.0.96.patch    # kind: driver-patch
+# AFE 校准数据与拓扑注册。
+0010-sound-soc-qcom-add-afe-calibration-and-topology.patch    # kind: driver-patch

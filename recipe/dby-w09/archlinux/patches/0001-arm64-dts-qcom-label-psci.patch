@@ -1,0 +1,22 @@
+From: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
+Subject: [PATCH] arm64: dts: qcom: label the psci node on sm8250
+
+Applied to Linux 7.3.8.
+
+板级设备树要往 psci 节点上写 `arm,psci-s2ram-param`，而 sm8250.dtsi 里的这个节点没有
+标签。这一段与 `firmware: psci` 的驱动改动同源：驱动一侧在发行版内核里无从交付，标签
+仍然需要，因此单独留在设备树补丁序列里。
+
+Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
+
+--- a/arch/arm64/boot/dts/qcom/sm8250.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250.dtsi
+@@ -692,7 +692,7 @@
+ 		interrupts = <GIC_PPI 7 IRQ_TYPE_LEVEL_LOW>;
+ 	};
+ 
+-	psci {
++	psci: psci {
+ 		compatible = "arm,psci-1.0";
+ 		method = "smc";
+ 
