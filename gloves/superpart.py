@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""EDL 按 LBA 写入：整分区写与 super 内部逻辑分区的局部写。
+"""EDL 按 LBA 写入：整分区写、super 内部逻辑分区的局部写与 ESP 的差异写。
 
 逻辑分区在 super 内的起点由 liblp 元数据现读现算，写入之后整段回读比对。局部写要求
-目标分区是单一连续 extent；三处单位不同，换算集中在 ``plan`` 一处。
+目标分区是单一连续 extent；三处单位不同，换算集中在 ``plan`` 一处。ESP 里的文件要在设备
+已有的 FAT32 上追加或更新，数据因此从设备读回、在本地组装、只把变更段写回去。
 """
 
 from __future__ import annotations
 
 import re
+import shutil
+import struct
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from . import channel
 from .digest import sha256_file
@@ -310,3 +314,300 @@ def readback(
         if expected != observed:
             raise GlovesError(f"回读内容与 {image.name} 不一致: {observed} != {expected}")
         ui.info(f"回读 SHA-256 {observed}，与镜像一致")
+
+
+# 差异单位与 FAT 的簇同大，也与 edl 的扇区一致；ESP 由 mkfs.vfat 按 4 KiB 簇建立
+SYNC_UNIT = LBA
+# 相邻变更段之间的空隙小于这个扇区数时一并与写：edl ws 每次一个进程，段数比字节数更费时间
+SYNC_GAP = 128
+# 段数上限；超过时改用整片写入
+SYNC_SEGMENTS = 32
+# 变更超过分区的这个比例时改用整片写入：写序不再有意义，一次写完更快
+SYNC_FULL_RATIO = 0.7
+# 组装后的已用空间余量：容量的三十二分之一，少的卷至少留 1 MiB 给 FAT 与目录项
+SYNC_MARGIN_RATIO = 32
+SYNC_MARGIN_FLOOR = 1 << 20
+# 比较两份镜像时一次读入的字节数，须为 SYNC_UNIT 的整数倍
+SYNC_BLOCK = 4 << 20
+# FAT32 引导扇区里两个字段的位置
+BPB_SECTOR_SIZE = 11
+BPB_RESERVED = 14
+BPB_FATS = 16
+BPB_FAT_SECTORS = 36
+BPB_LABEL = 71
+FAT_SIGNATURE = b"\x55\xaa"
+
+
+@dataclass(frozen=True)
+class SyncFile:
+    """一项目标文件：卷内绝对路径、来源与写入方式。"""
+
+    to: str
+    source: Path
+    mode: str
+
+
+@dataclass(frozen=True)
+class FatGeometry:
+    """FAT32 引导扇区的参数：卷标与三个区域的分界。"""
+
+    label: str
+    bytes_per_sector: int
+    sectors_per_cluster: int
+    reserved: int
+    fats: int
+    fat_sectors: int
+
+    @property
+    def boot_end(self) -> int:
+        """引导扇区与保留区的结束位置，单位为字节。"""
+        return self.reserved * self.bytes_per_sector
+
+    @property
+    def fat_end(self) -> int:
+        """两份 FAT 的结束位置，单位为字节。"""
+        return self.boot_end + self.fats * self.fat_sectors * self.bytes_per_sector
+
+    def region(self, offset: int) -> str:
+        """字节偏移落在哪个区域：``boot``、``fat`` 或 ``data``。"""
+        if offset < self.boot_end:
+            return "boot"
+        if offset < self.fat_end:
+            return "fat"
+        return "data"
+
+
+def read_fat_geometry(image: Path) -> FatGeometry | None:
+    """读引导扇区；不是 FAT32 时返回 None，由调用方提示改用 ``--init-esp``。"""
+    with image.open("rb") as handle:
+        head = handle.read(512)
+    if len(head) < 512 or head[510:512] != FAT_SIGNATURE:
+        return None
+    bytes_per_sector = struct.unpack_from("<H", head, BPB_SECTOR_SIZE)[0]
+    sectors_per_cluster = head[13]
+    if bytes_per_sector not in (512, 1024, 2048, 4096) or sectors_per_cluster not in (
+        1,
+        2,
+        4,
+        8,
+        16,
+        32,
+        64,
+        128,
+    ):
+        return None
+    return FatGeometry(
+        label=head[BPB_LABEL : BPB_LABEL + 11].decode("latin-1").rstrip(),
+        bytes_per_sector=bytes_per_sector,
+        sectors_per_cluster=sectors_per_cluster,
+        reserved=struct.unpack_from("<H", head, BPB_RESERVED)[0],
+        fats=head[BPB_FATS],
+        fat_sectors=struct.unpack_from("<I", head, BPB_FAT_SECTORS)[0],
+    )
+
+
+def diff_sectors(before: Path, after: Path, unit: int = SYNC_UNIT) -> list[int]:
+    """逐 unit 比较两份同长镜像，返回内容不同的起点编号。"""
+    total = before.stat().st_size
+    if after.stat().st_size != total:
+        raise GlovesError(f"两份镜像体积不同（{total} 与 {after.stat().st_size}），无法逐段比较")
+    changed: list[int] = []
+    with before.open("rb") as lhs, after.open("rb") as rhs:
+        offset = 0
+        while offset < total:
+            block = min(SYNC_BLOCK, total - offset)
+            left = lhs.read(block)
+            right = rhs.read(block)
+            if left != right:
+                for start in range(0, block, unit):
+                    if left[start : start + unit] != right[start : start + unit]:
+                        changed.append((offset + start) // unit)
+            offset += block
+    return changed
+
+
+def plan_segments(changed: Sequence[int], *, gap: int = SYNC_GAP) -> list[tuple[int, int]]:
+    """把散落的变更扇区并成连续段，返回 ``(起点扇区, 扇区数)``。
+
+    空隙小于 ``gap`` 时把中间那一段一并与写：多写几 KiB 换掉一次 edl ws 的进程开销。
+    """
+    runs: list[tuple[int, int]] = []
+    for sector in sorted(set(changed)):
+        if runs and sector - (runs[-1][0] + runs[-1][1]) <= gap:
+            start, count = runs[-1]
+            runs[-1] = (start, sector - start + 1)
+        else:
+            runs.append((sector, 1))
+    return runs
+
+
+def order_segments(
+    segments: Sequence[tuple[int, int]], geometry: FatGeometry
+) -> list[tuple[int, int]]:
+    """按数据区、FAT、引导扇区的顺序排列，同一区域内保持升序。
+
+    掉电时 FAT 与引导扇区不指向未写内容；目录项所在的簇落在数据区内，随文件内容同批写入，
+    最坏结果是本系统的文件内容不完整，下一次同步按差异补齐。
+    """
+    rank = {"data": 0, "fat": 1, "boot": 2}
+    return sorted(segments, key=lambda item: rank[geometry.region(item[0] * SYNC_UNIT)])
+
+
+def sync_partition(
+    edl: channel.Edl,
+    partition: str,
+    files: Sequence[SyncFile],
+    ui: Ui,
+    *,
+    volume: str,
+    capacity: int,
+    tmp: Path,
+    init: bool = False,
+    replace: bool = False,
+) -> None:
+    """把本系统的文件写进设备上的 ESP，只回写变更段。
+
+    读回整块分区、把文件写进本地副本、逐扇区比较、分段回写、回读比对。``init`` 抹掉整块
+    分区重建成 FAT32，只在设备上这块分区还没有文件系统时使用；``replace`` 让 keep 条目
+    也覆盖设备上已有的同名文件。
+    """
+    entries = parse_gpt(edl.printgpt())
+    entry = super_entry(entries, partition)
+    if entry.offset % LBA or entry.length % LBA:
+        raise RecipeError(f"{partition} 的偏移或容量不是 {LBA} 的整数倍，无法按段写入")
+    if entry.length != capacity:
+        raise RecipeError(
+            f"{partition} 在设备上 {entry.length} 字节，与 esp 表声明的 {capacity} 字节不一致；"
+            "分区表与配方要一起调整"
+        )
+    lba = entry.offset // LBA
+    sectors = entry.length // LBA
+    ui.info(f"{partition}: LBA {lba}，{entry.length} 字节，LUN {entry.lun}")
+
+    tmp.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tmp, prefix="esp-sync.") as work:
+        work_dir = Path(work)
+        assembled = work_dir / "assembled.img"
+        if init:
+            ui.task(f"按 {capacity} 字节建立 FAT32（卷标 {volume}）")
+            channel.run(
+                [
+                    "mkfs.vfat",
+                    "-F",
+                    "32",
+                    "-n",
+                    volume[:11].upper(),
+                    "--invariant",
+                    "-C",
+                    str(assembled),
+                    str(capacity // 1024),
+                ],
+                purpose=f"建立 FAT32 卷 {volume}",
+                ui=ui,
+            )
+            _copy_entries(ui, assembled, files, replace=True)
+            write_partition(edl, partition, assembled, ui, tmp=tmp)
+            return
+
+        device = work_dir / "device.img"
+        ui.task(f"读回 {partition}（{sectors} 个扇区）")
+        edl.read(lba, sectors, device, lun=entry.lun)
+        geometry = read_fat_geometry(device)
+        if geometry is None:
+            raise GlovesError(
+                f"{partition} 上不是 FAT32 文件系统；首次建立整片按 ESP 布局写入时"
+                f"用 gloves serve <loaf> --init-esp，它会抹掉这块分区"
+            )
+        if geometry.label != volume[:11].upper():
+            raise GlovesError(
+                f"{partition} 的卷标是 {geometry.label!r}，与 esp 表声明的 {volume!r} 不一致；"
+                "确认设备上装的是同一份分区表"
+            )
+        ui.info(
+            f"卷标 {geometry.label}，{geometry.bytes_per_sector} 字节扇区，"
+            f"{geometry.sectors_per_cluster * geometry.bytes_per_sector} 字节簇"
+        )
+
+        shutil.copyfile(device, assembled)
+        planned = _copy_entries(ui, assembled, files, replace=replace)
+        used = sum(item.source.stat().st_size for item in planned)
+        margin = max(SYNC_MARGIN_FLOOR, capacity // SYNC_MARGIN_RATIO)
+        if used + margin > capacity:
+            raise RecipeError(
+                f"{partition} 装不下这批文件：已用 {used} 字节，余量 {margin} 字节，"
+                f"容量 {capacity} 字节"
+            )
+        if not planned:
+            ui.info(f"{partition} 上的内容已是目标状态，未写入")
+            return
+
+        changed = diff_sectors(device, assembled)
+        if not changed:
+            ui.info(f"{partition} 上的内容已是目标状态，未写入")
+            return
+        segments = order_segments(plan_segments(changed), geometry)
+        payload = sum(count for _, count in segments) * SYNC_UNIT
+        ui.info(
+            f"差异 {len(segments)} 段，共 {payload} 字节（占分区 {payload * 100 // capacity}%）"
+        )
+        if len(segments) > SYNC_SEGMENTS or payload > int(capacity * SYNC_FULL_RATIO):
+            ui.task(f"段数或写入量过大，改为整片写入（{capacity} 字节）")
+            write_partition(edl, partition, assembled, ui, tmp=tmp)
+            return
+        for index, segment in enumerate(segments):
+            start, count = segment
+            piece = work_dir / f"segment-{index:03d}.img"
+            with assembled.open("rb") as source:
+                source.seek(start * SYNC_UNIT)
+                piece.write_bytes(source.read(count * SYNC_UNIT))
+            ui.task(f"写入段 {index + 1}/{len(segments)}：LBA {lba + start}，{count} 个扇区")
+            edl.write(lba + start, piece, lun=entry.lun)
+            readback(edl, lba + start, count, piece, ui, lun=entry.lun, tmp=tmp)
+
+
+def _copy_entries(
+    ui: Ui, image: Path, files: Sequence[SyncFile], *, replace: bool
+) -> list[SyncFile]:
+    """把条目逐条写进本地副本，返回真正写入的那些。
+
+    keep 条目在设备上已有同名文件时跳过，``replace`` 让它们也覆盖。父目录按级建出来，
+    mcopy 不会自己造目录。
+    """
+    copied: list[SyncFile] = []
+    for item in files:
+        if item.mode == "keep" and not replace and _exists(ui, image, item.to):
+            ui.info(f"{item.to} 已在设备上，按 keep 保留")
+            continue
+        _ensure_dirs(ui, image, item.to)
+        channel.run(
+            ["mcopy", "-o", "-i", str(image), str(item.source), f"::{item.to}"],
+            purpose=f"写入 {item.to}",
+            ui=ui,
+        )
+        copied.append(item)
+    return copied
+
+
+def _ensure_dirs(ui: Ui, image: Path, target: str) -> None:
+    """按路径逐级建目录；已存在的一级跳过。"""
+    current = ""
+    for part in PurePosixPath(target).parts[:-1]:
+        if part == "/":
+            continue
+        current += f"/{part}"
+        if _exists(ui, image, current):
+            continue
+        channel.run(
+            ["mmd", "-i", str(image), f"::{current}"],
+            purpose=f"建立目录 {current}",
+            ui=ui,
+        )
+
+
+def _exists(ui: Ui, image: Path, target: str) -> bool:
+    """卷内是否已有这个文件或目录。mdir 在缺项时报错，这里把它当作「没有」。"""
+    try:
+        channel.run(["mdir", "-i", str(image), f"::{target}"], purpose=f"查找 {target}", ui=ui)
+    except GlovesError:
+        return False
+    return True
