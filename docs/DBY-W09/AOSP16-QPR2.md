@@ -23,7 +23,7 @@ GSI 构建号：`CP11.251209.009.A1`
 | 电池与充电状态 | 可用 | Health HAL |
 | 指示灯与震动 | 可用 | PM8150L 多色 LED 与 ERM 马达 |
 | 摄像头 | 计划中 | vendor 侧没有相机 HAL |
-| 视频硬件解码 | 制作中 | `MediaCodec` 一侧（`c2.v4l2.*`）已能出帧，收尾与输出块回收仍在处理；直接操作 `/dev/video1` 的 H.264、HEVC、VP9 解码可用 |
+| 视频硬件解码 | 部分可用 | `MediaCodec` 一侧（`c2.v4l2.*`）已能出帧并正常收尾（`LAST` 到达），输出块回收仍在处理；直接操作 `/dev/video1` 的 H.264、HEVC、VP9 解码可用 |
 | 蜂窝网络 | 不支持 | 本机型为 Wi-Fi 版 |
 | 自动时区 | 不可用 | 本机型没有蜂窝网络，NITZ 通道不存在；AOSP 未配置定位时区 provider，框架判定为 `NOT_SUPPORTED`。GNSS 接通之后另行处理 |
 | TEE | 计划中 | 密钥暂时由软件实现|
@@ -112,25 +112,50 @@ gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
 
 ### 3. 写入设备
 
-设备停在 U-Boot 的 fastboot 时，写入引导载荷并从内存启动：
+设备停在 EDL 时，配方声明的步骤依次为：把 `boot.img` 与板级 DTB 同步进 esp、写 `super`
+开头的 132 KiB 元数据、覆盖 vendor 的 extent、写回原厂的 `ramdisk` 分区、抹掉 `misc`，最后
+复位进 EDK2。`dtbo` 分区保持原厂镜像，不由本配方写入。先看计划再动手：
 
 ```bash
-gloves serve <loaf_id> --channel fastboot --dry-run   # 先看计划
-gloves serve <loaf_id> --channel fastboot
-```
-
-fastboot 那一节同时把内核命令行写成环境镜像写进 `reserved1`（配方里的 `env_part` 与
-`env_size`），随后脱离电脑的自启动因此使用与本次下发相同的命令行。
-
-设备停在 EDL 时，配方声明的步骤只覆盖 `super` 里 vendor 的 extent，写入后复位：
-
-```bash
+gloves serve <loaf_id> --channel edl --dry-run
 gloves serve <loaf_id> --channel edl
 ```
 
-首次装机时 `super` 还没有 system，需要整片写入。在配方的 `serve.edl` 里加一步
-`{flash: super, partition: super}`，再执行一次 `--channel edl`；此后只改 vendor 时删去这一步，
-只覆写 vendor 的 extent。
+esp 由多套系统共用，写入采用差异写：工具读回设备上的 FAT32，把 `/aosp/boot.img` 写进读回
+的副本，逐 4 KiB 比较后只回写变更段。别的系统放进去的文件（WinPE 的 `/EFI/`、SimpleInit 的
+启动配置）因此原样保留。分区还没有文件系统时，第一次建立整片：
+
+```bash
+gloves serve <loaf_id> --channel edl --init-esp
+```
+
+这一条会抹掉整块 esp，只在换过分区表、卷标对不上时使用；平常不要加。
+
+元数据局部写要求设备上的成员布局与本地产物一致。vendor 容量在配方里写死为 256 MiB，
+布局因此在轮次之间保持稳定；换 GSI 或改成员尺寸后布局变化，工具会终止并提示整片写入：
+
+```bash
+gloves serve <loaf_id> --channel edl \
+  --override 'edl=[{flash: super, partition: super}, {erase: misc}, {reboot: system}]'
+```
+
+覆写路径相对配方的 `serve` 段，允许改写的范围见 [命令行](../cli.md#serve)。
+
+开发期间 aosp16 的 vendor 成员在 super 元数据里声明 `readonly: false`，设备上的 dm 设备
+因此可写。进系统后执行下面的步骤，清掉 fs_mgr 设下的块设备只读标志再 remount：
+
+```bash
+adb root
+adb shell 'dev=$(awk "\$2 == \"/vendor\" { print \$1 }" /proc/mounts); \
+           blockdev --setrw "$dev"; mount -o remount,rw /vendor'
+```
+
+之后可以直接 `adb push` 文件进 `/vendor`。每次重启回到只读，需要重新执行；下一次写入
+`super` 时手动推送的内容被镜像内容覆盖。
+
+这条通道只用于开发。发布载荷前必须删掉 vendor 成员的 `readonly: false`（缺省即
+readonly），重新开烤并写入，再确认设备上的 `/vendor` 为只读：
+`adb shell 'mount | grep " /vendor "'`。
 
 ### 4. 验收
 
@@ -144,8 +169,19 @@ gloves taste <loaf_id>
 
 **开机停在开机动画，adb 不可用**
 
-先看 `dmesg` 里 SELinux 的拒绝记录。vendor 策略在开烤时按当前 GSI 的平台策略生成，换 GSI
-之后重新执行 `fetch --force`。
+先看 `dmesg` 里 SELinux 的拒绝记录。vendor 策略在开烤时按当前 GSI 的平台策略生成，换掉配方里指向的 GSI 档案之后下一次 `fetch` 会自动重生成；同名档案换了内容时重新
+执行 `fetch --force`。
+
+**换系统后 system_server 反复崩溃，`sys.boot_completed` 不置位**
+
+`/data` 里还留着上一套系统的包记录，PackageManager 扫包时报
+`There must be exactly one installer; found []`，每次初始化都抛异常。跨版本换 GSI 之前抹掉
+userdata，再重新引导：
+
+```bash
+gloves serve <loaf_id> --channel edl --override 'edl=[{erase: userdata}, {reboot: system}]'
+gloves serve <loaf_id> --channel edl
+```
 
 **弹出「There's an internal problem with your device」**
 
