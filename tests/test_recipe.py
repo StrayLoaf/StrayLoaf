@@ -328,14 +328,14 @@ def test_edk2_缺_fd_时终止(tmp_path: Path, capsys) -> None:
     assert "edk2 格式需要 fd" in capsys.readouterr().err
 
 
-def test_edk2_头版本固定为_1(tmp_path: Path, capsys) -> None:
-    """ABL 只认头版本 1 加尾部追加设备树的写法，写别的值在开烤前终止。"""
+def test_edk2_头版本只收_1_与_2(tmp_path: Path, capsys) -> None:
+    """ABL 对两个分区的口径不同：`recovery` 收头版本 1，`boot` 只认 2，别的值在开烤前终止。"""
     recipe(
         tmp_path,
-        "slices:\n  - {name: edk2, format: edk2, fd: f, bootshim: s, dtb: d, header_version: 2}\n",
+        "slices:\n  - {name: edk2, format: edk2, fd: f, bootshim: s, dtb: d, header_version: 3}\n",
     )
     assert bake(tmp_path, "--dry-run") == 1
-    assert "edk2 格式头版本固定为 1" in capsys.readouterr().err
+    assert "edk2 格式头版本只支持 1、2" in capsys.readouterr().err
 
 
 def test_edk2_不接受_avb(tmp_path: Path, capsys) -> None:

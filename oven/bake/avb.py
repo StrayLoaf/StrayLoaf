@@ -161,6 +161,9 @@ def vbmeta(
     公钥，适合多层校验的设备；这里的 loaf 只有一层，一份 vbmeta 覆盖全部成员。
     """
     argv = ["avbtool", "make_vbmeta_image", "--output", str(payload)]
+    # avbtool 不自动填充，产出的字节数是头与辅助块的和；serve 的整分区写入按扇区成段，
+    # 因此在这里补到 4096 的整数倍。填充字节在头部记的长度之外，libavb 读时略过。
+    argv += ["--padding_size", "4096"]
     algorithm = spec.get("algorithm") or (stamp.algorithm if stamp else None)
     key = signing_key(recipe, spec, stamp)
     if algorithm:

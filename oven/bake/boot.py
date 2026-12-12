@@ -50,6 +50,8 @@ EDK2_ADDRESSES = (
 )
 # 头版本 1 的缺省页大小，与 edk2-msm 产出的镜像一致；头部里记着它，ABL 按它切分各段
 EDK2_PAGESIZE = 2048
+# UFS 的逻辑扇区：EDL 的 ws 与 fastboot 的 flash 都按它成扇区写入
+EDL_SECTOR = 4096
 
 
 def fit(
@@ -264,11 +266,14 @@ def edk2(
     stage_dir: Path,
     ui: Ui,
 ) -> None:
-    """EDK2 固件：BootShim 接 FD、gzip，再追加设备树，交给 mkbootimg 拼头版本 1 的镜像。
+    """EDK2 固件：BootShim 接 FD、gzip，再按头版本摆设备树，交给 mkbootimg 拼镜像。
 
-    ABL 只认 edk2-msm 自带的这套写法：kernel 段是 gzip 的 BootShim + FD，设备树的字节接在
-    gzip 流之后；头部地址取 mkbootimg 的缺省基址、三个偏移全 0，头版本 1。头版本 2 加独立
-    dtb 段的镜像在 DBY-W09 上不被 ABL 接受（上机实测），因此这里沿用头版本 1。
+    ABL 认 edk2-msm 自带的写法：kernel 段是 gzip 的 BootShim + FD，头部地址取 mkbootimg 的
+    缺省基址、三个偏移全 0。设备树怎么摆跟头版本走：版本 1 把字节接在 gzip 流之后，版本 2
+    写进独立的 dtb 段（mkbootimg 的 ``--dtb``，头部记 dtb_size 与 dtb_addr）。
+    DBY-W09 的 ABL 对两个分区的要求不同：`recovery` 收头版本 1，`boot` 只认头版本 2，写错
+    版本时报识别失败并直接落到 fastboot。
+
     BootShim 负责从镜像入口跳进 FD，只有一百多字节，拼在前面；ramdisk 段必须是空行文件，
     少了它 mkbootimg 会拒绝拼装。
     """
@@ -276,6 +281,7 @@ def edk2(
     shim = source_mod.source_path(layout, recipe, spec, "bootshim", built=built)
     firmware = source_mod.source_path(layout, recipe, spec, "fd", built=built)
     dtb = source_mod.source_path(layout, recipe, spec, "dtb", built=built)
+    header = int(str(spec.get("header_version", EDK2_HEADER_VERSION)))
     work = stage_dir / "edk2" / name
     if work.exists():
         shutil.rmtree(work)
@@ -284,7 +290,7 @@ def edk2(
     # gzip 头部记着时间戳，缺省取当前时刻会让同一输入的 payload 哈希每次都变
     kernel = work / "kernel"
     packed = gzip.compress(shim.read_bytes() + firmware.read_bytes(), compresslevel=9, mtime=0)
-    kernel.write_bytes(packed + dtb.read_bytes())
+    kernel.write_bytes(packed if header >= 2 else packed + dtb.read_bytes())
     # build.sh 拼镜像时同样写一个换行当作空 ramdisk
     ramdisk = work / "ramdisk"
     ramdisk.write_bytes(b"\n")
@@ -302,8 +308,11 @@ def edk2(
         "--pagesize",
         str(spec.get("pagesize", EDK2_PAGESIZE)),
         "--header_version",
-        str(EDK2_HEADER_VERSION),
+        str(header),
     ]
+    if header >= 2:
+        # 头版本 2 把设备树放进独立段，ABL 在 boot 分区上只认这个形态
+        argv += ["--dtb", str(dtb)]
     for key, flag in (
         ("cmdline", "--cmdline"),
         ("os_version", "--os_version"),
@@ -315,9 +324,16 @@ def edk2(
     if payload.exists():
         payload.unlink()
     tools.run(argv, crumb_mod.repro_env(), label=f"mkbootimg {name}")
+    # UFS 的扇区是 4096 字节，EDL 与 fastboot 都按它成扇区写入；头版本 2 的页大小 2048 会让
+    # payload 落在半扇区上。尾部的零字节不参与解析（各段长度写在头部），补齐后两个通道都能写
+    spare = payload.stat().st_size % EDL_SECTOR
+    if spare:
+        with payload.open("ab") as handle:
+            handle.write(b"\x00" * (EDL_SECTOR - spare))
+    placement = "写进 dtb 段" if header >= 2 else "追加在内核段之后"
     ui.debug(
         f"slice {name} 的内核段 {kernel.stat().st_size} 字节，"
-        f"设备树 {dtb.stat().st_size} 字节追加在其后"
+        f"设备树 {dtb.stat().st_size} 字节{placement}"
     )
 
 

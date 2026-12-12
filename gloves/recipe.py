@@ -33,8 +33,9 @@ SLICE_EXTENSIONS = {
     "super": "img",
     "edk2": "img",
 }
-# EDK2 引导镜像固定使用头版本 1：ABL 认 edk2-msm 自带的写法，设备树追加在 gzip 流之后，
-# 头版本 2 加独立 dtb 段的镜像在 DBY-W09 上不被接受（上机实测）
+# EDK2 引导镜像的头版本：ABL 对两个分区的口径不同——`recovery` 收头版本 1（设备树接在 gzip
+# 流之后），`boot` 只认头版本 2（设备树进独立 dtb 段）。配方显式声明，缺省沿用 1
+EDK2_HEADER_VERSIONS = (1, 2)
 EDK2_HEADER_VERSION = 1
 SLICE_FORMATS = tuple(SLICE_EXTENSIONS)
 # 切片未声明 size 时的镜像尺寸缺省值；bake 建镜像与空间预检估算共用同一处数值
@@ -398,10 +399,9 @@ def _validate_edk2(name: str, spec: dict) -> None:
         if not isinstance(value, str) or not value:
             raise RecipeError(f"slice {name} 的 edk2 格式需要 {key}（{what}）")
     header = spec.get("header_version")
-    if header is not None and str(header) != str(EDK2_HEADER_VERSION):
-        raise RecipeError(
-            f"slice {name} 的 edk2 格式头版本固定为 {EDK2_HEADER_VERSION}: {header!r}"
-        )
+    if header is not None and str(header) not in {str(item) for item in EDK2_HEADER_VERSIONS}:
+        versions = "、".join(str(item) for item in EDK2_HEADER_VERSIONS)
+        raise RecipeError(f"slice {name} 的 edk2 格式头版本只支持 {versions}: {header!r}")
     pagesize = spec.get("pagesize")
     if pagesize is not None:
         try:
