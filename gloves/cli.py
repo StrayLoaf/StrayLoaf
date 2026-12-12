@@ -54,6 +54,7 @@ EPILOG = """示例:
   gloves taste 3f9a1c02                按配方的检查项在设备上验证
   gloves prune --keep 2                每个配方只留最新两份 loaf
   gloves console                       把本机终端接到设备侧的 UEFI Shell
+  gloves console --wait 30 --shell   等串口出现，复位或刚烧写之后接着用
   gloves console --exec "dh -p UsbAcmSerialDxe"
                                        执行一条命令，输出与退出码一并取回
   gloves console --read 3 --json       只采集三秒输出，结果按 JSON 交回
@@ -227,6 +228,12 @@ def build_parser() -> argparse.ArgumentParser:
     console_parser = add("console")
     console_parser.add_argument(
         "--port", metavar="<路径>", help="串口设备；缺省时在候选唯一的情况下自动选用"
+    )
+    console_parser.add_argument(
+        "--wait",
+        type=float,
+        metavar="<秒>",
+        help="等待串口出现，最多指定秒数；复位或刚烧写之后用",
     )
     console_parser.add_argument(
         "--shell", action="store_true", help="把本机终端接到设备侧的 Shell（缺省操作）"

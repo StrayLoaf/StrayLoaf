@@ -15,9 +15,10 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 
 from .. import serial
-from ..errors import UsageError
+from ..errors import NotAvailable, UsageError
 from ..layout import Layout
 from ..ui import Ui
 
@@ -40,7 +41,7 @@ def run(layout: Layout, ui: Ui, args) -> int:
     if args.shell and args.json:
         raise UsageError("--json 只用于 --exec、--read 与 --list")
 
-    port = serial.choose(args.port)
+    port = _choose(args)
     fd = serial.open_raw(port.path)
     try:
         if args.shell:
@@ -58,6 +59,22 @@ def run(layout: Layout, ui: Ui, args) -> int:
         return _exec(fd, port, args, ui)
     finally:
         os.close(fd)
+
+
+def _choose(args) -> serial.Port:
+    """选定端口；`--wait` 给出时等它出现，复位与刚烧写之后用这一项。"""
+    if not args.wait:
+        return serial.choose(args.port)
+
+    deadline = time.monotonic() + args.wait
+    while True:
+        try:
+            return serial.choose(args.port)
+        except NotAvailable:
+            if time.monotonic() >= deadline:
+                raise
+            # 设备复位时 ttyACM 会先消失再出现，200ms 一轮足以接上
+            time.sleep(0.2)
 
 
 def _exec(fd: int, port: serial.Port, args, ui: Ui) -> int:

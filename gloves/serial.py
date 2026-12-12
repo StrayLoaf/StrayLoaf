@@ -12,6 +12,8 @@ raw 模式下收发字节。设备侧把控制台内容写成 ANSI 字节流，�
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import re
 import select
@@ -141,6 +143,11 @@ def set_raw(fd: int) -> list:
     cc[termios.VMIN] = 0
     cc[termios.VTIME] = 0
     termios.tcsetattr(fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc])
+    # 明确拉起 DTR/RTS：设备侧按主机的 DTR 判断是否接管控制台，部分驱动在
+    # CLOCAL 下打开端口时不会自动置位，不能把门控建立在驱动的默认行为上。
+    # pty 与没有调制解调器线的串口不支持这两个控制请求，保持打开状态即可。
+    with contextlib.suppress(OSError):
+        fcntl.ioctl(fd, termios.TIOCMBIS, termios.TIOCM_DTR | termios.TIOCM_RTS)
     return attrs
 
 

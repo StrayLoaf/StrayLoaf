@@ -389,6 +389,42 @@ def test_missing_port_exits_three(tmp_path, capsys):
     assert "不存在" in capsys.readouterr().err
 
 
+def test_wait_times_out(tmp_path, capsys):
+    code = run(
+        make_root(tmp_path),
+        "--port",
+        "/dev/definitely-absent",
+        "--wait",
+        "0.2",
+        "--read",
+        "0.1",
+    )
+
+    assert code == 3
+    assert "不存在" in capsys.readouterr().err
+
+
+def test_wait_opens_port_when_it_appears(tmp_path, device_port):
+    """--wait 等到的端口按普通路径打开，DTR 在设备启动早期就能拉高。"""
+    _, slave = device_port
+    link = tmp_path / "ttyACM0"
+
+    def create() -> None:
+        time.sleep(0.3)
+        link.symlink_to(slave)
+
+    thread = threading.Thread(target=create)
+    thread.start()
+    started = time.monotonic()
+    try:
+        code = run(make_root(tmp_path), "--port", str(link), "--wait", "2", "--read", "0.1")
+    finally:
+        thread.join()
+
+    assert code == 0
+    assert time.monotonic() - started >= 0.25
+
+
 def test_exec_and_read_conflict(tmp_path, capsys):
     code = run(make_root(tmp_path), "--exec", "x", "--read", "1")
 
