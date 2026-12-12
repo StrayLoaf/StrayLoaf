@@ -1,0 +1,23 @@
+diff --git a/Common/edk2/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.c b/Common/edk2/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.c
+--- a/Common/edk2/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.c
++++ b/Common/edk2/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.c
+@@ -115,6 +115,7 @@
+   { 80,  25 },
+   { 80,  50 },
+   { 100, 31 },
++  { 80,  64 },
+   //
+   // New modes can be added here.
+   //
+diff --git a/Common/edk2/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.h b/Common/edk2/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.h
+--- a/Common/edk2/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.h
++++ b/Common/edk2/MdeModulePkg/Universal/Console/TerminalDxe/Terminal.h
+@@ -471,7 +471,7 @@
+   It returns information for an available text mode
+   that the terminal supports.
+   In this driver, we support text mode 80x25 (mode 0),
+-  80x50 (mode 1), 100x31 (mode 2).
++  80x50 (mode 1), 100x31 (mode 2), 80x64 (mode 3).
+ 
+   @param This        Indicates the calling context.
+   @param ModeNumber  The mode number to return information on.

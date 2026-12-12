@@ -54,6 +54,8 @@
 #include <Protocol/SimpleTextIn.h>
 #include <Protocol/UsbFunctionIo.h>
 
+#include "UsbAcmSerial.h"
+
 // pid.codes 分配给本项目的 0x1209:0x0001，PC 侧 cdc_acm 直接绑定
 #define ACM_VENDOR_ID         0x1209
 #define ACM_PRODUCT_ID        0x0001
@@ -157,12 +159,7 @@ typedef struct {
 } ACM_DEVICE_PATH;
 #pragma pack()
 
-STATIC CONST EFI_GUID  mAcmeDeviceGuid = {
-  0x2f4e8d61,
-  0x9b3a,
-  0x4c07,
-  { 0x8d, 0x52, 0x6e, 0x91, 0x3a, 0xc4, 0x07, 0x5b }
-};
+STATIC CONST EFI_GUID  mAcmeDeviceGuid = USB_ACM_VENDOR_GUID;
 
 STATIC CONST CHAR16  mManufacturerText[] = L"StrayLoaf";
 STATIC CONST CHAR16  mProductText[]      = L"DBY-W09 UEFI Console";
@@ -1047,13 +1044,12 @@ AcmSetControl (
   if ((Control & ~(EFI_SERIAL_DATA_TERMINAL_READY | EFI_SERIAL_REQUEST_TO_SEND)) != 0) {
     return EFI_UNSUPPORTED;
   }
-  mControlLines = 0;
-  if ((Control & EFI_SERIAL_DATA_TERMINAL_READY) != 0) {
-    mControlLines |= ACM_CONTROL_LINE_DTR;
-  }
-  if ((Control & EFI_SERIAL_REQUEST_TO_SEND) != 0) {
-    mControlLines |= ACM_CONTROL_LINE_RTS;
-  }
+
+  //
+  // 这里是终端驱动设置的软件控制线，主机是否打开串口由 SET_CONTROL_LINE_STATE
+  // 决定。两者共用一份状态会让 DTR 门控在没接主机时也成立，因此只记录主机
+  // 下发的值，软件设置不再影响 GetControl。
+  //
   return EFI_SUCCESS;
 }
 

@@ -1,0 +1,45 @@
+## @file
+#  串口通道门控驱动：在 DXE 派发阶段把 SerialShell 放到 BDS 的首个启动项。
+#
+#  BDS 在所有驱动派发完之后读 BootOrder，随后在 TPL_APPLICATION 启动
+#  SerialShell；它带 auto 装载选项，主机没有打开串口时立即返回，SimpleInit
+#  照常启动。串口侧的 DTR 判断在应用里完成，这里的 DXE 派发跑在 TPL_CALLBACK。
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = ChannelBootDxe
+  FILE_GUID                      = 3f6b2c58-9d14-4a7e-b3c0-5e8a1d2f6b47
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = ChannelBootEntry
+
+[Sources]
+  ChannelBootDxe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+
+[LibraryClasses]
+  DevicePathLib
+  MemoryAllocationLib
+  UefiBootManagerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+  UefiRuntimeServicesTableLib
+
+[Protocols]
+  gEfiDevicePathProtocolGuid
+  gEfiLoadedImageProtocolGuid
+  gEfiVariableWriteArchProtocolGuid
+
+[Guids]
+  gEfiGlobalVariableGuid
+
+[Depex]
+  # 写 Boot#### 与 BootOrder 之前先等变量服务就绪；BDS 在全部驱动派发后才启动
+  gEfiVariableWriteArchProtocolGuid

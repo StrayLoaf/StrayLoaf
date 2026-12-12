@@ -49,12 +49,25 @@ inputs:
              to: Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.c}
           - {from: drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.inf,
              to: Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.inf}
+          # 串口驱动与 SerialShell 共用的厂商节点 GUID
+          - {from: drivers/UsbAcmSerialDxe/UsbAcmSerial.h,
+             to: Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerial.h}
           # 串口调试 Shell：启动项按 efi_fv_guid 装载本程序，它把固件卷里的 Shell 接到
-          # USB ACM 终端上；补丁 0013 把它接进 DSC 与 FDF
+          # USB ACM 终端上，并把同一份输出画到屏幕；补丁 0013 把它接进 DSC 与 FDF
           - {from: apps/SerialShell/SerialShell.c,
              to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.c}
+          - {from: apps/SerialShell/SerialShellMirror.c,
+             to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShellMirror.c}
+          - {from: apps/SerialShell/SerialShellMirror.h,
+             to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShellMirror.h}
           - {from: apps/SerialShell/SerialShell.inf,
              to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.inf}
+          # 串口通道门控：ReadyToBoot 把 SerialShell 插到 BootOrder 第一位；补丁 0026
+          # 把它接进 DSC 与 FDF
+          - {from: drivers/ChannelBootDxe/ChannelBootDxe.c,
+             to: Platform/Huawei/sm8250/Drivers/ChannelBootDxe/ChannelBootDxe.c}
+          - {from: drivers/ChannelBootDxe/ChannelBootDxe.inf,
+             to: Platform/Huawei/sm8250/Drivers/ChannelBootDxe/ChannelBootDxe.inf}
           # UFS 探针：在 Shell 里查寄存器窗口的 GCD 登记与块设备清单；补丁 0014 把它接进
           # DSC 与 FDF
           - {from: apps/UfsProbe/UfsProbe.c,
