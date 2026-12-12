@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import tarfile
 import tempfile
 from pathlib import Path
 
-from gloves import download, place, prompt, sandbox
+from gloves import command, download, place, prompt, sandbox
 from gloves.digest import sha256_bytes, tree_digest
 from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
@@ -219,13 +218,11 @@ def _keyrings(layout: Layout, recipe: Recipe, spec: dict, ui: Ui) -> Path:
     keyrings = extracted / "usr/share/pacman/keyrings"
     if not keyrings.is_dir():
         extracted.mkdir(parents=True, exist_ok=True)
-        result = subprocess.run(
+        result = command.execute(
             ["bsdtar", "-xf", str(package_path), "-C", str(extracted), "usr/share/pacman/keyrings"],
-            capture_output=True,
-            text=True,
-            check=False,
+            label=f"bsdtar 解包 {package_path.name}",
         )
-        if result.returncode != 0:
+        if not result.ok:
             raise GlovesError(f"keyring 解包失败: {(result.stderr or result.stdout).strip()}")
     return keyrings
 
@@ -301,8 +298,8 @@ def _pacman_conf(stage: Path, spec: dict) -> Path:
         "Architecture = aarch64",
         "SigLevel = Required DatabaseOptional",
         "LocalFileSigLevel = Optional",
-        # linux-aarch64 不进交付包，内核由 mix 自行编译，忽略它可省去数百 MB 下载
-        "IgnorePkg = linux-aarch64",
+        # 内核随仓库升版：树外包对着发行版头文件包编，两者的版本串必须一致，
+        # 把 linux-aarch64 放进 IgnorePkg 会让基线里的旧内核与新头文件并存
         "",
     ]
     for repo in repos:
@@ -658,8 +655,8 @@ def _sudoers(root: Path, username: str, ui: Ui) -> None:
     rule = directory / f"00_{username}"
     rule.write_text(f"{username} ALL=(ALL:ALL) ALL\n", encoding="utf-8")
     rule.chmod(0o440)
-    result = subprocess.run(["visudo", "-cf", str(rule)], capture_output=True, text=True)
-    if result.returncode != 0:
+    result = command.execute(["visudo", "-cf", str(rule)], label=f"visudo {rule.name}")
+    if not result.ok:
         detail = (result.stderr or result.stdout).strip()
         raise GlovesError(f"sudoers 规则校验失败: {rule}: {detail}")
     ui.info(f"sudo: {rule.relative_to(root)} 已写入")
