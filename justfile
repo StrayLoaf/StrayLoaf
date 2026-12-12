@@ -18,6 +18,10 @@ shellcheck:
     shellcheck -x gloves/sandbox.sh
     shellcheck -s ksh recipe/*/*/shared/vendor/*.sh
 
+# 补丁层次计数：标准化度量，发布档判定加 --profile release
+kinds *args:
+    uv run python tools/host/patch-kinds.py {{args}}
+
 # ruff 格式化
 fmt:
     uv run ruff format .
