@@ -1,6 +1,6 @@
 diff --git a/include/linux/dby_fb.h b/include/linux/dby_fb.h
 new file mode 100644
-index 000000000..e9e3b9ba6
+index 0000000..e9e3b9b
 --- /dev/null
 +++ b/include/linux/dby_fb.h
 @@ -0,0 +1,8 @@
@@ -9,11 +9,11 @@ index 000000000..e9e3b9ba6
 +#define _LINUX_DBY_FB_H
 +
 +/* 阶段一的面板日志通道与存活指示器，实现在 init/dby-fb.c */
-+void dby_fb_start(void);
++void dby_fb_start(const char *cmdline);
 +
 +#endif /* _LINUX_DBY_FB_H */
 diff --git a/init/Makefile b/init/Makefile
-index d6f75d890..7619ddcd7 100644
+index d6f75d8..7619ddc 100644
 --- a/init/Makefile
 +++ b/init/Makefile
 @@ -5,7 +5,7 @@
@@ -27,10 +27,10 @@ index d6f75d890..7619ddcd7 100644
  else
 diff --git a/init/dby-fb.c b/init/dby-fb.c
 new file mode 100644
-index 000000000..ba546a692
+index 0000000..0c40f6e
 --- /dev/null
 +++ b/init/dby-fb.c
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,338 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * DBY-W09 引导期面板日志通道与存活指示器（仅用于阶段一诊断）。
@@ -66,11 +66,13 @@ index 000000000..ba546a692
 +#include <linux/of.h>
 +#include <linux/of_address.h>
 +#include <linux/smp.h>
++#include <linux/sprintf.h>
 +#include <linux/string.h>
 +#include <linux/timer.h>
 +
 +#define DBY_HB_BLOCK 64
 +#define DBY_HB_PERIOD_MS 200
++#define DBY_CMDLINE_MAX 1024
 +#define DBY_FB_FG 0xffffffff
 +#define DBY_FB_BG 0xff000000
 +
@@ -104,6 +106,14 @@ index 000000000..ba546a692
 +static u32 dby_hb_steps;
 +static unsigned int dby_hb_ticks;
 +static struct timer_list dby_hb_timer;
++
++/*
++ * 引导命令行的副本。init/main.c 的 boot_command_line 带 __initdata，init 段
++ * 释放之后那段内存就不可读了；本文件的启动函数与定时器回调都不是 init 代码，
++ * 直接引用它会触发 modpost 的 section mismatch 检查。命令行由调用方传进来，
++ * 调用发生在 init 段还有效的时候，这里当场拷一份，之后只读副本。
++ */
++static char dby_cmdline[DBY_CMDLINE_MAX];
 +
 +static inline void dby_fb_pixel(u32 x, u32 y, u32 color)
 +{
@@ -230,6 +240,12 @@ index 000000000..ba546a692
 +	.index = -1,
 +};
 +
++/* 直接绘制一行：不经过 printk，控制台被 printk 接管之前与之后都画得出来 */
++static void dby_fb_show(const char *s)
++{
++	dby_fb_write(&dby_console, s, strlen(s));
++}
++
 +static void dby_hb_block(u32 x, u32 y, u32 color)
 +{
 +	u32 row, col;
@@ -261,12 +277,13 @@ index 000000000..ba546a692
 +	mod_timer(&dby_hb_timer, jiffies + msecs_to_jiffies(DBY_HB_PERIOD_MS));
 +}
 +
-+void dby_fb_start(void)
++void dby_fb_start(const char *cmdline)
 +{
 +	struct device_node *np;
 +	struct resource res;
 +	int ret;
 +
++	strscpy(dby_cmdline, cmdline, sizeof(dby_cmdline));
 +	np = of_find_compatible_node(NULL, NULL, "simple-framebuffer");
 +	if (!np) {
 +		pr_info("dbyfb: no simple-framebuffer node, skipped\n");
@@ -311,20 +328,38 @@ index 000000000..ba546a692
 +	dby_fb_ready = true;
 +
 +	/*
-+	 * 自检：注册前直接喂一行给 write()，钉行路径坏掉时屏幕上看不到它；
-+	 * 这行不带 pin 前缀，首行留给真正的状态日志行。
++	 * 自检与命令行：注册之前直接绘制，printk 是否接管与这两行无关。
++	 * 命令行一行是这一轮的现场：屏幕文字只到自检行为止时，说明内核没有
++	 * 收到 console=dbyfb，问题在控制台接管，与绘制路径无关。
 +	 */
 +	{
 +		static const char pin_test[] =
 +			"dbyfb: framebuffer console self-test\n";
++		char line[768];
 +
 +		dby_fb_write(&dby_console, pin_test, sizeof(pin_test) - 1);
++		scnprintf(line, sizeof(line), "dbyfb: cmdline len=%u: %s\n",
++			  (unsigned int)strlen(dby_cmdline),
++			  dby_cmdline);
++		dby_fb_show(line);
 +	}
 +
 +	/* 注册后 CON_PRINTBUFFER 会把启动以来的记录整段回放一遍 */
 +	register_console(&dby_console);
 +	pr_info("dbyfb: framebuffer console active, %ux%u chars, font %s\n",
 +		dby_cols, dby_rows, dby_font->name);
++
++	/* 控制台是否被 printk 接管：接管之后自检行后面才会接着出现日志 */
++	{
++		char line[128];
++
++		scnprintf(line, sizeof(line),
++			  "dbyfb: console flags=0x%x enabled=%u consdev=%u\n",
++			  (unsigned int)dby_console.flags,
++			  (dby_console.flags & CON_ENABLED) ? 1u : 0u,
++			  (dby_console.flags & CON_CONSDEV) ? 1u : 0u);
++		dby_fb_show(line);
++	}
 +
 +	dby_hb_steps = (dby_fb_width - dby_fb_width / 2) / DBY_HB_BLOCK;
 +	if (dby_hb_steps && dby_fb_height >= DBY_HB_BLOCK) {
@@ -335,7 +370,7 @@ index 000000000..ba546a692
 +	}
 +}
 diff --git a/init/main.c b/init/main.c
-index 3516a7182..1d3573e77 100644
+index 3516a71..1d3573e 100644
 --- a/init/main.c
 +++ b/init/main.c
 @@ -13,6 +13,7 @@
@@ -351,7 +386,7 @@ index 3516a7182..1d3573e77 100644
  	page_alloc_init_late();
  
 +	/* 阶段一诊断：initcall 阶段就启动的存活指示器，不经过 printk */
-+	dby_fb_start();
++	dby_fb_start(boot_command_line);
 +
  	do_basic_setup();
  

@@ -19,14 +19,14 @@
 
 on fs
     # 诊断轮：GKI 默认 panic_on_oops=1，而 panic 路径会 local_irq_disable() 并
-    # smp_send_stop() 停掉其他 CPU，rawdump_log 的落盘线程再没有机会把 trace
-    # 写进 staging 分区；oops 的调用栈就随着复位一起丢。改成只拦现场不 panic，
-    # 栈先打迸环形缓冲，200 ms 后的快照会把它写进闪存。
+    # smp_send_stop() 停掉其他 CPU，接着 emergency_restart 清掉整个环形缓冲。内核侧
+    # 既没有屏幕日志也没有落盘通道，oops 现场只在环形缓冲里能读到，所以改成只拦现场
+    # 不 panic，栈留给 adb 的 dmesg 与串口 Shell。
     write /proc/sys/kernel/panic_on_oops 0
 
     # 卡死任务的检测：GSI 的 init.rc 在 on init 把阈值写成 0（关闭），khungtaskd
     # 于是什么都不报。内核侧默认值（board-lockup.fragment 里的 15 秒）在这里改回来，
-    # 并确保不 panic：panic 会停掉其他 CPU，trace 就落不了盘。
+    # 并确保不 panic：panic 之后复位会冲掉环形缓冲里刚写下的调用栈。
     write /proc/sys/kernel/hung_task_timeout_secs 15
     write /proc/sys/kernel/hung_task_panic 0
 
@@ -64,7 +64,7 @@ on post-fs-data
 
 on boot
     # 崩溃证据采集：system_server 反复崩溃而 adb 未通时，把 logd 的 crash 缓冲写进内核日志，
-    # 由 rawdump_log 落盘后经 EDL 拿回。见 crashdump.sh。
+    # adb 起来之后由 dmesg 读取。见 crashdump.sh。
     start dby-crashdump
 
 # 崩溃证据采集脚本，由上面 on boot 里的 start 拉起。与其它 shell 服务同理需要
