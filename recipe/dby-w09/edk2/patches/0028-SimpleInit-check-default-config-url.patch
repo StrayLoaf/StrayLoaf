@@ -1,0 +1,59 @@
+diff --git a/GPLDrivers/Library/SimpleInit/src/confd/uefi.c b/GPLDrivers/Library/SimpleInit/src/confd/uefi.c
+index ff56991..0228ad0 100644
+--- a/GPLDrivers/Library/SimpleInit/src/confd/uefi.c
++++ b/GPLDrivers/Library/SimpleInit/src/confd/uefi.c
+@@ -22,8 +22,10 @@ static char*def_path=NULL;
+ static fsh*def_fp=NULL;
+ 
+ static void set_default(fsh*fp,char*path,...){
+-	url*u;
++	url*u=NULL;
+ 	char xpath[1024];
++	char*shown="?";
++	int r;
+ 	if(def_path)free(def_path);
+ 	if(def_fp)fs_close(&def_fp);
+ 	if(!(def_path=malloc(PATH_MAX)))return;
+@@ -33,10 +35,21 @@ static void set_default(fsh*fp,char*path,...){
+ 	vsnprintf(def_path,PATH_MAX-1,path,va);
+ 	va_end(va);
+ 	def_fp=fp;
+-	fs_get_url(fp,&u);
++	// fs_get_url 在校验失败时直接返回错误码，*out 原样留下；u 是栈上的局部变量，
++	// 未初始化时 url_generate 会把它的内容当作 url* 取值。El2 上这一下就是同步
++	// 数据异常，异常处理器打出一屏寄存器之后整个引导停住。校验失败只说明这个卷
++	// 没有可用 uri，记一行警告后按空 url 处理。
++	r=fs_get_url(fp,&u);
++	if(r!=0||!u)tlog_warn(
++		"get url of default config volume failed: %d, handle %p",
++		r,fp
++	);
++	else if(!url_generate(xpath,sizeof(xpath),u))
++		tlog_warn("generate default config url failed");
++	else shown=xpath;
+ 	tlog_debug(
+ 		"use %s%s as default config path",
+-		url_generate(xpath,sizeof(xpath),u),def_path
++		shown,def_path
+ 	);
+ }
+ 
+@@ -79,7 +92,8 @@ int confd_init(){
+ 	load_default();
+ 	if((vs=fsvol_get_volumes())){
+ 		for(i=0;vs[i];i++){
+-			if(fsvol_open_volume(vs[i],&f)!=0)continue;
++			// 打开失败与返回空句柄同等处置：后续每一步都要拿这个句柄
++			if(fsvol_open_volume(vs[i],&f)!=0||!f)continue;
+ 			fs_get_path(f,path,sizeof(path));
+ 			for(x=0;exts[x];x++){
+ 				memset(fn,0,sizeof(fn));
+@@ -94,7 +108,7 @@ int confd_init(){
+ 			fs_close(&f);
+ 		}
+ 		for(i=0;vs[i];i++){
+-			if(fsvol_open_volume(vs[i],&f)!=0)continue;
++			if(fsvol_open_volume(vs[i],&f)!=0||!f)continue;
+ 			fs_get_path(f,path,sizeof(path));
+ 			for(x=0;exts[x];x++){
+ 				memset(fn,0,sizeof(fn));

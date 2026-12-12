@@ -1,0 +1,99 @@
+diff --git a/GPLDrivers/Library/SimpleInit/src/lib/aboot.c b/GPLDrivers/Library/SimpleInit/src/lib/aboot.c
+index 4394a34..4dfef10 100644
+--- a/GPLDrivers/Library/SimpleInit/src/lib/aboot.c
++++ b/GPLDrivers/Library/SimpleInit/src/lib/aboot.c
+@@ -57,11 +57,29 @@ typedef struct aboot_header{
+ 	uint32_t id[32];
+ }aboot_header;
+ 
++// 头版本 3 与 4 换了一套字段：没有页大小、各段地址与 second，页大小固定 4096，
++// 命令行从偏移 44 起 1536 字节。整块头部落在 legacy 结构之外，单独解析。
++#define ABOOT_V4_PAGE_SIZE 4096
++#define ABOOT_V4_CMDLINE_SIZE 1536
++
++typedef struct aboot_header_v4{
++	uint8_t  magic[8];
++	uint32_t kernel_size;
++	uint32_t ramdisk_size;
++	uint32_t os_version;
++	uint32_t header_size;
++	uint32_t reserved[4];
++	uint32_t header_version;
++	char     cmdline[ABOOT_V4_CMDLINE_SIZE];
++}aboot_header_v4;
++
+ typedef struct aboot_image{
+ 	aboot_header head;
+ 	void*kernel;
+ 	void*ramdisk;
+ 	void*second;
++	// 3/4 版的命令行有 1536 字节，head.cmdline 只放得下 512；非空时优先取这一份
++	char*cmdline;
+ }aboot_image;
+ 
+ 
+@@ -89,6 +107,31 @@ static bool abootimg_check_header(aboot_image*img){
+ 	return true;
+ }
+ 
++// 头版本 3 与 4 的解析：页大小固定 4096，段大小取自 v4 自己的字段。legacy 结构里
++// 偏移 12 是内核地址、16 是 ramdisk 大小，读 v4 图像时两者都对不上，这里整体重填。
++static bool abootimg_load_header_v4(aboot_image*img,const void*file,size_t len){
++	const aboot_header_v4*v4=file;
++	if(!img||!file||len<sizeof(aboot_header_v4))return false;
++	if(v4->header_version!=3&&v4->header_version!=4)return false;
++	if(!(img->cmdline=malloc(sizeof(v4->cmdline)+1)))return false;
++	memcpy(img->cmdline,v4->cmdline,sizeof(v4->cmdline));
++	img->cmdline[sizeof(v4->cmdline)]=0;
++	img->head.kernel_size=v4->kernel_size;
++	img->head.kernel_address=0;
++	img->head.ramdisk_size=v4->ramdisk_size;
++	img->head.ramdisk_address=0;
++	img->head.second_size=0;
++	img->head.second_address=0;
++	img->head.tags_address=0;
++	img->head.page_size=ABOOT_V4_PAGE_SIZE;
++	img->head.unused=0;
++	img->head.os_version=v4->os_version;
++	memset(img->head.name,0,sizeof(img->head.name));
++	memset(img->head.cmdline,0,sizeof(img->head.cmdline));
++	memset(img->head.id,0,sizeof(img->head.id));
++	return true;
++}
++
+ static uint32_t get_aligned_size(aboot_image*img,uint32_t size){
+ 	return align(size,abootimg_get_page_size(img));
+ }
+@@ -151,6 +194,7 @@ void abootimg_free(aboot_image*img){
+ 	if(img->kernel)free(img->kernel);
+ 	if(img->ramdisk)free(img->ramdisk);
+ 	if(img->second)free(img->second);
++	if(img->cmdline)free(img->cmdline);
+ 	free(img);
+ }
+ 
+@@ -160,6 +204,10 @@ aboot_image*abootimg_load_from_memory(void*file,size_t len){
+ 	if(!img)goto fail;
+ 	if(len<=sizeof(aboot_header))goto fail;
+ 	memcpy(&img->head,file,sizeof(aboot_header));
++	if(memcmp(img->head.magic,ABOOT_MAGIC,sizeof(img->head.magic))!=0)goto fail;
++	// 3/4 版的头部在 legacy 布局里把页大小读成 0，命中时按 v4 重填再算镜像大小
++	if(!abootimg_check_page(img->head.page_size))
++		if(!abootimg_load_header_v4(img,file,len))goto fail;
+ 	if(len<abootimg_get_image_size(img))goto fail;
+ 	if(!parse_image(img,file,len))goto fail;
+ 	return img;
+@@ -732,7 +780,12 @@ ABOOTIMG_CONT(kernel)
+ ABOOTIMG_CONT(ramdisk)
+ ABOOTIMG_CONT(second)
+ ABOOTIMG_GETSET_STRING(name)
+-ABOOTIMG_GETSET_STRING(cmdline)
++ABOOTIMG_SET_STRING(cmdline)
++
++const char*abootimg_get_cmdline(aboot_image*img){
++	if(!img)return NULL;
++	return img->cmdline?img->cmdline:img->head.cmdline;
++}
+ ABOOTIMG_GETSET_VAR(kernel_size)
+ ABOOTIMG_GETSET_VAR(ramdisk_size)
+ ABOOTIMG_GETSET_VAR(second_size)
