@@ -26,7 +26,9 @@
 
 / {
 	model = "Huawei MatePad 11 (DBY-W09)";
-	compatible = "qcom,sm8250-mtp", "qcom,sm8250";
+	// 设备专用串在前，通用 SoC 串在后：上游绑定与 dtb_sel 的 compatible 投票都看这一行。
+	// 原先沿用 qcom,sm8250-mtp，与设备对不上，多份 DTB 同表时无法分辨。
+	compatible = "huawei,dby-w09", "qcom,sm8250";
 	chassis-type = "tablet";
 
 	aliases {

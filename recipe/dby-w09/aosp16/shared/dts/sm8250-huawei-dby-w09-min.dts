@@ -10,7 +10,7 @@
 
 / {
 	model = "Huawei MatePad 11 (DBY-W09) minimal";
-	compatible = "qcom,sm8250-mtp", "qcom,sm8250";
+	compatible = "huawei,dby-w09", "qcom,sm8250";
 
 	memory@80000000 {
 		device_type = "memory";
