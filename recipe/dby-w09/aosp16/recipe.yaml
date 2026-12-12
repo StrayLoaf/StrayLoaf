@@ -4,6 +4,11 @@ device: dby-w09
 system: aosp16
 description: 华为 MatePad 11 2021（SM8250）上的 Android 16 AOSP GSI，ACK 6.18 GKI 内核
 
+# ESP 由多套系统共用，表的归属在引导固件那一侧：依赖 dby-w09/edk2 的 esp.yaml，本配方
+# 只声明自己写入的那几项。表面上看是引导固件在依赖链上先一步，实际上读到的只是一份文本，
+# 不需要对方先烤出 loaf。
+depends: [dby-w09/edk2]
+
 # 共享材料放在 shared/：内核补丁、设备树、Kconfig 片段、模块清单与命令行属于硬件，
 # 换 GSI 时保持不变。每个配方显式写出共享目录的路径：同目录内写 shared/，跨配方
 # 写 ../aosp16/shared/。
@@ -11,10 +16,10 @@ hardware:
   soc: sm8250
   kernel_flavor: gki
   libc: bionic
-  bootloader: uboot-2026.10
+  bootloader: edk2-2026.03
   dtb: shared/dts/sm8250-huawei-dby-w09.dts
   partitions:
-    bootloader: recovery
+    bootloader: boot
     super: 16G
     forbidden: [cache, log]
   features:
@@ -325,6 +330,12 @@ inputs:
         apk:
           to: overlay/StrayLoafDeviceConfig.apk
   pantry:
+    # ABL 启动时对 ramdisk 分区跑 avb_slot_verify，缺签名 footer 就判 Unbootable 并落
+    # fastboot；这份两兆的原厂镜像带 footer，与服务其余步骤一并写回
+    - id: ramdisk.img
+      from: file:ramdisk-partition.img
+      hash: sha256:50d9ec0eaeaac1b9dbd57cd47cc0e4f4722a67228ca4f25f13a578ae9e7a3c65
+
     # 首阶段静态 init：来自 AOSP 模拟器镜像的 ramdisk.img。下载与校验在导入时做，
     # 这里只声明用哪几层；换平台代次时改版本号（Android 16 用 arm64-v8a-36_r02.zip）
     - id: ramdisk-init
@@ -570,9 +581,10 @@ inputs:
     llvm: clang-r596125
     rust: 1.91.1
 
-# 引导载荷的 ramdisk：首阶段 init、挂载点、板级模块与固件覆盖层合成一份，fit 与 boot
-# 两片切片共用。debug 段写 /force_debuggable 与 adb_debug.prop（adb 免认证、adb root）；
-# 正式载荷删掉这一段，并从 boot 切片的 cmdline_files 里去掉 bootconfig-debug。
+# 引导载荷的 ramdisk：首阶段 init、挂载点、板级模块与固件覆盖层合成一份，只由 boot
+# 切片引用，mount 与切根靠它完成。debug 段写 /force_debuggable 与 adb_debug.prop
+# （adb 免认证、adb root）；正式载荷删掉这一段，并从 boot 切片的 cmdline_files 里
+# 去掉 bootconfig-debug。
 ramdisk:
   init: ramdisk-init
   dirs: shared/ramdisk-dirs.txt
@@ -744,18 +756,9 @@ vendor:
        target: /mnt/vendor/persist/sensors/registry, label: vendor_configs_file}
 
 slices:
-  # 阶段一：U-Boot 一次装入内核、板级设备树与 ramdisk
-  - name: fit
-    format: fit
-    its: shared/boot/fit.its
-    data:
-      # incbin 名与 fit.its 里的写法一一对应，gzip 级别 1 换速度
-      - {name: Image.gz, from: "@artifacts@/kernel/Image", gzip: true}
-      - {name: board.dtb, from: "@artifacts@/kernel/dby-w09.dtb"}
-      - {name: ramdisk.cpio.gz, from: "@ramdisk@"}
-  # 阶段二：ABL 直接启动。GKI 的 boot.img 只装内核与 ramdisk，板级设备树、
-  # bootconfig 与 vendor ramdisk 归 vendor_boot，两片同在 loaf 里成对烧写
-  - name: boot
+  # 载荷一：Android 的 boot.img。内核、ramdisk 与命令行都在头里，板级设备树不在这片，
+  # 见下面的 dtb。它不单独占用分区，由 serve 的 sync 写进 esp 的 /aosp/boot.img。
+  - name: android_boot
     format: android-boot
     header_version: 4
     pagesize: "4096"
@@ -763,27 +766,27 @@ slices:
     os_patch_level: "2025-11"
     kernel: "@artifacts@/kernel/Image"
     ramdisk: "@ramdisk@"
-    # boot 镜像没有 bootconfig 段，这里只写内核命令行；androidboot.* 与
-    # verifiedbootstate 归 vendor_boot 的 bootconfig
+    # 命令行与 bootconfig 条目平铺成一条：SimpleInit 不解析 bootconfig 段，
+    # androidboot.* 由 init 从 /proc/cmdline 读，两份正文因此按行合并后交给 boot 头。
+    # bootconfig-debug 随 ramdisk.debug 一起启用，正式载荷两份都删。
     cmdline_files:
       - shared/boot/cmdline
-  - name: vendor_boot
-    format: vendor_boot
-    header_version: 4
-    pagesize: "4096"
-    os_version: "16.0.0"
-    os_patch_level: "2025-11"
-    # 板级设备树放 vendor_boot：内核是 GKI 通用镜像，设备树随设备提供
-    dtb:
-      - "@artifacts@/kernel/dby-w09.dtb"
-    # 同一棵 ramdisk 树的 lz4 legacy 帧形态，与 boot 的 gzip 形态字节不同、内容一致
-    ramdisk: "@ramdisk:lz4"
-    # bootconfig-debug 随 ramdisk.debug 一起启用，正式载荷两份都删
-    vendor_bootconfig:
       - shared/boot/bootconfig
       - shared/boot/bootconfig-debug
 
-  # 阶段三：vendor 分区。内容由 vendor 段铺成一棵树，标签随内容一起写进 ext4；
+  # 载荷二：板级 DTB 的裸文件，落在 esp 的 /aosp/dby-w09.dtb。SimpleInit 的 dtb 项先对
+  # 整块缓冲区做 fdt_check_header，要求首字节就是 FDT 魔数；AOSP 的 dtbo 表以表头开头，
+  # 扫描器在比对魔数之前就返回失败（日志里是 fdt: invalid dtb head: FDT_ERR_BADMAGIC），
+  # 因此选择器吃的是单文件。
+  # dtbo 分区保持原厂镜像：ABL 按 vbmeta 的 chain 描述符校验这一块，换成我们的表会让
+  # 整机落 fastboot，实测补签名 footer 也不放行。AOSP16 的内核由这一片的完整 DTB 描述，
+  # 分区里的表不参与装载。将来做 base 与 overlay 的拆分时，把表放 esp 交给 SimpleInit，
+  # 不要改写 dtbo 分区。
+  - name: dtb
+    format: image
+    source: "@artifacts@/kernel/dby-w09.dtb"
+
+  # 载荷三：vendor 分区。内容由 vendor 段铺成一棵树，标签随内容一起写进 ext4；
   # 首阶段挂好之后 init 不再依赖 system 侧的 restorecon
   - name: vendor
     format: ext4
@@ -795,7 +798,7 @@ slices:
     file_contexts: "@vendor@/file_contexts"
     labels: "@vendor@/labels"
 
-  # 阶段四：动态分区。system 用 GSI 镜像，vendor 用上一片。成员尺寸由 liblp 按
+  # 载荷四：动态分区。system 用 GSI 镜像，vendor 用上一片。成员尺寸由 liblp 按
   # 镜像实际字节数推算，容量上限为 hardware.partitions.super
   - name: super
     format: super
@@ -809,14 +812,25 @@ slices:
       # 开发期，发布载荷前删除；system 保持 readonly，与发布形态一致
       - {partition: vendor, group: main, source: "@slice:vendor", size: 256M, readonly: false}
 
-# 下发：写 super 经 EDL，送 FIT 经 U-Boot 的 fastboot，两者要求设备停在不同的模式，
-# 因此分成两节，一次只执行一节（gloves serve --channel）。一轮 vendor 改动只需要
-# edl 那一节：写 super 的 vendor 逻辑分区后复位，启动由 U-Boot 的 boot_linux 完成；
-# 改内核、ramdisk 或 vendor_boot 时执行 fastboot 那一节。
+# ESP 里属于 Android 的那两项：boot.img 与板级 DTB。esp 表在 dby-w09/edk2 的 esp.yaml：
+# 它定下分区名、卷标与目录归属，serve 读回设备上的分区之后只写本配方的条目，别的系统
+# 的文件原样保留。
+esp:
+  entries:
+    - {to: /aosp/boot.img, from: "@slice:android_boot"}
+    # 板级 DTB 以单文件交给 SimpleInit 的 dtb 项；它要求缓冲区首字节就是 FDT 魔数
+    - {to: /aosp/dby-w09.dtb, from: "@slice:dtb"}
+
+# 下发：只剩 EDL 一节。EDK2 的 SimpleInit 没有 fastboot 后端，boot.img 与板级 DTB
+# 都按 GPT 名定位，复位后由菜单装载。步骤顺序固定为 esp、super、misc；dtbo 分区
+# 放原厂镜像供 ABL 使用，本配方不写它。
 serve:
   # Firehose programmer，按 pantry/dby-w09/、材料目录、仓库根的顺序查找
   loader: Huawei865870_devprg.elf
   edl:
+    # esp 是差异写：读回设备上的 FAT32，把 boot.img 装进 /aosp/，只回写变更段。
+    # 整片重建用 gloves serve <loaf> --init-esp，那条只用于分区还没初始化时
+    - {sync: esp}
     # 元数据先行：成员属性与 extent 布局以本地产物为准。写入前比较设备上的布局，
     # 成员尺寸变化（例如换 GSI）时工具终止并提示整片写入 super。128 KiB 的写入
     # 代价很小，每轮都写，设备元数据与本地产物保持一致
@@ -824,20 +838,13 @@ serve:
     # 局部写：只覆盖 super 内 vendor 的 extent，元数据与 system 保持原样。写入后整段
     # 回读比对，回读来自设备而不是工具自报
     - {flash: vendor, partition: "super:vendor"}
+    # ABL 只校验 boot 之外的 ramdisk 分区：它的 AVB footer 一旦被盖掉，复位后就停在
+    # fastboot。esp 与 super 都不碰这块，但换过分区表或旧实验可能留下坏内容，每轮都写
+    - {flash: ramdisk.img, partition: ramdisk}
     # 进入 EDL 时 misc 里往往存着 bootonce-bootloader 一类 BCB，复位后引导器会照着它
     # 去加载别的镜像，停在 recovery 或者弹回 fastboot。整区抹掉，BCB 由系统重新写入
     - {erase: misc}
     - {reboot: system}
-  fastboot:
-    # U-Boot 的 fastboot 后端只能写物理分区，因此先写暂存分区，再按 32 MiB 分段读回
-    # 内存（0xa6000000 避开帧缓冲 0x9C000000），最后 bootm
-    - {boot: fit, addr: "0xa6000000", staging: staging, staging_size: "255M",
-       # 内核命令行与 bootconfig 条目都经 U-Boot 的 bootargs 传下去；bootconfig-debug
-       # 与 ramdisk.debug 成对出现，删调试段时这里一起去掉
-       cmdline: shared/boot/cmdline,
-       bootconfig: [shared/boot/bootconfig, shared/boot/bootconfig-debug],
-       # 自启动只从 reserved1 开头的 0x1f000 字节环境镜像取 bootargs（U-Boot 的 env_load_size）
-       env_part: reserved1, env_size: "0x1f000"}
 
 # 试吃：adb 通道逐项核对，单项失败不打断后续检查
 taste:

@@ -1,6 +1,6 @@
-# bootconfig 条目。Android 12 之后这些参数经 bootconfig 段，而 boot 镜像没有那一段：
-# 阶段一由 U-Boot 拼进 FIT 的 bootconfig，阶段二由 vendor_boot 切片的
-# vendor_bootconfig 经 mkbootimg 写入。
+# bootconfig 条目。Android 12 之后这些参数平时经 vendor_boot 的 bootconfig 段，
+# 而 SimpleInit 不解析那一段：本文件与 cmdline 的正文按行合并成一条，写进 boot.img
+# 头的命令行字段，init 从 /proc/cmdline 读 androidboot.* 前缀的条目。
 #
 # androidboot.hardware 决定 init 加载哪一份 init.<hardware>.rc；
 # dynamic_partitions 与 super_partition 让 fs_mgr 从 super 展开逻辑分区；

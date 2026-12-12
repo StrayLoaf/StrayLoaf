@@ -1,5 +1,5 @@
-# 调试轮专用的 bootconfig 条目，ramdisk.debug 段启用时并入 vendor_boot 切片的
-# vendor_bootconfig。正式载荷不要带这个文件。
+# 调试轮专用的 bootconfig 条目，ramdisk.debug 段启用时并入 boot 切片的
+# cmdline_files。正式载荷不要带这个文件。
 #
 # verifiedbootstate：init 的解锁判定 AvbHandle::IsDeviceUnlocked() 只认这一项为
 # orange（system/core/fs_mgr/libfs_avb/util.cpp）。它决定 /force_debuggable 是否
