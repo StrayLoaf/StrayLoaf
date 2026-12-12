@@ -11,12 +11,20 @@ xbl.img 是 AArch64 ELF64，一个 PT_LOAD 段里放着固件卷；FV 中
 
     <out-dir>/<UI>/<UI>.efi
     <out-dir>/<UI>/<UI>.depex       # 厂商镜像带 DXE_DEPEX 节时写出
+    <config-dir>/<文件名>            # FREEFORM + UI + RAW 的配置档
+
+配置档是厂商栈在运行时按 **UI 名**查找的 FREEFORM 文件：loader 枚举全部固件卷句柄，
+读每个文件的 UI 节（类型 0x15）与请求的名字比对，命中后再取 RAW 节（类型 0x19）。
+厂商固件卷里有四项，本仓库的 FDF 此前一项都没有打进；缺少 ``SecParti.cfg`` 时 UFSDxe 的
+``ConfigStorPartitions`` 会在 ``OpenParser failed`` 处失败，其余三项留给后续打包的厂商模块。
+名字与 GUID 一并校验，打进 FDF 的 ``FILE FREEFORM`` 沿用厂商 GUID。
 
 期望清单来自 edk2-msm ``e1952621f419`` 的 ``Platform/Qualcomm/sm8250/dxe.fdf.inc`` 28 项，
 加上 ``Platform/Huawei/sm8250/dby-w09.fdf.inc`` 里的 ``ButtonsDxe``、``UsbInitDxe`` 与
 ``ChargerExDxe``。``UsbInitDxe`` 负责把 USB 核心配置成设备模式，``ChargerExDxe`` 提供
 ``UsbConfigDxe`` 在入口处查询的 ``gChargerExProtocolGuid``；两者在 edk2-msm 的 sm8250 清单里
-都没有，本机 XBL 的固件卷里有。清单写在下面，导出时逐条比对，缺项或 GUID 不符时终止并列出差异。
+都没有，本机 XBL 的固件卷里有。清单写在下面，导出时逐条比对，缺项或 GUID 不符时终止并列出差异；
+配置档按同一原则核对名字与 GUID。
 
 内容未变时不重写目标文件，同一份 xbl.img 反复提取的产物 mtime 与字节都不变，构建结果因此
 与执行次数无关。配方以 ``python3`` 直接调用本脚本，依赖只有标准库。
@@ -24,7 +32,8 @@ xbl.img 是 AArch64 ELF64，一个 PT_LOAD 段里放着固件卷；FV 中
 用法：
 
     python3 tools/host/qcom/xbl-fv.py dump/loaf/xbl.img \\
-        --out-dir Platform/EFI_Binaries/Drivers/sm8250 --meta-dir .meta
+        --out-dir Platform/EFI_Binaries/Drivers/sm8250 \\
+        --config-dir Platform/EFI_Binaries/Configs/sm8250 --meta-dir .meta
 """
 
 from __future__ import annotations
@@ -72,6 +81,14 @@ GZIP_SECTION_GUID = "1D301FE9-BE79-4353-91C2-D23BC959AE0C"
 
 SMEM_GUID = "F4E5C7D0-D239-47CB-AACD-7F66EF763238"
 SPMI_GUID = "FA5F306B-F47D-4AC4-A47D-882F8204EC30"
+
+# 运行时按 UI 名查找的配置档，GUID 取自厂商 DXE 固件卷
+CONFIGS: tuple[tuple[str, str], ...] = (
+    ("SecParti.cfg", "A1E235DE-E825-4591-9623-C43175811826"),
+    ("uefipil.cfg", "21E9BDD9-6C3F-4F10-84A5-BBEC322741F1"),
+    ("QcomChargerCfg.cfg", "45FE4B7C-150C-45DA-A021-4BEB2048EC6F"),
+    ("BATTERY.PROVISION", "F780C779-DD7C-47CD-BD1A-5EB414C51704"),
+)
 
 DRIVERS: tuple[tuple[str, str], ...] = (
     ("ButtonsDxe", "5BD181DB-0487-4F1A-AE73-820E165611B3"),
@@ -153,6 +170,12 @@ class Driver:
     guid: str
     efi: bytes
     depex: bytes | None
+
+
+@dataclass(frozen=True)
+class Config:
+    guid: str
+    data: bytes
 
 
 def load_segments(data: bytes) -> list[tuple[int, int]]:
@@ -314,6 +337,36 @@ def collect_drivers(data: bytes, files: tuple[File, ...]) -> dict[str, Driver]:
     return drivers
 
 
+def collect_configs(data: bytes, files: tuple[File, ...]) -> dict[str, Config]:
+    """按 UI 名收集带 RAW 节的配置档，与 loader 的查找方式一致。"""
+    configs: dict[str, Config] = {}
+    for file in files:
+        ui: str | None = None
+        raw: bytes | None = None
+        for section in file.sections:
+            if section.kind == SECTION_UI:
+                ui = ui_name(data, section)
+            elif section.kind == SECTION_RAW and raw is None:
+                raw = section.payload(data)
+        if ui is None or raw is None:
+            continue
+        configs[ui] = Config(guid=file.guid, data=raw)
+    return configs
+
+
+def check_configs(configs: dict[str, Config]) -> None:
+    problems: list[str] = []
+    for name, guid in CONFIGS:
+        config = configs.get(name)
+        if config is None:
+            problems.append(f"{name}: 固件卷里没有带 UI 与 RAW 节的文件")
+        elif config.guid != guid:
+            problems.append(f"{name}: 期望 GUID {guid}，镜像里为 {config.guid}")
+    if problems:
+        detail = "\n  ".join(problems)
+        fail(f"配置档与 FDF 清单不一致（{len(problems)} 处）:\n  {detail}")
+
+
 def check_drivers(drivers: dict[str, Driver]) -> None:
     problems: list[str] = []
     for ui, guid in DRIVERS:
@@ -383,6 +436,12 @@ def main() -> int:
         help="驱动的输出目录，缺省为 edk2-msm 的 sm8250 驱动目录",
     )
     parser.add_argument(
+        "--config-dir",
+        type=Path,
+        default=Path("Platform/EFI_Binaries/Configs/sm8250"),
+        help="配置档的输出目录，缺省为 edk2-msm 的 sm8250 配置目录",
+    )
+    parser.add_argument(
         "--meta-dir",
         type=Path,
         default=Path(".meta"),
@@ -401,6 +460,8 @@ def main() -> int:
     inner_files = read_files(inner, *fv_body(inner, inner_start, inner_length))
     drivers = collect_drivers(inner, inner_files)
     check_drivers(drivers)
+    configs = collect_configs(inner, inner_files)
+    check_configs(configs)
 
     written = skipped = 0
     for ui, _ in DRIVERS:
@@ -413,6 +474,13 @@ def main() -> int:
                 written += 1
             else:
                 skipped += 1
+
+    config_written = config_skipped = 0
+    for name, _ in CONFIGS:
+        if write_if_changed(args.config_dir / name, configs[name].data):
+            config_written += 1
+        else:
+            config_skipped += 1
 
     uefiplat = find_uefiplat(data, outer)
     uefiplat_path = args.meta_dir / "uefiplat.cfg"
@@ -434,6 +502,10 @@ def main() -> int:
         f"驱动 {drivers_with_pe32} 个，清单内 {len(DRIVERS)} 个"
     )
     print(f"{args.out_dir}: 写入 {written} 个文件，跳过 {skipped} 个内容相同的文件")
+    print(
+        f"{args.config_dir}: 配置档 {len(CONFIGS)} 个，写入 {config_written} 个，"
+        f"跳过 {config_skipped} 个内容相同的文件"
+    )
     print(
         f"{uefiplat_path}: {len(uefiplat):,} 字节，{'已写入' if uefiplat_changed else '内容未变'}"
     )

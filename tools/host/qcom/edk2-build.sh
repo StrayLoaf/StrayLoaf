@@ -9,10 +9,11 @@
 #
 # 输入由配方的 build.files 摆放：vendor/xbl.img 与
 # Platform/<厂商>/<SoC>/FdtBlob_compat/<设备>.dts。厂商、SoC 与设备名从设备 conf 推出，
-# 脚本依次做四件事：
+# 脚本依次做五件事：
 #
-#   1. 用同目录的 xbl-fv.py 从 xbl.img 提取厂商 DXE 驱动与 depex，覆盖到
-#      Platform/EFI_Binaries/Drivers/<soc>/，FDF 里引用的路径因此保持不变；
+#   1. 用同目录的 xbl-fv.py 从 xbl.img 提取厂商 DXE 驱动、depex 与运行时配置档，覆盖到
+#      Platform/EFI_Binaries/Drivers/<soc>/ 与 Platform/EFI_Binaries/Configs/<soc>/，
+#      FDF 里引用的路径因此保持不变；
 #   2. 按 --drop-depex 的清单删掉厂商 depex 里不属于本机的依赖，按 --add-depex 追加
 #      厂商 depex 里缺的提供者，见 depex-drop.py；
 #   3. 用 dtc 编译设备树，产物既作为 FV 里的 FdtBlob，也作为 boot image 的 dtb 段；
@@ -86,6 +87,7 @@ SOC=${SOC_PLATFORM,,}
 DTS=$TREE/Platform/$VENDOR_NAME/$SOC/FdtBlob_compat/$PLATFORM_NAME.dts
 DTB=${DTS%.dts}.dtb
 DRIVER_DIR=Platform/EFI_Binaries/Drivers/$SOC
+CONFIG_DIR=Platform/EFI_Binaries/Configs/$SOC
 
 export CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
 export EXTRA_OPTFLAGS=${EXTRA_OPTFLAGS:--Wno-error -std=gnu17}
@@ -96,8 +98,9 @@ command -v python3 >/dev/null || die "缺少 python3"
 command -v dtc >/dev/null || die "缺少 dtc"
 command -v "${CROSS_COMPILE}gcc" >/dev/null || die "缺少 ${CROSS_COMPILE}gcc"
 
-log "提取厂商 DXE 驱动"
-python3 "$HERE/xbl-fv.py" vendor/xbl.img --out-dir "$DRIVER_DIR" --meta-dir .meta
+log "提取厂商 DXE 驱动与配置档"
+python3 "$HERE/xbl-fv.py" vendor/xbl.img \
+	--out-dir "$DRIVER_DIR" --config-dir "$CONFIG_DIR" --meta-dir .meta
 
 # 厂商 depex 里留着别的平台家族的依赖时，删项让驱动进入待派发状态
 if ((${#DROP_DEPEX[@]})); then

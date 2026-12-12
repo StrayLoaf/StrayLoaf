@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""xbl-fv.py 的提取用例：驱动清单、依赖表达式与 uefiplat.cfg。
+"""xbl-fv.py 的提取用例：驱动清单、依赖表达式、配置档与 uefiplat.cfg。
 
 用例读取本机从设备读出的 ``dump/loaf/xbl.img``，缺失时跳过并说明理由。厂商二进制的
 解析结果按 FDF 清单核对，产物布局与 edk2-msm 的驱动目录一致。
@@ -41,8 +41,16 @@ USB_INIT_DEPEX = b"\x02" + USB_CONFIG + b"\x08"
 # 在入口处查询的 gChargerExProtocolGuid
 CHARGER_EX_DEPEX = b"\x06\x08"
 
+# 运行时按 UI 名查找的配置档：名字与字节数，取自厂商 DXE 固件卷
+CONFIGS = {
+    "SecParti.cfg": 4308,
+    "uefipil.cfg": 5545,
+    "QcomChargerCfg.cfg": 10987,
+    "BATTERY.PROVISION": 65247,
+}
 
-def run(out: Path, meta: Path, manifest: Path) -> subprocess.CompletedProcess[str]:
+
+def run(out: Path, config: Path, meta: Path, manifest: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
@@ -50,6 +58,8 @@ def run(out: Path, meta: Path, manifest: Path) -> subprocess.CompletedProcess[st
             str(XBL),
             "--out-dir",
             str(out),
+            "--config-dir",
+            str(config),
             "--meta-dir",
             str(meta),
             "--manifest",
@@ -60,18 +70,21 @@ def run(out: Path, meta: Path, manifest: Path) -> subprocess.CompletedProcess[st
     )
 
 
-def extract(tmp_path: Path) -> tuple[Path, Path, Path, subprocess.CompletedProcess[str]]:
+def extract(
+    tmp_path: Path,
+) -> tuple[Path, Path, Path, Path, subprocess.CompletedProcess[str]]:
     if not XBL.is_file():
         pytest.skip(f"缺少 {XBL}，无法核对厂商固件")
     out = tmp_path / "drivers"
+    config = tmp_path / "configs"
     meta = tmp_path / "meta"
     manifest = tmp_path / "manifest.tsv"
-    result = run(out, meta, manifest)
-    return out, meta, manifest, result
+    result = run(out, config, meta, manifest)
+    return out, config, meta, manifest, result
 
 
 def test_提取的驱动与_FDF_清单一致(tmp_path: Path) -> None:
-    out, meta, manifest, result = extract(tmp_path)
+    out, config, _meta, manifest, result = extract(tmp_path)
     assert result.returncode == 0, result.stderr
     assert "驱动 87 个，清单内 31 个" in result.stdout
 
@@ -97,21 +110,30 @@ def test_提取的驱动与_FDF_清单一致(tmp_path: Path) -> None:
     assert by_ui["UFSDxe"][2] == str(len(efi))
     assert by_ui["UFSDxe"][3] == hashlib.sha256(efi).hexdigest()
 
-    uefiplat = (meta / "uefiplat.cfg").read_bytes()
+    uefiplat = (_meta / "uefiplat.cfg").read_bytes()
     assert len(uefiplat) == 8153
     assert uefiplat.startswith(b"[Config]\nVersion = 3\n")
 
+    # 配置档按 UI 名与厂商 GUID 核对，落盘文件名就是 UI 名
+    assert sorted(path.name for path in config.iterdir()) == sorted(CONFIGS)
+    for name, size in CONFIGS.items():
+        assert (config / name).stat().st_size == size, name
+    assert (config / "SecParti.cfg").read_bytes().startswith(b"##\n##  RPMB/GPT Partition")
+    assert f"配置档 {len(CONFIGS)} 个，写入 {len(CONFIGS)} 个" in result.stdout
+
 
 def test_重复执行不重写文件(tmp_path: Path) -> None:
-    out, meta, manifest, result = extract(tmp_path)
+    out, config, meta, manifest, result = extract(tmp_path)
     assert result.returncode == 0, result.stderr
     stamps = {
-        path: path.stat().st_mtime_ns for path in [*out.rglob("*"), meta / "uefiplat.cfg", manifest]
+        path: path.stat().st_mtime_ns
+        for path in [*out.rglob("*"), *config.rglob("*"), meta / "uefiplat.cfg", manifest]
     }
 
-    again = run(out, meta, manifest)
+    again = run(out, config, meta, manifest)
     assert again.returncode == 0, again.stderr
     assert "写入 0 个文件" in again.stdout
+    assert "写入 0 个，跳过 4 个" in again.stdout
     assert {path: path.stat().st_mtime_ns for path in stamps} == stamps
 
 
