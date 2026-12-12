@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""文件系统类 payload：ext4 与 f2fs，以及带 SELinux 标签的 ext4。
+"""文件系统类 payload：ext4、f2fs 与 FAT32 的 ESP，以及带 SELinux 标签的 ext4。
 
 镜像在沙箱内生成，时间、UUID 与 hash_seed 固定；同一份输入得到同一份字节。
 """
@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -19,6 +20,10 @@ from oven import crumb as crumb_mod
 
 from . import source as source_mod
 from . import tools
+
+# FAT 的目录项时间从 1980-01-01 起算，更早的 mtime 会被折成七位年份字段的负数，
+# Windows 与 mtools 把这串字节读成 2098 年；写到 1980-01-01T00:00:00Z 为止
+FAT_EPOCH = 315532800
 
 
 def build(layout: Layout, recipe: Recipe, spec: dict, payload: Path, kind: str, ui: Ui) -> None:
@@ -75,6 +80,113 @@ def build(layout: Layout, recipe: Recipe, spec: dict, payload: Path, kind: str, 
         ui=ui,
         label=f"sload.f2fs {spec.get('name')}",
     )
+
+
+def vfat(
+    layout: Layout,
+    recipe: Recipe,
+    spec: dict,
+    payload: Path,
+    built: dict[str, Path],
+    ui: Ui,
+) -> None:
+    """FAT32 的 EFI 系统分区：mkfs.vfat 建镜像，mcopy 把目录树灌进根。
+
+    FAT 的目录项存源文件的 mtime，镜像里没有“构建时刻”这一项，所以先把来源树复制成一份
+    mtime 统一的副本再灌入；副本在同一文件系统上走 reflink，实际占用可以忽略。
+    ``--invariant`` 定住卷 ID 与引导扇区里的保留字段，同一份来源因此得到同一串字节。
+    簇大小交给 mkfs.vfat 按容量选，文件按名字排序后写入，写入顺序也随之固定。
+
+    ``source`` 提供整棵树，``files`` 逐条补入单个文件（``@slice:<名>`` 取本次构建的 payload）；
+    两者只声明一个也够，ESP 里既要发行方准备的文件、又要自己打包的引导镜像时用得上。
+    """
+    name = str(spec.get("name", ""))
+    # FAT 卷标上限 11 个字符，且只容大写与数字
+    label = str(spec.get("label", name))[:11].upper()
+    size = str(spec.get("size", DEFAULT_IMAGE_SIZE))
+    additions = _vfat_additions(layout, recipe, spec, name, built)
+
+    staging = payload.parent / f"{name}-tree"
+    if staging.exists():
+        shutil.rmtree(staging)
+    # mtools 把 mtime 按本地时间写进目录项，固定成 UTC 并压到 FAT 的起始年份，
+    # 同一份来源在不同时区、不同 SOURCE_DATE_EPOCH 缺省值下得到同一串字节
+    env = crumb_mod.repro_env({"TZ": "UTC"})
+    if spec.get("source"):
+        source = source_mod.source_dir(layout, recipe, spec)
+        tools.run(
+            ["cp", "-a", "--reflink=auto", str(source), str(staging)],
+            env,
+            label=f"cp {name} 来源树",
+        )
+    else:
+        staging.mkdir(parents=True)
+    for path, relative in additions:
+        target = staging / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # 复制而不是硬链接：下面的 mtime 归一化不应改到 payload 自身
+        shutil.copyfile(path, target)
+
+    total = parse_size(f"{_vfat_size(staging)}M") if size == "auto" else parse_size(size)
+    stamp = max(crumb_mod.source_date_epoch(), FAT_EPOCH)
+    for path in [staging, *sorted(staging.rglob("*"))]:
+        os.utime(path, (stamp, stamp))
+
+    if payload.exists():
+        payload.unlink()
+    tools.run(
+        [
+            "mkfs.vfat",
+            "-F",
+            "32",
+            "-n",
+            label,
+            "--invariant",
+            "-C",
+            str(payload),
+            str(total // 1024),
+        ],
+        env,
+        label=f"mkfs.vfat {name}",
+    )
+    entries = sorted(staging.iterdir(), key=lambda path: path.name)
+    tools.run(
+        ["mcopy", "-s", "-m", "-i", str(payload), *(str(p) for p in entries), "::"],
+        env,
+        label=f"mcopy {name}",
+    )
+    shutil.rmtree(staging)
+
+
+def _vfat_additions(
+    layout: Layout, recipe: Recipe, spec: dict, name: str, built: dict[str, Path]
+) -> list[tuple[Path, str]]:
+    """``files`` 段逐条解析成 (来源文件, 镜像内相对路径)。"""
+    out: list[tuple[Path, str]] = []
+    for index, item in enumerate(spec.get("files") or []):
+        path = source_mod.source_path(
+            layout, recipe, {"name": name, "from": item.get("from")}, "from", built
+        )
+        if path.is_dir():
+            raise RecipeError(f"slice {name} 的 files[{index}] 指向目录 {path}，只接受单个文件")
+        out.append((path, str(item.get("to"))))
+    return out
+
+
+def _vfat_size(staging: Path) -> int:
+    """按组装好的树算 FAT32 镜像体积：固定 16 MiB 余量，再加上每个文件的簇尾浪费。
+
+    FAT32 的 FAT 表与目录项开销随簇数增长，但远小于块尾浪费；簇大小按容量决定，
+    内容不满一个簇的部分同样占满整簇，按 4 KiB 估算与中等容量卷的缺省簇一致。单位 MiB。
+    """
+    used = 0
+    files = 0
+    for path in staging.rglob("*"):
+        if path.is_file() or path.is_symlink():
+            used += path.lstat().st_size
+            files += 1
+    mib = (used + 16 * 1024 * 1024 + files * 4096 + 1048575) // 1048576
+    return max(64, mib)
 
 
 def labelled_ext4(

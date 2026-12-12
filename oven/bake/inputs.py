@@ -47,8 +47,21 @@ def collect(layout: Layout, recipe: Recipe, mix_crumb: dict, answers: dict, ui: 
         if its:
             path = source_mod.resolve(recipe, str(its), "its 模板")
             inputs.append(crumb_mod.file_input(path, label=f"its/{path.name}"))
-        if fmt in {"ext4", "f2fs"}:
-            inputs.append(content_input(layout, recipe, spec, mix_crumb))
+        if fmt in {"ext4", "f2fs", "vfat"}:
+            if spec.get("source"):
+                inputs.append(content_input(layout, recipe, spec, mix_crumb))
+            # vfat 的 files 逐条入指纹；引用本次构建已产出的切片时，它的输入已在上面的条目里
+            for index, item in enumerate(spec.get("files") or []):
+                if fmt != "vfat" or str(item.get("from", "")).startswith("@slice:"):
+                    continue
+                inputs.append(
+                    file_input(
+                        layout,
+                        recipe,
+                        {"name": name, "source": item.get("from")},
+                        f"files/{name}/{index}",
+                    )
+                )
             if spec.get("file_contexts"):
                 inputs.append(file_input(layout, recipe, spec, f"contexts/{name}", "file_contexts"))
             if spec.get("labels"):

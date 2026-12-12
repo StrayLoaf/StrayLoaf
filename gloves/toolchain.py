@@ -88,6 +88,7 @@ FORMAT_TOOLS = {
     "fit": ("mkimage",),
     "ext4": ("mkfs.ext4",),
     "f2fs": ("mkfs.f2fs", "sload.f2fs"),
+    "vfat": ("mkfs.vfat", "mcopy"),
     "image": (),
     "android-boot": ("mkbootimg",),
     "vendor_boot": ("mkbootimg",),

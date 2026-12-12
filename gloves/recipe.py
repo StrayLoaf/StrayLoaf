@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -24,6 +24,7 @@ SLICE_EXTENSIONS = {
     "fit": "itb",
     "ext4": "img",
     "f2fs": "img",
+    "vfat": "img",
     "image": "img",
     "android-boot": "img",
     "vendor_boot": "img",
@@ -298,6 +299,10 @@ def validate_slices(recipe: Recipe) -> None:
             raise RecipeError(f"slice {name} 的 fit 格式需要 its 模板")
         if possible & {"ext4", "f2fs"} and not spec.get("source"):
             raise RecipeError(f"slice {name} 的文件系统格式需要 source 目录")
+        if "vfat" in possible and not (spec.get("source") or spec.get("files")):
+            raise RecipeError(f"slice {name} 的 vfat 格式需要 source 目录或 files 列表")
+        if "vfat" in possible:
+            _validate_vfat_files(name, spec)
         size = spec.get("size")
         if size is not None and str(size) != "auto":
             parse_size(str(size))
@@ -359,6 +364,31 @@ def _validate_labels(name: str, spec: dict, possible: set[str]) -> None:
         raise RecipeError(
             f"slice {name} 的 file_contexts 需要绝对路径的 mount（e2fsdroid 的挂载点）"
         )
+
+
+def _validate_vfat_files(name: str, spec: dict) -> None:
+    """vfat 的 files 段：每项给出 from 与镜像内的相对 to 路径。
+
+    from 的写法与 source 的逐条引用相同（``@slice:``、材料前缀或配方目录内的相对位置），
+    静态校验只检查形状，解析与存在性交给 bake。
+    """
+    items = spec.get("files")
+    if items is None:
+        return
+    if not isinstance(items, list):
+        raise RecipeError(f"slice {name} 的 files 须为列表")
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise RecipeError(f"slice {name} 的 files[{index}] 须为映射")
+        origin = item.get("from")
+        if not isinstance(origin, str) or not origin:
+            raise RecipeError(f"slice {name} 的 files[{index}] 缺少 from")
+        target = item.get("to")
+        if not isinstance(target, str) or not target:
+            raise RecipeError(f"slice {name} 的 files[{index}] 缺少 to")
+        path = PurePosixPath(target)
+        if path.is_absolute() or ".." in path.parts or not path.parts:
+            raise RecipeError(f"slice {name} 的 files[{index}] 的 to 须为镜像内的相对路径")
 
 
 def _validate_edk2(name: str, spec: dict) -> None:

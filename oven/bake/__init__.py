@@ -125,6 +125,8 @@ def _bake_slice(
             filesystem.build(layout, recipe, spec, payload, "ext4", ui)
         elif fmt == "f2fs":
             filesystem.build(layout, recipe, spec, payload, "f2fs", ui)
+        elif fmt == "vfat":
+            filesystem.vfat(layout, recipe, spec, payload, built, ui)
         elif fmt == "image":
             boot.image(layout, recipe, spec, payload, built, ui)
         elif fmt == "super":

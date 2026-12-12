@@ -133,7 +133,9 @@ def source_paths(
 
 
 def source_dir(layout: Layout, recipe: Recipe, spec: dict) -> Path:
-    """打包源目录：``@rootfs`` 指 mix 组装的根文件系统，其余按配方目录解析。"""
+    """打包源目录：``@rootfs`` 指 mix 组装的根文件系统，``file:``/``dir:`` 指 pantry 材料，
+    其余按配方目录解析。
+    """
     declared = spec.get("source")
     if not declared:
         raise RecipeError(f"slice {spec.get('name')} 缺少 source 目录")
@@ -142,7 +144,15 @@ def source_dir(layout: Layout, recipe: Recipe, spec: dict) -> Path:
         if not directory.is_dir():
             raise GlovesError(f"rootfs 目录缺失: {directory}，先执行 mix 阶段")
         return directory
-    return resolve(recipe, expand(layout, recipe, str(declared)), "打包源目录")
+    text = expand(layout, recipe, str(declared))
+    # 引导介质一类的原料整棵树由 pantry 提供，形状与单文件材料相同，定位规则共用一处
+    if text.startswith(("file:", "dir:")):
+        _, _, argument = text.partition(":")
+        directory = material_path(layout, recipe, argument)
+        if not directory.is_dir():
+            raise RecipeError(f"slice {spec.get('name')} 的 source 不是目录: {directory}")
+        return directory.resolve()
+    return resolve(recipe, text, "打包源目录")
 
 
 def format_of(spec: dict, answers: dict) -> str:

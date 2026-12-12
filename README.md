@@ -39,7 +39,7 @@ gloves list                         # 列出已产出的包
 gloves verify <loaf_id>             # 重算哈希并与记录对照
 gloves serve <loaf_id> --dry-run    # 打印烧写计划
 gloves taste <loaf_id>              # 在设备上执行检查项
-gloves console                      # 把本机终端接到设备的串口 Shell
+gloves console                      # 先打开串口再上电/复位，设备自动进入串口 Shell
 gloves console --exec "dh -p UsbAcmSerialDxe"
                                     # 执行一条命令并取回输出与退出码
 ```
@@ -57,9 +57,9 @@ gloves bake dby-w09/archlinux --answer 'bd-address=02 00 00 00 00 01'
 ## 依赖
 
 - Python 3.14 与 [uv](https://docs.astral.sh/uv/)
-- 宿主机工具：`git`、`make`、`mkimage`、`mkfs.ext4`、`mkfs.f2fs`、`mtools`、`aria2`（可选）、
-  `openssl`、`e2fsprogs`、`erofs-utils`、`android-sdk-libsparse-utils`、`uidmap`、
-  `qemu-user-static`、`bsdtar`
+- 宿主机工具：`git`、`make`、`mkimage`、`mkfs.ext4`、`mkfs.f2fs`、`mkfs.vfat`、`mtools`、
+  `aria2`（可选）、`openssl`、`e2fsprogs`、`dosfstools`、`erofs-utils`、
+  `android-sdk-libsparse-utils`、`uidmap`、`qemu-user-static`、`bsdtar`
 
 开烤前按配方与阶段核对一遍，缺件一次列全。
 
