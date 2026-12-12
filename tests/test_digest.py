@@ -3,9 +3,12 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
-from gloves.digest import tree_digest
+import support
+
+from gloves.digest import hash_file, tree_digest
 
 
 def write(root: Path, relative: str, content: str) -> Path:
@@ -70,14 +73,58 @@ def test_权限位参与指纹(tmp_path: Path) -> None:
 
 def test_符号链接记下目标(tmp_path: Path) -> None:
     """改指向不改变链接本身的字节数，目标文本才是它的内容。"""
-    write(tmp_path, "a.txt", "hello\n")
     write(tmp_path, "b.txt", "world\n")
     link = tmp_path / "current"
-    link.symlink_to("a.txt")
+    link.symlink_to("missing-a")
     fast = tree_digest(tmp_path)
     hashed = tree_digest(tmp_path, content=True)
 
     link.unlink()
-    link.symlink_to("b.txt")
+    link.symlink_to("missing-b")
     assert tree_digest(tmp_path) != fast
     assert tree_digest(tmp_path, content=True) != hashed
+
+
+def test_符号链接不按目标存在与否记录(tmp_path: Path) -> None:
+    """指向绝对路径的链接只看目标文本，否则指纹随运行环境漂移。
+
+    发行版 rootfs 里的 ``dev/stdout`` 指向 ``/proc/self/fd/1``：那条 fd 是终端、管道还是
+    重定向到的文件，由调用命令的方式决定，跟随解析会让两次构建算出两个指纹。
+    """
+    directory = tmp_path / "dev"
+    directory.mkdir()
+    link = directory / "stdout"
+    link.symlink_to("/proc/self/fd/1")
+    first = tree_digest(tmp_path)
+
+    link.unlink()
+    link.symlink_to("/proc/self/fd/2")
+    assert tree_digest(tmp_path) != first
+
+
+def test_不跟随指向目录的符号链接(tmp_path: Path) -> None:
+    """链接指向目录时也按目标文本计入，不展开也不陷入循环。"""
+    directory = write(tmp_path, "usr/lib/demo/lib.txt", "demo\n").parent
+    link = tmp_path / "lib"
+    link.symlink_to("usr/lib")
+    before = tree_digest(tmp_path, content=True)
+    assert (directory / "lib.txt").is_file()
+
+    link.unlink()
+    link.symlink_to("/nonexistent")
+    assert tree_digest(tmp_path, content=True) != before
+
+
+def test_属主不可读的文件交给沙箱读取(tmp_path: Path) -> None:
+    """发行版 rootfs 里有 ``---s--x---`` 这类文件，宿主身份拿不到字节。"""
+    support.require_sandbox()
+    path = write(tmp_path, "usr/lib/helper", "#!/bin/sh\ntrue\n")
+    path.chmod(0o111)
+    expected = hashlib.sha256(b"#!/bin/sh\ntrue\n").hexdigest()
+    assert hash_file(path) == expected
+    # 结构指纹的内容模式走同一条通道：改写内容（先恢复写权限，再把权限收回）后指纹变化
+    before = tree_digest(tmp_path, content=True)
+    path.chmod(0o600)
+    path.write_text("#!/bin/sh\nfalse\n", encoding="utf-8")
+    path.chmod(0o111)
+    assert tree_digest(tmp_path, content=True) != before
