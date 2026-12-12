@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+
+# ESP 的权威声明。这块 FAT32 分区由多套系统共用：本配方放 SimpleInit 的启动配置，
+# Android 放 boot.img，Windows 放 /EFI/ 下的引导管理器。表放在引导固件这一侧，其余配方
+# 用 depends 或 esp.table 引用它。
+#
+# serve 按这里的分区名求偏移与 LUN，读回之后核对卷标；写入时只动本系统的条目，别的系统的
+# 文件在读回的镜像里原样保留。owners 段登记每处位置的归属，两个系统写到同一位置时在开写
+# 之前终止。前缀以 / 结尾表示整个目录，否则是单个文件；匹配取最长的一条。
+partition: esp
+volume: ESP
+capacity: 512M
+# 条目缺省的写入方式：replace 每次覆盖，keep 只在设备上缺这份文件时写入
+default_mode: replace
+
+owners:
+  # SimpleInit 的运行时配置：菜单项、默认项与倒计时。confd 在 static 段之后按卷载入它，
+  # 重名节点取这一份；SimpleInit 自己的保存通道也写回这个文件
+  - {prefix: /simpleinit.uefi.cfg, system: edk2}
+  # Windows 的引导管理器与 BCD
+  - {prefix: /EFI/, system: woa}
+  # Android 的内核、ramdisk 与命令行，由 boot.img 的头带进内存
+  - {prefix: /aosp/, system: aosp16}
+  # 发行版内核与 initramfs，将来挂成 /boot
+  - {prefix: /linux/, system: archlinux}

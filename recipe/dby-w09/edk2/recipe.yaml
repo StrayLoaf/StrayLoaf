@@ -95,6 +95,13 @@ slices:
     os_version: "16.0.0"
     os_patch_level: "2025-11"
 
+# ESP 上属于引导固件的条目。表的几何与目录归属在 esp.yaml，本段只写本系统的文件：
+# SimpleInit 的运行时配置由 confd 从可写卷的根目录载入，改菜单项与默认项不必重烤固件。
+# keep 保留设备侧改过的那一份（SimpleInit 自己也会保存到它），重置时用 serve --replace。
+esp:
+  entries:
+    - {to: /simpleinit.uefi.cfg, from: files/simpleinit.uefi.cfg, mode: keep}
+
 serve:
   fastboot:
     # ABL 的 fastboot 支持 flash、erase 与 reboot；boot 步骤是 U-Boot 通道专用
