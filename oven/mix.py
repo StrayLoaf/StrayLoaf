@@ -647,6 +647,7 @@ def _run_script(
         log_path=log_path,
         ui=ui,
         failure=f"构建脚本失败: {name} {declared}",
+        label=f"构建脚本 {name}",
     )
 
 
@@ -680,6 +681,7 @@ def _merge_fragments(
             log_path=log_path,
             ui=ui,
             failure=f"合并片段失败: {fragment.name}",
+            label=f"合并片段 {fragment.name}",
         )
     # 片段只写需要改动的项，新增符号的值与依赖关系交给 olddefconfig 补齐
     _make(recipe, tree, ["olddefconfig"], env, make, log_path, jobs, name, ui)
@@ -750,6 +752,7 @@ def _make(
         log_path=log_path,
         ui=ui,
         failure=f"编译失败: {name} {' '.join(targets)}",
+        label=f"{name} {' '.join(targets)}",
     )
 
 
