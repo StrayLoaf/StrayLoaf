@@ -2,14 +2,15 @@
 schema: 1
 device: dby-w09
 system: edk2
-description: 华为 MatePad 11 2021（SM8250）的 EDK2 引导固件（入口沿用 recovery 分区）
+description: 华为 MatePad 11 2021（SM8250）的 EDK2 引导固件（载荷写 boot 分区）
 
 hardware:
   soc: sm8250
   bootloader: edk2-2026.03
   partitions:
-    # ABL 读到 misc 里的 boot-recovery 后加载 recovery 分区上的载荷
-    bootloader: recovery
+    # ABL 的默认目标是 boot（LUN 4，96 MiB），EDK2 直接写在那里；misc 里的 BCB 被抹掉之后
+    # 复位就进这条路径，不再依赖 staging 或 recovery 中转
+    bootloader: boot
     forbidden: [cache, log]
 
 inputs:
@@ -84,11 +85,16 @@ inputs:
     # 原厂这份两兆镜像带 footer，与 boot 一起写回。它是厂商固件，留在 pantry 与 dump，不入库
     - id: ramdisk.img
       from: file:ramdisk-partition.img
+      target: ramdisk.img
       hash: sha256:50d9ec0eaeaac1b9dbd57cd47cc0e4f4722a67228ca4f25f13a578ae9e7a3c65
 
 slices:
   - name: edk2
     format: edk2
+    # boot 分区只认头版本 2（设备树进 dtb 段），与本配方 serve 段的目的地一致
+    header_version: 2
+    # 载荷不附加 AVB footer：ABL 在 boot 分区上只要求头版本 2，尾部的原厂 footer 残留
+    # 反而会被当成另一份镜像的入口（下一节的 erase 就是为此），零尾部的短载荷可以直接启动
     fd: "@artifacts@/edk2/SM8250_UEFI.fd"
     bootshim: "@artifacts@/edk2/BootShim.bin"
     dtb: "@artifacts@/edk2/dby-w09.dtb"
@@ -103,7 +109,24 @@ esp:
     - {to: /simpleinit.uefi.cfg, from: files/simpleinit.uefi.cfg, mode: keep}
 
 serve:
-  fastboot:
-    # ABL 的 fastboot 支持 flash、erase 与 reboot；boot 步骤是 U-Boot 通道专用
-    - {flash: edk2, partition: recovery}
+  # 设备处在 EDL 时直接下发，不依赖 ABL 的 fastboot 通道；写入后回读比对
+  loader: Huawei865870_devprg.elf
+  edl:
+    # 载荷只有 6.7 MiB，而 boot 分区有 96 MiB；不先抹掉整片时，分区尾部的原厂 footer
+    # 残留会被 ABL 当成镜像入口，按 23.3 MiB 装载后校验失败。原厂镜像留在
+    # dump/loaf/boot.img，可整体写回
+    - {erase: boot}
+    # 目的地是 boot，载荷末尾没有 AVB footer；尾部落成零之后，ABL 按未受校验保护的分区
+    # 放行，并依据头版本 2 的段长度装载
+    - {flash: edk2, partition: boot}
+    # vbmeta 分区保持原厂那张带签名的表：换掉它会触发 OK_NOT_SIGNED，ABL 接着去量 chain 分区
+    # eng_vendor，而缩小后的分区表里没有这个分区，复位后直接落 fastboot。
+    # 启动项落在 esp 上：先写固件再同步配置，失败时设备上仍是上一轮的菜单
+    - {sync: esp}
+    # ramdisk 分区的原厂镜像带 AVB footer，换过分区表或旧实验可能留下坏内容；写 boot 之后
+    # 把这份镜像一并写回，通道才算完整
+    - {flash: ramdisk.img, partition: ramdisk}
+    # 进 EDL 时 misc 里常存着 bootonce-bootloader 一类 BCB，复位后 ABL 会照着它去加载
+    # 别的分区；整区抹掉后 ABL 走默认目标 boot，即刚写入的 EDK2
+    - {erase: misc}
     - {reboot: system}
