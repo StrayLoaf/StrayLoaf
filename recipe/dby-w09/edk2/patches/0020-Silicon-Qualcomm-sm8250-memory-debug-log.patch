@@ -1,0 +1,21 @@
+diff --git a/Silicon/Qualcomm/QcomPkg/QcomCommonDsc.inc b/Silicon/Qualcomm/QcomPkg/QcomCommonDsc.inc
+--- a/Silicon/Qualcomm/QcomPkg/QcomCommonDsc.inc
++++ b/Silicon/Qualcomm/QcomPkg/QcomCommonDsc.inc
+@@ -258,7 +258,7 @@
+ !if $(USE_UART) == 1
+   SerialPortLib|Silicon/Qualcomm/QcomPkg/Library/QcomGeniSerialPortLib/QcomGeniSerialPortLib.inf
+ !else
+-  SerialPortLib|Silicon/Qualcomm/QcomPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.inf
++  SerialPortLib|Platform/Huawei/sm8250/Library/MemorySerialPortLib/MemorySerialPortLib.inf
+ !endif
+ 
+ !if $(AB_SLOTS_SUPPORT) == TRUE
+@@ -380,7 +380,7 @@
+     !if $(NO_EXCEPTION_DISPLAY) == TRUE
+       SerialPortLib|Common/edk2/MdePkg/Library/BaseSerialPortLibNull/BaseSerialPortLibNull.inf
+     !else
+-      SerialPortLib|Silicon/Qualcomm/QcomPkg/Library/FrameBufferSerialPortLib/FrameBufferSerialPortLib.inf
++      SerialPortLib|Platform/Huawei/sm8250/Library/MemorySerialPortLib/MemorySerialPortLib.inf
+     !endif
+     !endif
+   }

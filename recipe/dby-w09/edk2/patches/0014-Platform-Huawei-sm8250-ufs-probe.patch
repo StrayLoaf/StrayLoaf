@@ -1,0 +1,23 @@
+diff --git a/Platform/Huawei/sm8250/dby-w09.dsc b/Platform/Huawei/sm8250/dby-w09.dsc
+--- a/Platform/Huawei/sm8250/dby-w09.dsc
++++ b/Platform/Huawei/sm8250/dby-w09.dsc
+@@ -52,3 +52,6 @@
+   # 串口调试 Shell：启动项按 efi_fv_guid 装载本程序，它把固件卷里的 Shell 接到 ACM
+   # 终端上，屏幕不参与这条通道
+   Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.inf
++
++  # UFS 探针：在 Shell 里查寄存器窗口的 GCD 登记与块设备清单
++  Platform/Huawei/sm8250/Applications/UfsProbe/UfsProbe.inf
+diff --git a/Platform/Huawei/sm8250/dby-w09.fdf.inc b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+--- a/Platform/Huawei/sm8250/dby-w09.fdf.inc
++++ b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+@@ -18,6 +18,9 @@
+ 
+ // 串口调试 Shell：Shell 的输入输出只走 USB ACM 终端，屏幕保持 SimpleInit 的菜单
+ INF Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.inf
+ 
++// UFS 探针：在 Shell 里手动执行，打印寄存器窗口的 GCD 登记与块设备清单
++INF Platform/Huawei/sm8250/Applications/UfsProbe/UfsProbe.inf
++
+ // 文件系统驱动：SimpleInit 读 SD 卡上的 ext4/f2fs 根文件系统
+ FILE DRIVER = 7DDA7772-B8F5-4859-9DBA-0D6F2DBA4AF1 {

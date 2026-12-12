@@ -1,0 +1,52 @@
+diff --git a/Platform/Qualcomm/sm8250/dxe.fdf.inc b/Platform/Qualcomm/sm8250/dxe.fdf.inc
+--- a/Platform/Qualcomm/sm8250/dxe.fdf.inc
++++ b/Platform/Qualcomm/sm8250/dxe.fdf.inc
+@@ -116,13 +116,15 @@
+   FILE DRIVER = 6925fad3-e243-4b69-ad61-3f978c8abc60 {
+     SECTION DXE_DEPEX = Platform/EFI_Binaries/Drivers/sm8250/TzDxe/TzDxe.depex
+     SECTION PE32 = Platform/EFI_Binaries/Drivers/sm8250/TzDxe/TzDxe.efi
+     SECTION UI = "TzDxe"
+   }
+ 
+-  FILE DRIVER = 0d35cd8e-97ea-4f9a-96af-0f0d89f76567 {
+-    SECTION DXE_DEPEX = Platform/EFI_Binaries/Drivers/sm8250/UFSDxe/UFSDxe.depex
+-    SECTION PE32 = Platform/EFI_Binaries/Drivers/sm8250/UFSDxe/UFSDxe.efi
+-    SECTION UI = "UFSDxe"
+-  }
++  // UFS 控制器由 UfsQcomDxe 准备；UIC、UTP 与块设备协议交给 MdeModulePkg 的
++  // UfsPassThruDxe、ScsiBusDxe 与 ScsiDiskDxe，厂商 UFSDxe 不再打进固件。
++  // UfsPassThruDxe 装出 ExtScsiPassThru，ScsiBusDxe 按 LUN 建子句柄，ScsiDiskDxe
++  // 再装出块设备
++  INF MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
++  INF MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
++  INF MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
+ 
+   FILE DRIVER = E43128A8-8692-42B6-8AFA-676158578D18 {
+     SECTION DXE_DEPEX = Platform/EFI_Binaries/Drivers/sm8250/ULogDxe/ULogDxe.depex
+diff --git a/Platform/Huawei/sm8250/dby-w09.dsc b/Platform/Huawei/sm8250/dby-w09.dsc
+--- a/Platform/Huawei/sm8250/dby-w09.dsc
++++ b/Platform/Huawei/sm8250/dby-w09.dsc
+@@ -56,2 +56,10 @@
+   # UFS 探针：在 Shell 里查寄存器窗口的 GCD 登记与块设备清单
+   Platform/Huawei/sm8250/Applications/UfsProbe/UfsProbe.inf
++
++  # UFS 控制器：本驱动准备时钟、电源域、寄存器窗口与 PHY，装出控制器协议；
++  # UIC 与 UTP 由 MdeModulePkg 的 UfsPassThruDxe 完成，ScsiBusDxe 按 LUN 建
++  # 子句柄，ScsiDiskDxe 再装出块设备与分区协议
++  Platform/Huawei/sm8250/Drivers/UfsQcomDxe/UfsQcomDxe.inf
++  MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
++  MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
++  MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
+diff --git a/Platform/Huawei/sm8250/dby-w09.fdf.inc b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+--- a/Platform/Huawei/sm8250/dby-w09.fdf.inc
++++ b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+@@ -22,6 +22,9 @@
+ // UFS 探针：在 Shell 里手动执行，打印寄存器窗口的 GCD 登记与块设备清单
+ INF Platform/Huawei/sm8250/Applications/UfsProbe/UfsProbe.inf
+ 
++// UFS 控制器：准备时钟、电源域、寄存器窗口与 PHY，UIC 与 UTP 交给 UfsPassThruDxe
++INF Platform/Huawei/sm8250/Drivers/UfsQcomDxe/UfsQcomDxe.inf
++
+ // 文件系统驱动：SimpleInit 读 SD 卡上的 ext4/f2fs 根文件系统
+ FILE DRIVER = 7DDA7772-B8F5-4859-9DBA-0D6F2DBA4AF1 {
+   SECTION PE32 = Platform/EFI_Binaries/Drivers/fsdrivers/ext2_aa64.efi

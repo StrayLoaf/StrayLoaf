@@ -3,12 +3,13 @@ new file mode 100644
 index 0000000..c274d4c
 --- /dev/null
 +++ b/Platform/Huawei/sm8250/Library/dby-w09/PlatformMemoryMapLib/PlatformMemoryMapLib.c
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,78 @@
 +#include <Library/BaseLib.h>
 +#include <Library/PlatformMemoryMapLib.h>
 +
 +// DBY-W09 的 DDR 与寄存器映射。取值依据本机 xbl.img 的 uefiplat.cfg，
-+// 与运行期 /proc/iomem 一致；DXE 池与 FD 沿用 edk2-msm sm8250 的布局。
++// UFS 一段按厂商 HWIO 的 base 表补入，uefiplat.cfg 的 RegisterMap 不列它；
++// 其余与运行期 /proc/iomem 一致；DXE 池与 FD 沿用 edk2-msm sm8250 的布局。
 +static ARM_MEMORY_REGION_DESCRIPTOR_EX gDeviceMemoryDescriptorEx[] = {
 +	/* Hypervisor 保留区 */
 +	{"Hypervisor",       0x80000000, 0x00600000, AddMem, SYS_MEM, SYS_MEM_CAP, Reserv, NS_DEVICE},
@@ -55,6 +56,10 @@ index 0000000..c274d4c
 +	{"QUPV3_0_GSI",      0x00900000, 0x000D0000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
 +	{"QUPV3_1_GSI",      0x00A00000, 0x000D0000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
 +	{"PRNG_CFG_PRNG",    0x00790000, 0x00010000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
++	/* UFS：厂商 HWIO 的 base 是 UFS_MEM_UFS_2LANE_REGS，0x1D80000 起 0x20000，控制器
++	   0x1D84000、QMP PHY 0x1D87000 与 ICE 0x1D90000 都在段内；UFSDxe 按模块名
++	   +UFS_MEM_UFS 找到 base 之后整段映射，登记必须与 base 同界，否则映射回 PROTOCOL_ERROR */
++	{"UFS_MEM_UFS",      0x01D80000, 0x00020000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
 +	{"CRYPTO0 CRYPTO",   0x01DC0000, 0x00040000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
 +	{"TCSR_TCSR_REGS",   0x01FC0000, 0x00030000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},
 +	{"GPU_GMU_CX_BLK",   0x02C7D000, 0x00002000, AddDev, MMAP_IO, UNCACHEABLE, MmIO, NS_DEVICE},

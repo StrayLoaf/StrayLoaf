@@ -1,0 +1,848 @@
+diff --git a/Common/edk2/ArmPkg/Library/DefaultExceptionHandlerLib/AArch64/DefaultExceptionHandler.c b/Common/edk2/ArmPkg/Library/DefaultExceptionHandlerLib/AArch64/DefaultExceptionHandler.c
+--- a/Common/edk2/ArmPkg/Library/DefaultExceptionHandlerLib/AArch64/DefaultExceptionHandler.c
++++ b/Common/edk2/ArmPkg/Library/DefaultExceptionHandlerLib/AArch64/DefaultExceptionHandler.c
+@@ -31,6 +31,658 @@ STATIC CHAR8  *gExceptionTypeString[] = {
+ 
+ STATIC BOOLEAN  mRecursiveException;
+ 
++//
++// 平台的内存日志区域，与 Platform/Huawei/sm8250/Library/MemorySerialPortLib 的
++// LOG_REGION_* 同界。该平台的 DEBUG 输出落在这块 32 KiB 的保留内存里，ConOut 只看到
++// 下面那一行异常摘要。BDS 阶段崩溃时 Shell 与 UfsProbe 都起不来，这块区域没有别的读取
++// 通道，所以在异常处理器里把崩溃前的尾部与本次异常自己写出的部分送回 ConOut。
++//
++// 注意：处理器可能在 ConOut 的操作中间被触发，这里重复进入 ConOut 只是为了留下现场，
++// 不保证一定能画完。
++//
++#define PLATFORM_LOG_REGION_BASE   0x9FFF7000ULL
++#define PLATFORM_LOG_REGION_SIZE   0x00008000U
++#define PLATFORM_LOG_REGION_MAGIC  0x53474F4CU
++#define PLATFORM_LOG_TAIL_SIZE     640
++#define PLATFORM_LOG_LINE_SIZE     100
++
++//
++// 调用链最多走这么多级。帧指针写坏时链会指向任意地址，读它就再触发一次异常，而异常
++// 处理器不允许失败，所以每一环先做可判定性检查，级数也设上限。屏幕只有 31 行，级数连同
++// 下文的尾部日志刚好占满一屏。
++//
++#define PLATFORM_FRAME_DEPTH       8
++
++//
++// 帧指针高于当前 SP 的距离上限。正常的栈帧都在 SP 之上不远处，落在窗口外的一律当作
++// 写坏的链。
++//
++#define PLATFORM_STACK_WINDOW      SIZE_1MB
++
++//
++// 同一地址允许列出的映像表项上限。陈旧项会盖住新映像的地址，多列几项才能分辨。
++//
++#define PLATFORM_IMAGE_MATCH_MAX   3
++
++typedef struct {
++  UINT32    Magic;
++  UINT32    Size;
++  UINT64    Written;
++} PLATFORM_LOG_HEADER;
++
++/**
++  取日志区域已写入的字节数。区域未初始化时返回 0，调用方因此不会读到旧数据。
++
++  @return 已写入的日志区域正文长度
++**/
++STATIC
++UINTN
++PlatformLogMark (
++  VOID
++  )
++{
++  PLATFORM_LOG_HEADER  *Header;
++  UINTN                Capacity;
++
++  Header = (PLATFORM_LOG_HEADER *)(UINTN)PLATFORM_LOG_REGION_BASE;
++  if ((Header->Magic != PLATFORM_LOG_REGION_MAGIC) ||
++      (Header->Size != PLATFORM_LOG_REGION_SIZE))
++  {
++    return 0;
++  }
++
++  Capacity = PLATFORM_LOG_REGION_SIZE - sizeof (*Header);
++  return (Header->Written < Capacity) ? (UINTN)Header->Written : Capacity;
++}
++
++/**
++  把一行 ASCII 文本送控制台。
++
++  @param[in]  Text  以 NUL 结尾的 ASCII 行，本函数不保留指针
++**/
++STATIC
++VOID
++PlatformConOut (
++  IN CONST CHAR8  *Text
++  )
++{
++  CHAR16  Line[PLATFORM_LOG_LINE_SIZE + 3];
++  UINTN   Index;
++
++  if ((gST == NULL) || (gST->ConOut == NULL)) {
++    return;
++  }
++
++  for (Index = 0; (Index < PLATFORM_LOG_LINE_SIZE) && (Text[Index] != '\0'); Index++) {
++    Line[Index] = (CHAR16)(UINT8)Text[Index];
++  }
++
++  Line[Index++] = L'\r';
++  Line[Index++] = L'\n';
++  Line[Index]   = L'\0';
++  gST->ConOut->OutputString (gST->ConOut, Line);
++}
++
++/**
++  把一行 ASCII 文本同时送内存日志与控制台。
++
++  两路都要走：内存日志（`SerialPortWrite`）在崩溃之后还能由上一层启动读出来，控制台
++  （`ConOut->OutputString`）当场就能看到。两者都绕开 `AsciiPrint`：它按
++  `PcdUefiLibMaxPrintBufferSize` 调 `AllocatePool`，池一旦已经被破坏就会重新触发异常。
++
++  @param[in]  Text  以 NUL 结尾的 ASCII 行，本函数不保留指针
++**/
++STATIC
++VOID
++PlatformLogOutput (
++  IN CONST CHAR8  *Text
++  )
++{
++  CHAR8  Plain[PLATFORM_LOG_LINE_SIZE + 2];
++  UINTN  Index;
++
++  for (Index = 0; (Index < PLATFORM_LOG_LINE_SIZE) && (Text[Index] != '\0'); Index++) {
++    Plain[Index] = Text[Index];
++  }
++
++  Plain[Index] = '\n';
++  SerialPortWrite ((UINT8 *)Plain, Index + 1);
++  PlatformConOut (Text);
++}
++
++/**
++  把日志正文的 [Start, End) 按行送 ConOut。不可打印字节换成点，超长行截断。
++
++  这一段只送 ConOut，不回写日志区域：日志本身已经写到头了，再回写一份会把后面的寄存器
++  转储挤出去，而寄存器转储正是要看的那一份。
++
++  @param[in]  Start  起点，相对日志正文
++  @param[in]  End    终点，相对日志正文
++**/
++STATIC
++VOID
++PlatformLogPrint (
++  IN UINTN  Start,
++  IN UINTN  End
++  )
++{
++  CONST UINT8  *Data;
++  CHAR8        Line[PLATFORM_LOG_LINE_SIZE + 1];
++  CHAR8        Mark[48];
++  UINTN        Offset;
++  UINTN        Column;
++
++  if ((Start >= End) || (gST == NULL) || (gST->ConOut == NULL)) {
++    return;
++  }
++
++  Data = (CONST UINT8 *)(UINTN)PLATFORM_LOG_REGION_BASE + sizeof (PLATFORM_LOG_HEADER);
++  AsciiSPrint (Mark, sizeof (Mark), "--- platform log %u..%u ---", Start, End);
++  PlatformConOut (Mark);
++
++  Offset = Start;
++  while (Offset < End) {
++    Column = 0;
++    while ((Offset < End) && (Data[Offset] != '\n') && (Column < PLATFORM_LOG_LINE_SIZE)) {
++      Line[Column] = (CHAR8)Data[Offset];
++      if ((Line[Column] < ' ') || (Line[Column] > '~')) {
++        Line[Column] = '.';
++      }
++
++      Column++;
++      Offset++;
++    }
++
++    while ((Offset < End) && (Data[Offset] != '\n')) {
++      Offset++;
++    }
++
++    Offset++;
++    Line[Column] = '\0';
++    PlatformConOut (Line);
++  }
++}
++
++/**
++  把 GUID 按文本顺序写成 36 个字符的 ASCII，不带花括号。
++
++  @param[in]   Guid  GUID
++  @param[out]  Text  至少 37 字节的缓冲
++**/
++STATIC
++VOID
++PlatformFormatGuid (
++  IN  EFI_GUID  *Guid,
++  OUT CHAR8     *Text
++  )
++{
++  STATIC CONST CHAR8  Hex[] = "0123456789abcdef";
++  UINT8               Bytes[16];
++  UINTN               Index;
++  UINTN               Column;
++
++  // 先把三个多字节字段按文本顺序摊成字节，后面统一按字节输出
++  Bytes[0] = (UINT8)(Guid->Data1 >> 24);
++  Bytes[1] = (UINT8)(Guid->Data1 >> 16);
++  Bytes[2] = (UINT8)(Guid->Data1 >> 8);
++  Bytes[3] = (UINT8)Guid->Data1;
++  Bytes[4] = (UINT8)(Guid->Data2 >> 8);
++  Bytes[5] = (UINT8)Guid->Data2;
++  Bytes[6] = (UINT8)(Guid->Data3 >> 8);
++  Bytes[7] = (UINT8)Guid->Data3;
++  for (Index = 0; Index < 8; Index++) {
++    Bytes[8 + Index] = Guid->Data4[Index];
++  }
++
++  Column = 0;
++  for (Index = 0; Index < 16; Index++) {
++    if ((Index == 4) || (Index == 6) || (Index == 8) || (Index == 10)) {
++      Text[Column++] = '-';
++    }
++
++    Text[Column++] = Hex[Bytes[Index] >> 4];
++    Text[Column++] = Hex[Bytes[Index] & 0x0f];
++  }
++
++  Text[Column] = '\0';
++}
++
++/**
++  在 DxeCore 的调试映像表里找地址所属的映像，返回第 Index 个命中项之外的下一项。
++
++  这里不走上游的 `GetImageName`：它取 PE/COFF 的 CodeView 目录，而本固件的 RELEASE 产物
++  不带调试目录，它总是返回 NULL，连映像基址都拿不到。同一个表里的 `LoadedImage` 一定有
++  基址与 `FilePath`，后者的末节点是固件卷文件名 GUID，与 INF 的 `FILE_GUID` 一致，因此
++  按 GUID 就能查到是哪个驱动。
++
++  扫描从 `Start` 项开始，命中多项时逐项返回：表里的陈旧项可能盖住新映像的地址，只取
++  第一项会把调用地址算到别的映像头上去。
++
++  @param[in]   Start      起始项
++  @param[in]   Address    待查地址
++  @param[out]  Next       下一个要扫的项，扫完时等于 TableSize
++  @param[out]  ImageBase  命中项的加载基址
++  @param[out]  ImageSize  命中项的映像大小
++  @param[out]  ImageName  固件卷文件名 GUID，取不到时为 NULL
++
++  @retval TRUE   找到一项
++  @retval FALSE  没有更多命中项
++**/
++STATIC
++BOOLEAN
++PlatformImageOf (
++  IN  UINTN      Start,
++  IN  UINTN      Address,
++  OUT UINTN      *Next,
++  OUT UINTN      *ImageBase,
++  OUT UINTN      *ImageSize,
++  OUT EFI_GUID   **ImageName
++  )
++{
++  EFI_DEBUG_IMAGE_INFO_TABLE_HEADER  *Header;
++  EFI_DEBUG_IMAGE_INFO               *Info;
++  EFI_LOADED_IMAGE_PROTOCOL          *Loaded;
++  EFI_DEVICE_PATH_PROTOCOL           *Node;
++  UINTN                              NodeLength;
++  UINTN                              Index;
++
++  *Next      = Start;
++  *ImageBase = 0;
++  *ImageSize = 0;
++  *ImageName = NULL;
++
++  if (EFI_ERROR (
++        EfiGetSystemConfigurationTable (&gEfiDebugImageInfoTableGuid, (VOID **)&Header)
++        ))
++  {
++    return FALSE;
++  }
++
++  if ((Header == NULL) || (Header->EfiDebugImageInfoTable == NULL)) {
++    return FALSE;
++  }
++
++  for (Index = Start; Index < Header->TableSize; Index++) {
++    Info = &Header->EfiDebugImageInfoTable[Index];
++    if ((Info->NormalImage == NULL) ||
++        (Info->NormalImage->ImageInfoType != EFI_DEBUG_IMAGE_INFO_TYPE_NORMAL))
++    {
++      continue;
++    }
++
++    Loaded = Info->NormalImage->LoadedImageProtocolInstance;
++    if ((Loaded == NULL) || (Loaded->ImageBase == NULL)) {
++      continue;
++    }
++
++    if ((Address < (UINTN)Loaded->ImageBase) ||
++        (Address >= (UINTN)Loaded->ImageBase + Loaded->ImageSize))
++    {
++      continue;
++    }
++
++    *Next        = Index + 1;
++    *ImageBase   = (UINTN)Loaded->ImageBase;
++    *ImageSize   = (UINTN)Loaded->ImageSize;
++
++    for (Node = Loaded->FilePath; Node != NULL; ) {
++      if ((Node->Type == END_DEVICE_PATH_TYPE) &&
++          (Node->SubType == END_ENTIRE_DEVICE_PATH_SUBTYPE))
++      {
++        break;
++      }
++
++      // 设备路径节点的长度是两字节小端数组，不是在结构体里展平的字段
++      NodeLength = (UINTN)Node->Length[0] | ((UINTN)Node->Length[1] << 8);
++      if (NodeLength < sizeof (EFI_DEVICE_PATH_PROTOCOL)) {
++        break;
++      }
++
++      if ((Node->Type == MEDIA_DEVICE_PATH) && (Node->SubType == MEDIA_PIWG_FW_FILE_DP)) {
++        *ImageName = &((MEDIA_FW_VOL_FILEPATH_DEVICE_PATH *)Node)->FvFileName;
++        break;
++      }
++
++      Node = (EFI_DEVICE_PATH_PROTOCOL *)((UINT8 *)Node + NodeLength);
++    }
++
++    return TRUE;
++  }
++
++  *Next = Header->TableSize;
++  return FALSE;
++}
++
++/**
++  判断地址是否落在某个已加载映像之内，供读指令字之前做范围检查。
++
++  @param[in]  Address  地址
++
++  @retval TRUE   地址属于已加载映像
++  @retval FALSE  否则
++**/
++STATIC
++BOOLEAN
++PlatformIsImageAddress (
++  IN UINTN  Address
++  )
++{
++  UINTN     Start;
++  UINTN     ImageBase;
++  UINTN     ImageSize;
++  EFI_GUID  *ImageName;
++
++  Start = 0;
++  return PlatformImageOf (Start, Address, &Start, &ImageBase, &ImageSize, &ImageName);
++}
++
++/**
++  输出地址所属的每一个映像：名字、偏移与映像大小。
++
++  同一地址命中多项时每项各占一行。表项陈旧或映像大小登记有误时，这里能直接看出来。
++
++  @param[in]  Label    行首标签，例如 PC、LR、#3
++  @param[in]  Address  地址
++**/
++STATIC
++VOID
++PlatformAddressLine (
++  IN CONST CHAR8  *Label,
++  IN UINTN         Address
++  )
++{
++  CHAR8     Line[PLATFORM_LOG_LINE_SIZE + 1];
++  CHAR8     Guid[37];
++  UINTN     Start;
++  UINTN     ImageBase;
++  UINTN     ImageSize;
++  UINTN     Hits;
++  EFI_GUID  *ImageName;
++
++  Hits  = 0;
++  Start = 0;
++  while (PlatformImageOf (Start, Address, &Start, &ImageBase, &ImageSize, &ImageName)) {
++    if (ImageName != NULL) {
++      PlatformFormatGuid (ImageName, Guid);
++      AsciiSPrint (
++        Line,
++        sizeof (Line),
++        "%a 0x%016lx %a+0x%lx size 0x%lx",
++        Label,
++        Address,
++        Guid,
++        Address - ImageBase,
++        ImageSize
++        );
++    } else {
++      AsciiSPrint (
++        Line,
++        sizeof (Line),
++        "%a 0x%016lx 0x%016lx+0x%lx size 0x%lx",
++        Label,
++        Address,
++        ImageBase,
++        Address - ImageBase,
++        ImageSize
++        );
++    }
++
++    PlatformLogOutput (Line);
++    Hits++;
++    if (Hits >= PLATFORM_IMAGE_MATCH_MAX) {
++      return;
++    }
++  }
++
++  if (Hits == 0) {
++    AsciiSPrint (Line, sizeof (Line), "%a 0x%016lx", Label, Address);
++    PlatformLogOutput (Line);
++  }
++}
++
++/**
++  把异常综合征与出错地址译成一行说明。
++
++  EC 区分指令中止与数据中止，数据中止的 DFSC 区分地址翻译缺失、权限与外部中止。
++  寄存器转储可能因为后续再触发一次异常而丢掉，这一行因此放在最前面。
++
++  @param[in]   Esr       异常综合征
++  @param[in]   Far       出错地址
++  @param[out]  Text      至少 PLATFORM_LOG_LINE_SIZE + 1 字节的缓冲
++**/
++STATIC
++VOID
++PlatformDescribeFault (
++  IN  UINT32  Esr,
++  IN  UINT64  Far,
++  OUT CHAR8   *Text
++  )
++{
++  CONST CHAR8  *Kind;
++  CONST CHAR8  *Cause;
++  UINT32       Dfsc;
++
++  switch (Esr >> 26) {
++    case 0x20:
++      Kind = "instruction abort EL1";
++      break;
++    case 0x21:
++      Kind = "instruction abort same EL";
++      break;
++    case 0x24:
++      Kind = "data abort EL1";
++      break;
++    case 0x25:
++      Kind = "data abort same EL";
++      break;
++    case 0x22:
++      Kind = "PC alignment fault";
++      break;
++    case 0x23:
++      Kind = "SP alignment fault";
++      break;
++    case 0x26:
++      Kind = "SP alignment fault same EL";
++      break;
++    default:
++      Kind = "other synchronous exception";
++      break;
++  }
++
++  Dfsc = Esr & 0x3f;
++  switch (Dfsc) {
++    case 0x04:
++    case 0x05:
++    case 0x06:
++    case 0x07:
++      Cause = "translation fault";
++      break;
++    case 0x09:
++    case 0x0a:
++    case 0x0b:
++      Cause = "access flag fault";
++      break;
++    case 0x0d:
++    case 0x0e:
++    case 0x0f:
++      Cause = "permission fault";
++      break;
++    case 0x10:
++      Cause = "synchronous external abort";
++      break;
++    case 0x21:
++      Cause = "alignment fault";
++      break;
++    case 0x30:
++      Cause = "TLB conflict";
++      break;
++    default:
++      Cause = "see DFSC";
++      break;
++  }
++
++  AsciiSPrint (
++    Text,
++    PLATFORM_LOG_LINE_SIZE + 1,
++    "%a, DFSC 0x%02x %a, FAR 0x%016lx",
++    Kind,
++    Dfsc,
++    Cause,
++    Far
++    );
++}
++
++/**
++  打印取指地址、返回地址与 FP 链。
++
++  上游把这段留在 `DEBUG_CODE` 里，并且逐级读 `Fp[0]` 不做校验；`PcdDebugPropertyMask`
++  带上 `DEBUG_CODE_ENABLED` 时那段会真的执行，链一旦写坏就会在转储寄存器之前再触发
++  一次异常，现场因此什么都留不下。这里无条件打印，每级先做可判定性检查，并且放在寄存器
++  转储之前：即使后面再出一次异常，链已经写到屏幕与日志里。
++
++  @param[in]  Context  异常现场的 AArch64 上下文
++**/
++STATIC
++VOID
++PlatformPrintCallChain (
++  IN EFI_SYSTEM_CONTEXT_AARCH64  *Context
++  )
++{
++  CHAR8   Line[PLATFORM_LOG_LINE_SIZE + 1];
++  CHAR8   Label[8];
++  UINT64  *Frame;
++  UINT64  *Next;
++  UINT32  *Words;
++  UINTN   Depth;
++
++  PlatformDescribeFault ((UINT32)Context->ESR, Context->FAR, Line);
++  PlatformLogOutput (Line);
++
++  AsciiSPrint (
++    Line,
++    sizeof (Line),
++    "ESR 0x%08lx EC 0x%02lx ISS 0x%06lx SPSR 0x%08lx",
++    Context->ESR,
++    (Context->ESR >> 26) & 0x3f,
++    Context->ESR & 0x00ffffff,
++    Context->SPSR
++    );
++  PlatformLogOutput (Line);
++
++  PlatformAddressLine ("PC", (UINTN)Context->ELR);
++  PlatformAddressLine ("LR", (UINTN)Context->LR);
++  AsciiSPrint (
++    Line,
++    sizeof (Line),
++    "SP 0x%016lx FP 0x%016lx X0 0x%016lx X1 0x%016lx",
++    Context->SP,
++    Context->FP,
++    Context->X0,
++    Context->X1
++    );
++  PlatformLogOutput (Line);
++
++  //
++  // 取指地址上的四个字。PC 落在数据段时，这里能看到 CPU 实际要执行的字节，
++  // 与固件文件对不上就说明当时执行的不是这份映像，或跳转目标本身已经写坏。
++  //
++  if (PlatformIsImageAddress ((UINTN)Context->ELR)) {
++    Words = (UINT32 *)(UINTN)Context->ELR;
++    AsciiSPrint (
++      Line,
++      sizeof (Line),
++      "ELR words %08x %08x %08x %08x",
++      Words[0],
++      Words[1],
++      Words[2],
++      Words[3]
++      );
++    PlatformLogOutput (Line);
++  }
++
++  //
++  // 调用约定把参数与局部变量存在 X19..X28 里，寄存器转储可能因日志容量截断，
++  // 这几行直接送控制台
++  //
++  AsciiSPrint (
++    Line,
++    sizeof (Line),
++    "X8..X11 0x%lx 0x%lx 0x%lx 0x%lx",
++    Context->X8,
++    Context->X9,
++    Context->X10,
++    Context->X11
++    );
++  PlatformLogOutput (Line);
++  AsciiSPrint (
++    Line,
++    sizeof (Line),
++    "X12..X15 0x%lx 0x%lx 0x%lx 0x%lx",
++    Context->X12,
++    Context->X13,
++    Context->X14,
++    Context->X15
++    );
++  PlatformLogOutput (Line);
++  AsciiSPrint (
++    Line,
++    sizeof (Line),
++    "X19..X22 0x%lx 0x%lx 0x%lx 0x%lx",
++    Context->X19,
++    Context->X20,
++    Context->X21,
++    Context->X22
++    );
++  PlatformLogOutput (Line);
++  AsciiSPrint (
++    Line,
++    sizeof (Line),
++    "X23..X26 0x%lx 0x%lx 0x%lx 0x%lx",
++    Context->X23,
++    Context->X24,
++    Context->X25,
++    Context->X26
++    );
++  PlatformLogOutput (Line);
++  AsciiSPrint (
++    Line,
++    sizeof (Line),
++    "X27 0x%lx X28 0x%lx FP 0x%lx LR 0x%lx",
++    Context->X27,
++    Context->X28,
++    Context->FP,
++    Context->LR
++    );
++  PlatformLogOutput (Line);
++
++  Frame = (UINT64 *)(UINTN)Context->FP;
++  for (Depth = 0; Depth < PLATFORM_FRAME_DEPTH; Depth++) {
++    if ((Frame == NULL) || ((((UINTN)Frame) & 0x07) != 0)) {
++      break;
++    }
++
++    //
++    // 帧只可能在当前 SP 之上的一小段里。低于 SP、未对齐或出了窗口的都说明链已经写坏，
++    // 继续读会把异常处理器再打一次。
++    //
++    if (((UINTN)Frame < (UINTN)Context->SP) ||
++        (((UINTN)Frame - (UINTN)Context->SP) >= PLATFORM_STACK_WINDOW))
++    {
++      break;
++    }
++
++    AsciiSPrint (Label, sizeof (Label), "#%u", Depth);
++    PlatformAddressLine (Label, (UINTN)Frame[1]);
++
++    Next = (UINT64 *)(UINTN)Frame[0];
++    if (((UINTN)Next <= (UINTN)Frame) || ((((UINTN)Next) & 0x07) != 0)) {
++      break;
++    }
++
++    Frame = Next;
++  }
++}
++
+ CHAR8 *
+ GetImageName (
+   IN  UINTN  FaultAddress,
+@@ -189,8 +841,8 @@ DefaultExceptionHandler (
+   )
+ {
+   CHAR8  Buffer[100];
+-  UINTN  CharCount;
+   INT32  Offset;
++  UINTN  LogMark;
+ 
+   if (mRecursiveException) {
+     STATIC CHAR8 CONST  Message[] = "\nRecursive exception occurred while dumping the CPU state\n";
+@@ -205,25 +857,87 @@ DefaultExceptionHandler (
+ 
+   mRecursiveException = TRUE;
+ 
+-  CharCount = AsciiSPrint (Buffer, sizeof (Buffer), "\n\n%a Exception at 0x%016lx\n", gExceptionTypeString[ExceptionType], SystemContext.SystemContextAArch64->ELR);
+-  SerialPortWrite ((UINT8 *)Buffer, CharCount);
+-  if (gST->ConOut != NULL) {
+-    AsciiPrint (Buffer);
+-  }
++  //
++  // 记录异常开始写日志前的写入位置：驱动日志在此之前，本次异常的寄存器转储在此之后
++  //
++  LogMark = PlatformLogMark ();
++
++  //
++  // 摘要走与日志同一路输出：`AsciiPrint` 会为格式化结果分配池块，而池正好可能是被破坏
++  // 的那一处，第二次异常就出在这里。
++  //
++  AsciiSPrint (
++    Buffer,
++    sizeof (Buffer),
++    "\n=== %a exception ===",
++    gExceptionTypeString[ExceptionType]
++    );
++  PlatformLogOutput (Buffer);
++
++  PlatformPrintCallChain (SystemContext.SystemContextAArch64);
++
++  //
++  // 异常类别与故障地址：指令中止与数据中止在这里分开，来自哪一级异常也在这里看
++  //
++  AsciiSPrint (
++    Buffer,
++    sizeof (Buffer),
++    "ESR 0x%08lx EC 0x%02lx FAR 0x%016lx",
++    (UINTN)SystemContext.SystemContextAArch64->ESR,
++    (UINTN)((SystemContext.SystemContextAArch64->ESR >> 26) & 0x3f),
++    SystemContext.SystemContextAArch64->FAR
++    );
++  PlatformLogOutput (Buffer);
++
++  //
++  // 前八个参数寄存器：间接调用与指针解引用都从这里取目标
++  //
++  AsciiSPrint (
++    Buffer,
++    sizeof (Buffer),
++    "X0 0x%016lx X1 0x%016lx X2 0x%016lx X3 0x%016lx",
++    SystemContext.SystemContextAArch64->X0,
++    SystemContext.SystemContextAArch64->X1,
++    SystemContext.SystemContextAArch64->X2,
++    SystemContext.SystemContextAArch64->X3
++    );
++  PlatformLogOutput (Buffer);
++  AsciiSPrint (
++    Buffer,
++    sizeof (Buffer),
++    "X4 0x%016lx X5 0x%016lx X6 0x%016lx X7 0x%016lx",
++    SystemContext.SystemContextAArch64->X4,
++    SystemContext.SystemContextAArch64->X5,
++    SystemContext.SystemContextAArch64->X6,
++    SystemContext.SystemContextAArch64->X7
++    );
++  PlatformLogOutput (Buffer);
++
++  //
++  // 崩溃前的最后一段驱动日志。寄存器转储只走 DEBUG 通道，ConOut 上看不到，能看的现场
++  // 都在上面几行里，这里只补驱动自己写到崩前的那一段
++  //
++  PlatformLogPrint (
++    (LogMark > PLATFORM_LOG_TAIL_SIZE) ? (LogMark - PLATFORM_LOG_TAIL_SIZE) : 0,
++    LogMark
++    );
+ 
+   DEBUG_CODE_BEGIN ();
+-  CHAR8   *Pdb, *PrevPdb;
+-  UINTN   ImageBase;
+-  UINTN   PeCoffSizeOfHeader;
+-  UINT64  *Fp;
+-  UINT64  RootFp[2];
+-  UINTN   Idx;
+-
+-  PrevPdb = Pdb = GetImageName (SystemContext.SystemContextAArch64->ELR, &ImageBase, &PeCoffSizeOfHeader);
++  CHAR8  *Pdb;
++  UINTN  ImageBase;
++  UINTN  PeCoffSizeOfHeader;
++
++  //
++  // 上游在这里逐级读 `Fp[0]` 输出 FP 链，读之前不做任何校验。`PcdDebugPropertyMask`
++  // 带上 `DEBUG_CODE_ENABLED` 时这段会真的跑，链一旦写坏，就会在转储寄存器之前再触发
++  // 一次异常，现场连一个寄存器都留不下。调用链改由 `PlatformPrintCallChain()` 在前
++  // 面输出，这里只留一行取指地址。
++  //
++  Pdb = GetImageName (SystemContext.SystemContextAArch64->ELR, &ImageBase, &PeCoffSizeOfHeader);
+   if (Pdb != NULL) {
+     DEBUG ((
+       DEBUG_ERROR,
+-      "PC 0x%012lx (0x%012lx+0x%08x) [ 0] %a\n",
++      "PC 0x%012lx (0x%012lx+0x%08x) %a\n",
+       SystemContext.SystemContextAArch64->ELR,
+       ImageBase,
+       SystemContext.SystemContextAArch64->ELR - ImageBase,
+@@ -233,53 +947,6 @@ DefaultExceptionHandler (
+     DEBUG ((DEBUG_ERROR, "PC 0x%012lx\n", SystemContext.SystemContextAArch64->ELR));
+   }
+ 
+-  if ((UINT64 *)SystemContext.SystemContextAArch64->FP != 0) {
+-    Idx = 0;
+-
+-    RootFp[0] = ((UINT64 *)SystemContext.SystemContextAArch64->FP)[0];
+-    RootFp[1] = ((UINT64 *)SystemContext.SystemContextAArch64->FP)[1];
+-    if (RootFp[1] != SystemContext.SystemContextAArch64->LR) {
+-      RootFp[0] = SystemContext.SystemContextAArch64->FP;
+-      RootFp[1] = SystemContext.SystemContextAArch64->LR;
+-    }
+-
+-    for (Fp = RootFp; Fp[0] != 0; Fp = (UINT64 *)Fp[0]) {
+-      Pdb = GetImageName (Fp[1], &ImageBase, &PeCoffSizeOfHeader);
+-      if (Pdb != NULL) {
+-        if (Pdb != PrevPdb) {
+-          Idx++;
+-          PrevPdb = Pdb;
+-        }
+-
+-        DEBUG ((
+-          DEBUG_ERROR,
+-          "PC 0x%012lx (0x%012lx+0x%08x) [% 2d] %a\n",
+-          Fp[1],
+-          ImageBase,
+-          Fp[1] - ImageBase,
+-          Idx,
+-          BaseName (Pdb)
+-          ));
+-      } else {
+-        DEBUG ((DEBUG_ERROR, "PC 0x%012lx\n", Fp[1]));
+-      }
+-    }
+-
+-    PrevPdb = Pdb = GetImageName (SystemContext.SystemContextAArch64->ELR, &ImageBase, &PeCoffSizeOfHeader);
+-    if (Pdb != NULL) {
+-      DEBUG ((DEBUG_ERROR, "\n[ 0] %a\n", Pdb));
+-    }
+-
+-    Idx = 0;
+-    for (Fp = RootFp; Fp[0] != 0; Fp = (UINT64 *)Fp[0]) {
+-      Pdb = GetImageName (Fp[1], &ImageBase, &PeCoffSizeOfHeader);
+-      if ((Pdb != NULL) && (Pdb != PrevPdb)) {
+-        DEBUG ((DEBUG_ERROR, "[% 2d] %a\n", ++Idx, Pdb));
+-        PrevPdb = Pdb;
+-      }
+-    }
+-  }
+-
+   DEBUG_CODE_END ();
+ 
+   DEBUG ((DEBUG_ERROR, "\n  X0 0x%016lx   X1 0x%016lx   X2 0x%016lx   X3 0x%016lx\n", SystemContext.SystemContextAArch64->X0, SystemContext.SystemContextAArch64->X1, SystemContext.SystemContextAArch64->X2, SystemContext.SystemContextAArch64->X3));
+@@ -317,7 +984,7 @@ DefaultExceptionHandler (
+   DescribeExceptionSyndrome (SystemContext.SystemContextAArch64->ESR);
+ 
+   DEBUG ((DEBUG_ERROR, "\nStack dump:\n"));
+-  for (Offset = -256; Offset < 256; Offset += 32) {
++  for (Offset = 0; Offset < 512; Offset += 32) {
+     DEBUG ((
+       DEBUG_ERROR,
+       "%c %013lx: %016lx %016lx %016lx %016lx\n",
+@@ -330,6 +997,10 @@ DefaultExceptionHandler (
+       ));
+   }
+ 
++  //
++  // 寄存器转储就此结束。它只进内存日志：ConOut 已经在上面的几行里给出现场，而把 4 KiB
++  // 再送一遍虚拟控制台既挤走屏幕上的调用链，也多一次在坏堆上出错的机会。
++  //
+   ASSERT (FALSE);
+   CpuDeadLoop ();
+ }

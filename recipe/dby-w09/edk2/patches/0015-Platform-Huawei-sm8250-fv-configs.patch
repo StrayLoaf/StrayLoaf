@@ -1,0 +1,31 @@
+diff --git a/Platform/Huawei/sm8250/dby-w09.fdf.inc b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+--- a/Platform/Huawei/sm8250/dby-w09.fdf.inc
++++ b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+@@ -78,3 +78,27 @@
+   SECTION PE32 = Platform/EFI_Binaries/Drivers/sm8250/ChargerExDxe/ChargerExDxe.efi
+   SECTION UI = "ChargerExDxe"
+ }
++
++// 运行时配置档：厂商栈按 UI 名从固件卷里取这几个 FREEFORM 文件，loader 枚举全部固件卷
++// 句柄，读每个文件的 UI 节比对名字，命中后取 RAW 节。本机 xbl.img 的 DXE 固件卷里有这
++// 四项，缺 SecParti.cfg 时 UFSDxe 的 ConfigStorPartitions 在 OpenParser failed 处失败。
++// 四项都按厂商 GUID 与 UI 名打包，其余三项的读取方尚未打进本固件。
++FILE FREEFORM = a1e235de-e825-4591-9623-c43175811826 {
++  SECTION RAW = Platform/EFI_Binaries/Configs/sm8250/SecParti.cfg
++  SECTION UI = "SecParti.cfg"
++}
++
++FILE FREEFORM = 21e9bdd9-6c3f-4f10-84a5-bbec322741f1 {
++  SECTION RAW = Platform/EFI_Binaries/Configs/sm8250/uefipil.cfg
++  SECTION UI = "uefipil.cfg"
++}
++
++FILE FREEFORM = 45fe4b7c-150c-45da-a021-4beb2048ec6f {
++  SECTION RAW = Platform/EFI_Binaries/Configs/sm8250/QcomChargerCfg.cfg
++  SECTION UI = "QcomChargerCfg.cfg"
++}
++
++FILE FREEFORM = f780c779-dd7c-47cd-bd1a-5eb414c51704 {
++  SECTION RAW = Platform/EFI_Binaries/Configs/sm8250/BATTERY.PROVISION
++  SECTION UI = "BATTERY.PROVISION"
++}

@@ -1,0 +1,13 @@
+diff --git a/Silicon/Qualcomm/QcomPkg/QcomCommonDsc.inc b/Silicon/Qualcomm/QcomPkg/QcomCommonDsc.inc
+--- a/Silicon/Qualcomm/QcomPkg/QcomCommonDsc.inc
++++ b/Silicon/Qualcomm/QcomPkg/QcomCommonDsc.inc
+@@ -77,8 +77,8 @@
+   gEfiMdePkgTokenSpaceGuid.PcdUefiLibMaxPrintBufferSize|8000
+ !if $(TARGET) == RELEASE
+   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x0e
+-  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000000
++  gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x80000042
+ !else
+   gEfiMdePkgTokenSpaceGuid.PcdDebugPropertyMask|0x0f
+   gEfiMdePkgTokenSpaceGuid.PcdDebugPrintErrorLevel|0x800B05C7
+ !endif

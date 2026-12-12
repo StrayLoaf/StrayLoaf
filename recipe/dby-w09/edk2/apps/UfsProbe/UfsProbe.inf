@@ -1,0 +1,47 @@
+## @file
+#  UFS 探针：打印 UFS 寄存器窗口的 GCD 登记与标准块设备清单，可按路径启动一个驱动并把
+#  入口返回码打出来，也可以直接走 UIC 通道读控制器状态、发链路启动命令。
+#
+#  由 Shell 手动执行，或写进 startup.nsh 自动运行；`uic` 与 `regs` 只读，`uiclink`、
+#  `ufsset` 与 `physet` 会改变控制器与 PHY 的状态。
+#
+#  SPDX-License-Identifier: BSD-2-Clause-Patent
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = UfsProbe
+  FILE_GUID                      = 32d1509f-9865-4498-b77f-855452796ae7
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UfsProbeMain
+
+[Sources]
+  UfsProbe.c
+
+[Packages]
+  MdePkg/MdePkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  Silicon/Qualcomm/QcomPkg/QcomPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DevicePathLib
+  DxeServicesTableLib
+  MemoryAllocationLib
+  PrintLib
+  TimerLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiClockProtocolGuid
+  gEfiDevicePathProtocolGuid
+  gEfiLoadedImageProtocolGuid
+  gEfiSimpleFileSystemProtocolGuid
+  gEdkiiUfsHcPlatformProtocolGuid
+  gEdkiiUfsHostControllerProtocolGuid
+  gQcomPmicVregProtocolGuid

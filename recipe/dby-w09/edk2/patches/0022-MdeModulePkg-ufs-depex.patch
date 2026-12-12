@@ -1,0 +1,32 @@
+diff --git a/Common/edk2/MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf b/Common/edk2/MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
+index 26227132..07926e49 100644
+--- a/Common/edk2/MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
++++ b/Common/edk2/MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
+@@ -71,3 +71,6 @@
+ 
+ [UserExtensions.TianoCore."ExtraFiles"]
+   ScsiDiskExtra.uni
++
++[Depex]
++  gEfiExtScsiPassThruProtocolGuid
+diff --git a/Common/edk2/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf b/Common/edk2/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
+index 92dc2571..1c237eeb 100644
+--- a/Common/edk2/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
++++ b/Common/edk2/MdeModulePkg/Bus/Ufs/UfsPassThruDxe/UfsPassThruDxe.inf
+@@ -58,3 +58,6 @@
+ 
+ [UserExtensions.TianoCore."ExtraFiles"]
+   UfsPassThruExtra.uni
++
++[Depex]
++  gEdkiiUfsHostControllerProtocolGuid
+diff --git a/Common/edk2/MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf b/Common/edk2/MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
+--- a/Common/edk2/MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
++++ b/Common/edk2/MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
+@@ -62,3 +62,6 @@
+ 
+ [UserExtensions.TianoCore."ExtraFiles"]
+   ScsiBusExtra.uni
++
++[Depex]
++  gEfiExtScsiPassThruProtocolGuid

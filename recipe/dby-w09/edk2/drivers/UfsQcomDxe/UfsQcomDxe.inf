@@ -1,0 +1,52 @@
+## @file
+#  SM8250 UFS 主控驱动，接 MdeModulePkg 的 UfsPassThruDxe 使用。
+#
+#  SPDX-License-Identifier: GPL-2.0-only
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = UfsQcomDxe
+  FILE_GUID                      = 7a3c9e14-2f6b-4d18-8a05-9c6e2b7f4d31
+  MODULE_TYPE                    = DXE_DRIVER
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = UfsQcomEntry
+
+[Sources]
+  UfsQcomDxe.c
+  UfsQcomPhy.c
+  UfsQcomPhy.h
+  phy-qcom-qmp-pcs-ufs-v4.h
+  phy-qcom-qmp-qserdes-com-v4.h
+  phy-qcom-qmp-qserdes-txrx-v4.h
+
+[Packages]
+  ArmPkg/ArmPkg.dec
+  MdeModulePkg/MdeModulePkg.dec
+  MdePkg/MdePkg.dec
+  Silicon/Qualcomm/QcomPkg/QcomPkg.dec
+
+[LibraryClasses]
+  ArmLib
+  BaseLib
+  BaseMemoryLib
+  CacheMaintenanceLib
+  DebugLib
+  DxeServicesTableLib
+  IoLib
+  MemoryAllocationLib
+  TimerLib
+  UefiBootServicesTableLib
+  UefiDriverEntryPoint
+  UefiLib
+
+[Protocols]
+  gEdkiiUfsHostControllerProtocolGuid     ## PRODUCES
+  gEdkiiUfsHcPlatformProtocolGuid         ## PRODUCES
+  gEfiClockProtocolGuid                   ## CONSUMES
+  gEfiCpuArchProtocolGuid                 ## CONSUMES
+  gEfiDevicePathProtocolGuid              ## PRODUCES
+
+[Depex]
+  # 时钟由厂商 ClockDxe 提供，它在 Apriori 清单里，早于本驱动启动
+  gEfiClockProtocolGuid

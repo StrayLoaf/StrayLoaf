@@ -1,0 +1,20 @@
+diff --git a/Silicon/Qualcomm/sm8250/Include/Configuration/DeviceConfigurationMap.h b/Silicon/Qualcomm/sm8250/Include/Configuration/DeviceConfigurationMap.h
+--- a/Silicon/Qualcomm/sm8250/Include/Configuration/DeviceConfigurationMap.h
++++ b/Silicon/Qualcomm/sm8250/Include/Configuration/DeviceConfigurationMap.h
+@@ -33,7 +33,7 @@
+ 	{"Sdc2GpioConfigOn", 0x1E92},
+ 	{"SecPagePoolCount", 0x680},
+ 	{"SecurityFlag", 0xC40},
+-	{"SharedIMEMBaseAddr ", 0x146BF000},
++	{"SharedIMEMBaseAddr", 0x146BF000},
+ 	{"ShmBridgememSize", 0xA00000},
+ 	{"UefiMemUseThreshold", 0x77},
+ 	{"UfsSmmuConfigForOtherBootDev", 1},
+diff --git a/Silicon/Qualcomm/sm8250/Library/PlatformPeiLib/PlatformPeiLib.c b/Silicon/Qualcomm/sm8250/Library/PlatformPeiLib/PlatformPeiLib.c
+--- a/Silicon/Qualcomm/sm8250/Library/PlatformPeiLib/PlatformPeiLib.c
++++ b/Silicon/Qualcomm/sm8250/Library/PlatformPeiLib/PlatformPeiLib.c
+@@ -55,3 +55,4 @@
+ 
++  // 名字按 AsciiStriCmp 逐字比对，配置表条目名末尾多一个空格就查不到
+   // Run through each configuration descriptor
+   while (ConfigurationDescriptorEx->Value != 0xFFFFFFFF) {

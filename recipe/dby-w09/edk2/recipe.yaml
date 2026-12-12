@@ -55,6 +55,43 @@ inputs:
              to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.c}
           - {from: apps/SerialShell/SerialShell.inf,
              to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.inf}
+          # UFS 探针：在 Shell 里查寄存器窗口的 GCD 登记与块设备清单；补丁 0014 把它接进
+          # DSC 与 FDF
+          - {from: apps/UfsProbe/UfsProbe.c,
+             to: Platform/Huawei/sm8250/Applications/UfsProbe/UfsProbe.c}
+          - {from: apps/UfsProbe/UfsProbe.inf,
+             to: Platform/Huawei/sm8250/Applications/UfsProbe/UfsProbe.inf}
+          # UFS 控制器：自写驱动准备时钟、电源域、寄存器窗口与 QMP PHY，装出控制器协议，
+          # UIC 与 UTP 交给 MdeModulePkg 的 UfsPassThruDxe；链路建立之后由平台协议的
+          # PostLinkStartup 回调把档位从 PWM-G1 换到 HS 档。PHY 按主线在 G4 档位下的组合
+          # 写基础表与 G4 overlay，并把 PCS 的 TX/RX_HSGEAR_CAPABILITY 写成 4：UniPro 在
+          # 链路启动时按它刷新两侧的 PA_MAXRXHSGEAR，XBL 留下的 3 因此不参与协商。
+          # 同一组动作又以 UfsQcomControl.h 的试验接口开给 UfsProbe：档位、速率序列与
+          # 调优开关都是参数，换一组参数不必重烤固件。换档落在设备初始化之后，由探针重新
+          # 绑定控制器触发，顺序与开机路径一致。补丁 0021 把它接进 DSC 与 FDF，
+          # 并撤掉厂商 UFSDxe
+          - {from: drivers/UfsQcomDxe/UfsQcomDxe.c,
+             to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/UfsQcomDxe.c}
+          - {from: drivers/UfsQcomDxe/UfsQcomDxe.inf,
+             to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/UfsQcomDxe.inf}
+          - {from: drivers/UfsQcomDxe/UfsQcomControl.h,
+             to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/UfsQcomControl.h}
+          - {from: drivers/UfsQcomDxe/UfsQcomPhy.c,
+             to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/UfsQcomPhy.c}
+          - {from: drivers/UfsQcomDxe/UfsQcomPhy.h,
+             to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/UfsQcomPhy.h}
+          - {from: drivers/UfsQcomDxe/phy-qcom-qmp-qserdes-com-v4.h,
+             to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/phy-qcom-qmp-qserdes-com-v4.h}
+          - {from: drivers/UfsQcomDxe/phy-qcom-qmp-qserdes-txrx-v4.h,
+             to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/phy-qcom-qmp-qserdes-txrx-v4.h}
+          - {from: drivers/UfsQcomDxe/phy-qcom-qmp-pcs-ufs-v4.h,
+             to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/phy-qcom-qmp-pcs-ufs-v4.h}
+          # DEBUG 落内存的 SerialPortLib，换掉 FrameBufferSerialPortLib，使 UFS 驱动把
+          # SoC 带走前的日志能跨复位保留；补丁 0020 改 QcomCommonDsc.inc 的引用
+          - {from: library/MemorySerialPortLib/MemorySerialPortLib.c,
+             to: Platform/Huawei/sm8250/Library/MemorySerialPortLib/MemorySerialPortLib.c}
+          - {from: library/MemorySerialPortLib/MemorySerialPortLib.inf,
+             to: Platform/Huawei/sm8250/Library/MemorySerialPortLib/MemorySerialPortLib.inf}
         script: tools/host/qcom/edk2-build.sh
         # UsbfnDwc3Dxe 的厂商 depex 要求 gQcomPmicSmbbProtocolGuid（充电器协议），
         # 而它的 PE32 里没有这个 GUID 的引用，本机 PmicDxe 也不产出该协议；
@@ -70,6 +107,8 @@ inputs:
           # 直接进派发队列，缺的这一项在那里不起作用；移出之后由 depex 决定启动顺序
           - "--add-depex"
           - "UsbConfigDxe=6edc8a6d-2663-43cd-90ff-4621ffd10df5"
+          # UFSDxe 换成开源栈之后，原先为它追加的两条 depex（IOMMU 协议与伪 GUID）
+          # 一并去掉：厂商 UFSDxe 已不参与派发，补丁 0021 把它的 FDF 条目删掉了
         # build.sh 把 WORKSPACE 定成 <OUTDIR>/workspace，固件因此在 workspace/Build 下
         outputs:
           - {from: workspace/Build/dby-w09/RELEASE_CLANG38/FV/SM8250_UEFI.fd,
