@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import time
@@ -334,7 +335,12 @@ def _tarball(
     if not expected and not options.allow_unpinned:
         # 入口已按配方一次列全并终止，执行到这里说明配方在运行中被改过
         raise RecipeError(f"{label} 的 tarball 来源未声明 sha256 或 hash")
-    if target.is_dir() and not options.force:
+    # 解包暂存目录留下来说明上一轮在解包中途退出，目标目录此时可能是半棵树；
+    # 这种情况不算就绪，重新解包一遍
+    staging = layout.ingredient / f".unpack-{label.replace('/', '-')}"
+    if staging.exists():
+        ui.warn(f"{label}: 上一次解包未完成（{staging.name}），重新解包")
+    elif target.is_dir() and not options.force:
         ui.task(f"{label}: 就绪（{human_size(_dir_bytes(target))}）")
         return False
 
@@ -354,31 +360,51 @@ def _tarball(
         if actual != expected:
             raise GlovesError(f"下载的归档哈希不符: {archive}: {actual} != {expected}")
 
-    staging = layout.ingredient / f".unpack-{label.replace('/', '-')}"
     if staging.exists():
-        shutil.rmtree(staging)
+        _remove_tree(staging)
     staging.mkdir(parents=True)
     try:
         _unpack(archive, staging)
     except GlovesError:
-        shutil.rmtree(staging)
+        _remove_tree(staging)
         raise
     except (OSError, tarfile.TarError, ValueError) as exc:
-        shutil.rmtree(staging)
+        _remove_tree(staging)
         raise GlovesError(f"归档解包失败: {archive}: {exc}") from exc
 
     entries = list(staging.iterdir())
     strip_top = bool(spec.get("strip_top", True))
     if target.exists():
-        shutil.rmtree(target)
+        _remove_tree(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     if strip_top and len(entries) == 1 and entries[0].is_dir():
         entries[0].rename(target)
-        shutil.rmtree(staging)
+        _remove_tree(staging)
     else:
         staging.rename(target)
     ui.task(f"{label}: 解包完成 → {target}（{human_size(_dir_bytes(target))}）")
     return True
+
+
+def _remove_tree(path: Path) -> None:
+    """删除目录树，遇到只读目录先补写权限。
+
+    归档里的目录可能不带写权限（``etc/ca-certificates/extracted/cadir`` 一类的 0555），
+    而删除子项需要父目录可写。失败项与其父目录都补上属主写权限再重试；属主不是当前
+    用户时重试会再次失败，错误照常上抛。
+    """
+
+    def retry(function, target: str, error: BaseException) -> None:
+        if not isinstance(error, PermissionError):
+            raise error
+        for candidate in (Path(target).parent, Path(target)):
+            try:
+                os.chmod(candidate, stat.S_IRWXU)
+            except OSError:
+                continue
+        function(target)
+
+    shutil.rmtree(path, onexc=retry)
 
 
 def _archive_suffix(url: str) -> str:

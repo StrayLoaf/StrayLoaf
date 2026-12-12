@@ -393,6 +393,73 @@ inputs:
     assert link.readlink() == Path("/run/systemd/resolve/stub-resolv.conf")
 
 
+def test_tarball_强制同步删除只读目录(tmp_path: Path) -> None:
+    """归档里有 0555 目录：删除其中子项需要父目录可写，强制同步时先补权限再删。"""
+    archive = tmp_path / "repos" / "pkg-1.0.tar.gz"
+    archive.parent.mkdir(parents=True)
+    with tarfile.open(archive, "w:gz") as bundle:
+        directory = tarfile.TarInfo("pkg-1.0/anchors")
+        directory.type = tarfile.DIRTYPE
+        directory.mode = 0o555
+        bundle.addfile(directory)
+        certificate = tarfile.TarInfo("pkg-1.0/anchors/demo.pem")
+        certificate.size = 0
+        certificate.mode = 0o444
+        bundle.addfile(certificate)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    recipe(
+        tmp_path,
+        f"""hardware: {{kernel_flavor: mainline, libc: glibc}}
+inputs:
+  ingredient:
+    uboot:
+      version: "1.0"
+      source: tarball
+      url: file://{archive}
+      sha256: {digest}
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 0
+    assert fetch(tmp_path, "--force") == 0
+    assert (tmp_path / "ingredient/uboot/1.0/anchors/demo.pem").is_file()
+
+
+def test_tarball_残留暂存目录时重新解包(tmp_path: Path) -> None:
+    """上次解包中途退出时，目标目录可能只有半棵树；暂存目录还在就不算就绪。"""
+    source = tmp_path / "repos" / "pkg-1.0"
+    write(source, "version.txt", "tarball\n")
+    archive = tmp_path / "repos" / "pkg-1.0.tar.gz"
+    with tarfile.open(archive, "w:gz") as bundle:
+        bundle.add(source, arcname="pkg-1.0")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    recipe(
+        tmp_path,
+        f"""hardware: {{kernel_flavor: mainline, libc: glibc}}
+inputs:
+  ingredient:
+    uboot:
+      version: "1.0"
+      source: tarball
+      url: file://{archive}
+      sha256: {digest}
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 0
+    # 模拟中断：目标树只剩一部分，暂存目录留着
+    (tmp_path / "ingredient/uboot/1.0/version.txt").unlink()
+    staging = tmp_path / "ingredient/.unpack-ingredient-uboot-1.0"
+    write(staging, "version.txt", "half\n")
+    assert fetch(tmp_path) == 0
+    assert (tmp_path / "ingredient/uboot/1.0/version.txt").read_text(encoding="utf-8") == (
+        "tarball\n"
+    )
+    assert not staging.exists()
+
+
 def test_tarball_用_hash_字段校验任意算法(tmp_path: Path) -> None:
     source = tmp_path / "repos" / "pkg-1.0"
     write(source, "version.txt", "tarball\n")
