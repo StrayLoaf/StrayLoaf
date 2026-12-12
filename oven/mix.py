@@ -25,6 +25,7 @@ from gloves.ui import Ui
 
 from . import apk as apk_mod
 from . import crumb as crumb_mod
+from . import dkms as dkms_mod
 from . import kmi as kmi_mod
 from . import modules as modules_mod
 from . import rootfs as rootfs_mod
@@ -74,6 +75,8 @@ def run(
             return True
 
         units = _build_units(recipe)
+        # 树外包的跨原料约束在开工之前核对：内核角色必须存在，包目录与补丁拼写错误也不拖到编译
+        dkms_mod.declared(recipe)
         if recipe.hal == "prebuilt":
             ui.info("构建途径 prebuilt：自编 HAL 用预制产物，不在 AOSP 树里编译")
         if not units and spec is None and not _has_prebuilt(recipe):
@@ -333,6 +336,13 @@ def _unit_sources(layout: Layout, recipe: Recipe, spec: dict) -> dict[str, str]:
     if isinstance(script, str):
         # 索引取配方里的写法而不是解析后的绝对路径，指纹与仓库位置无关
         sources[f"script/{script}"] = sha256_file(resolve_repo_file(layout, recipe, script))
+    dkms = spec.get("dkms")
+    if isinstance(dkms, dict):
+        # 树外包把板级补丁叠在取来的源码上：补丁内容变了，模块必须重编
+        patterns = dkms.get("patches") or []
+        for pattern in [patterns] if isinstance(patterns, str) else patterns:
+            for patch in sorted(recipe.path.parent.glob(str(pattern))):
+                sources[f"patch/{patch.name}"] = sha256_file(patch)
     return sources
 
 
@@ -357,6 +367,12 @@ def _unit_digest(
     sources = _unit_sources(layout, recipe, spec)
     if sources:
         payload["sources"] = sources
+    # 树外包的源码从内核原料的 prepare 产物里取，那棵树变了就要重编
+    dkms = spec.get("dkms")
+    if isinstance(dkms, dict):
+        kernel = dkms.get("kernel")
+        if isinstance(kernel, str) and kernel in units:
+            payload["kernel_prepare"] = units[kernel]
     return sha256_bytes(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode())
 
 
@@ -474,7 +490,31 @@ def _build_units(recipe: Recipe) -> dict[str, dict]:
     for name, spec in recipe.active_ingredients().items():
         if isinstance(spec, dict) and isinstance(spec.get("build"), dict):
             units[name] = spec["build"]
-    return units
+    return _ordered(units)
+
+
+def _ordered(units: dict[str, dict]) -> dict[str, dict]:
+    """把被引用的单元排到引用的单元前面。
+
+    dkms 单元以另一个单元的构建树为模块头，顺序反过来时编出来的模块头版本对不上，
+    这里按 ``build.dkms.kernel`` 做一次拓扑排序。其余单元保持配方里的声明顺序。
+    """
+    ordered: dict[str, dict] = {}
+
+    def visit(role: str, chain: tuple[str, ...]) -> None:
+        if role in ordered:
+            return
+        block = units[role].get("dkms")
+        kernel = block.get("kernel") if isinstance(block, dict) else None
+        if isinstance(kernel, str) and kernel in units:
+            if kernel in chain:
+                raise RecipeError(f"构建单元互相引用: {' → '.join([*chain, kernel])}")
+            visit(kernel, (*chain, role))
+        ordered[role] = units[role]
+
+    for role in units:
+        visit(role, ())
+    return ordered
 
 
 def _build_one(
@@ -510,6 +550,14 @@ def _build_one(
         records = apk_mod.build(layout, recipe, name, spec["apk"], prepared, stage_dir, ui, jobs)
         return records, None
 
+    # dkms 单元自己铺源码与叠补丁，对另一个单元的构建树交叉编译
+    if isinstance(spec.get("dkms"), dict):
+        env = _unit_env(layout, recipe, spec, chain, jobs, cache, ui)
+        records = dkms_mod.build(
+            layout, recipe, name, spec["dkms"], prepared, stage_dir, ui, jobs, env
+        )
+        return records, None
+
     tree = stage_dir / "build" / name
     place.place_tree(prepared, tree)
 
@@ -524,14 +572,7 @@ def _build_one(
     replaced = placeholder_mod.apply(tree, recipe, values, ui)
     ui.debug(f"占位值已写进 {replaced} 个文件")
 
-    env = crumb_mod.kernel_env(recipe.device)
-    # 配方声明的工具链目录排在 PATH 前面，内核 Makefile 只看 PATH
-    env.update(chain.env())
-    for key, value in (spec.get("env", {}) or {}).items():
-        env[str(key)] = expand_vars(recipe, str(value), jobs)
-    cross = str((recipe.inputs.get("toolchain") or {}).get("cross", ""))
-    if cache and spec.get("cache"):
-        env = _ccache_env(layout, cross, env, ui)
+    env = _unit_env(layout, recipe, spec, chain, jobs, cache, ui)
 
     log_path = stage_dir / "log" / f"{name}.log"
     script = spec.get("script")
@@ -555,6 +596,28 @@ def _build_one(
             _collect_modules(layout, recipe, name, spec["modules"], tree, stage_dir, ui)
         )
     return artifacts, check
+
+
+def _unit_env(
+    layout: Layout,
+    recipe: Recipe,
+    spec: dict,
+    chain: toolchain_mod.Toolchain,
+    jobs: int,
+    cache: bool,
+    ui: Ui,
+) -> dict[str, str]:
+    """编译环境：可复现的构建时刻、声明过的工具链目录、配方与 ccache 预设。"""
+    # 内核的 UTS_VERSION 与内核头归档带构建时刻，固定值由 crumb 派生
+    env = crumb_mod.kernel_env(recipe.device)
+    # 配方声明的工具链目录排在 PATH 前面，内核 Makefile 只看 PATH
+    env.update(chain.env())
+    for key, value in (spec.get("env", {}) or {}).items():
+        env[str(key)] = expand_vars(recipe, str(value), jobs)
+    cross = str((recipe.inputs.get("toolchain") or {}).get("cross", ""))
+    if cache and spec.get("cache"):
+        env = _ccache_env(layout, cross, env, ui)
+    return env
 
 
 def _run_script(

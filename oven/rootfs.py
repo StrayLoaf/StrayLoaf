@@ -455,6 +455,86 @@ def _install_build_outputs(layout: Layout, recipe: Recipe, root: Path, ui: Ui, j
                 ui=ui,
                 label=f"安装 {source.name}",
             )
+    _install_dkms(layout, recipe, root, ui)
+
+
+def _install_dkms(layout: Layout, recipe: Recipe, root: Path, ui: Ui) -> None:
+    """把树外包铺进 rootfs：预编译模块与源码分两处，并按新布局重算索引。
+
+    模块只对得上一个内核版本：rootfs 里装的发行版内核与树外包的模块头不一致时，
+    模块加载会失败，因此在铺之前就把两边的版本串对一遍。
+    """
+    stage = crumb_mod.stage_dir(layout, recipe.name, "mix")
+    releases: dict[str, str] = {}
+    for role, spec in (recipe.inputs.get("ingredient") or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        block = (spec.get("build") or {}).get("dkms")
+        if not isinstance(block, dict):
+            continue
+        kernel = str(block.get("kernel", ""))
+        release = _kernel_release(stage / "build" / kernel)
+        modules_root = root / "usr" / "lib" / "modules"
+        if not modules_root.is_dir():
+            raise GlovesError(f"rootfs 里没有 {modules_root}，发行版内核包未安装")
+        installed = sorted(path.name for path in modules_root.iterdir())
+        if release not in installed:
+            found = "、".join(installed) or "空"
+            raise GlovesError(
+                f"树外包按 {release} 构建，rootfs 里的发行版内核却是 {found}。\n"
+                "发行版内核已升版：同步 inputs.ingredient 的 kernel 版本与 pantry 的 headers"
+                "材料，再执行 gloves fetch 与 gloves bake"
+            )
+        artifacts = stage / "artifacts" / role
+        sources = sorted((artifacts / "source").iterdir())
+        if len(sources) != 1:
+            raise GlovesError(f"树外包 {role} 的源码产物应当只有一份: {artifacts / 'source'}")
+        target = root / "usr" / "src" / sources[0].name
+        ui.task(f"rootfs: 安装树外包 {sources[0].name}")
+        sandbox.run(
+            ["mkdir", "-p", str(target.parent)],
+            mounts=False,
+            ui=ui,
+            label="mkdir usr/src",
+        )
+        sandbox.run(
+            place.tree_argv(sources[0], target),
+            mounts=False,
+            ui=ui,
+            label=f"安装 {sources[0].name}",
+        )
+        modules = artifacts / "modules" / "lib" / "modules" / release
+        if not modules.is_dir():
+            raise GlovesError(f"树外包 {role} 的模块产物缺失: {modules}")
+        destination = root / "usr" / "lib" / "modules" / release
+        sandbox.run(
+            ["mkdir", "-p", str(destination)],
+            mounts=False,
+            ui=ui,
+            label="mkdir modules",
+        )
+        sandbox.run(
+            place.tree_argv(modules, destination),
+            mounts=False,
+            ui=ui,
+            label=f"安装模块 {role}",
+        )
+        releases[release] = role
+    for release in releases:
+        sandbox.run(
+            ["depmod", "-b", str(root), release],
+            mounts=False,
+            ui=ui,
+            label=f"depmod {release}",
+        )
+
+
+def _kernel_release(tree: Path) -> str:
+    """内核原料构建树里的版本串，由 ``make modules_prepare`` 写出。"""
+    marker = tree / "include" / "config" / "kernel.release"
+    if not marker.is_file():
+        raise GlovesError(f"内核原料的构建树未准备完成: {marker}")
+    return marker.read_text(encoding="utf-8").strip()
 
 
 def _overlay(recipe: Recipe, spec: dict, root: Path, ui: Ui) -> None:

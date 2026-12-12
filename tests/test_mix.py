@@ -15,7 +15,7 @@ from support import require
 
 from gloves import place
 from gloves.cli import main
-from gloves.errors import GlovesError
+from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
 from gloves.ui import Ui
 from oven import mix
@@ -564,3 +564,22 @@ def test_脚本失败时终止并留痕(tmp_path: Path, capsys) -> None:
     crumb = mix_crumb(tmp_path)
     assert crumb["status"] == "failed"
     assert "构建脚本失败" in crumb["error"]
+
+
+def test_dkms_单元排在提供模块头的内核之后() -> None:
+    """树外包对着内核单元的构建树编译，顺序反过来模块头版本对不上。"""
+    units = {
+        "dkms-panel": {"dkms": {"kernel": "kernel"}},
+        "userspace": {},
+        "kernel": {"env": {"ARCH": "arm64"}},
+    }
+    assert list(mix._ordered(units)) == ["kernel", "dkms-panel", "userspace"]
+
+
+def test_构建单元互相引用时终止() -> None:
+    units = {
+        "first": {"dkms": {"kernel": "second"}},
+        "second": {"dkms": {"kernel": "first"}},
+    }
+    with pytest.raises(RecipeError, match="互相引用"):
+        mix._ordered(units)

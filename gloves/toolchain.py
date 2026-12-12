@@ -109,8 +109,9 @@ def required(recipe: Recipe, stages: tuple[str, ...], pinned: dict | None = None
     names: list[str] = ["git", "cp"]
     if "mix" in stages and _has_build(recipe):
         names.append("make")
-        if _has_modules(recipe):
-            names.append("depmod")
+    if "mix" in stages and (_has_modules(recipe) or _has_dkms(recipe)):
+        # 内核模块的索引与树外包装进 rootfs 之后的索引都由 depmod 生成
+        names.append("depmod")
     if "mix" in stages and any(
         isinstance(spec, dict) and isinstance((spec.get("build") or {}).get("soong"), dict)
         for spec in (recipe.inputs.get("ingredient") or {}).values()
@@ -336,6 +337,15 @@ def _has_modules(recipe: Recipe) -> bool:
 def _has_build(recipe: Recipe) -> bool:
     for spec in (recipe.inputs.get("ingredient") or {}).values():
         if isinstance(spec, dict) and isinstance(spec.get("build"), dict):
+            return True
+    return False
+
+
+def _has_dkms(recipe: Recipe) -> bool:
+    """是否有 ingredient 声明了 build.dkms：树外模块同样要 depmod 建索引。"""
+    for spec in (recipe.inputs.get("ingredient") or {}).values():
+        build = spec.get("build") if isinstance(spec, dict) else None
+        if isinstance(build, dict) and isinstance(build.get("dkms"), dict):
             return True
     return False
 

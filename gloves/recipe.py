@@ -62,7 +62,7 @@ SIZE_UNITS = {"k": 1 << 10, "m": 1 << 20, "g": 1 << 30}
 # 构建途径：源码型在 AOSP 树里现场编译，预制型直接导入已有产物；两者由 --hal 选择
 HAL_PICKS = ("source", "prebuilt")
 # build 段里算作构建后端的键：一个单元只能选一种，其余键都是普通字段
-BUILD_BACKENDS = ("soong", "apk", "script")
+BUILD_BACKENDS = ("soong", "apk", "script", "dkms")
 # 脚本后端自已完成整套构建，这些 make 系字段与它无法共存
 MAKE_KEYS = ("defconfig", "fragments", "targets", "modules", "make")
 
@@ -611,6 +611,20 @@ def _check_build(role: str, spec: dict, path: Path) -> None:
         raise RecipeError(f"ingredient/{role} 的 build.args 须为字符串列表: {path}")
     if args is not None and script is None:
         raise RecipeError(f"ingredient/{role} 的 build.args 只用于 build.script: {path}")
+    dkms = build.get("dkms")
+    if dkms is not None:
+        if not isinstance(dkms, dict):
+            raise RecipeError(f"ingredient/{role} 的 build.dkms 须为映射: {path}")
+        kernel = dkms.get("kernel")
+        if not isinstance(kernel, str) or not kernel:
+            raise RecipeError(f"ingredient/{role} 的 build.dkms.kernel 须写成原料角色名: {path}")
+        patches = dkms.get("patches", [])
+        if isinstance(patches, str):
+            patches = [patches]
+        if not isinstance(patches, list) or not all(
+            isinstance(item, str) and item for item in patches
+        ):
+            raise RecipeError(f"ingredient/{role} 的 build.dkms.patches 须为路径列表: {path}")
     fragments = build.get("fragments")
     if fragments is not None and not (
         isinstance(fragments, list) and all(isinstance(item, str) and item for item in fragments)
