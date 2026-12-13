@@ -57,6 +57,13 @@
 `build.apk`，由 aapt2、zipalign 与 apksigner 产出。两者皆接受 `--hal prebuilt`，此时不编译，
 改从配方声明的 `prebuilt` 目录导入。
 
+`--hal prebuilt` 采用的目录与 `mix/artifacts/<角色>` 同形，因此第一次在 AOSP 树里把自编单元编通
+之后，把 `out/oven/<设备>/<系统>/mix/artifacts/<角色>` 整棵复制到配方 `prebuilt` 指向的位置
+（`pantry:hal/audio-hal` 即 `../StrayLoaf/pantry/<设备>/hal/audio-hal`），此后 `--hal prebuilt`
+由 pantry 组装 vendor，AOSP 树与 soong 的编译环节可以整段省掉。复制按整棵目录进行：只补其中
+几个文件时，vendor 段的清单与根会同 pantry 目录里的实际内容错开。刷新之后跑一次
+`gloves bake <配方> --hal prebuilt --dry-run`，`mix` 里这些单元应当整段跳过。
+
 `build.script` 的单元把整套构建交给配方给的脚本：`mix` 在铺好的源码树里以
 `bash <脚本> <参数...>` 执行，工作目录为源码树根，环境由 `crumb.kernel_env()`、工具链与
 `build.env` 合并而成，日志写 `log/<单元>.log`。脚本以非零退出时终止并附日志尾部，`outputs`
