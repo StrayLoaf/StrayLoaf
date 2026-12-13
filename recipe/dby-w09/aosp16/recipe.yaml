@@ -78,8 +78,9 @@ inputs:
         defconfig: gki_defconfig
         # 板级 Kconfig 片段叠在 gki_defconfig 之上，其余符号由 olddefconfig 补齐；
         # 诊断用的片段（debug、lockup、trace、qcomtee、tzmem-shmbridge）按需临时声明，
-        # 不进这一行。
-        fragments: [shared/fragments/board.fragment]
+        # 不进这一行。diag-panel 与补丁 0038 成组，本轮排在后面。
+        fragments: [shared/fragments/board.fragment,
+                    shared/fragments/diag-panel.fragment]
         # dtbs 不能省：设备树改动不触发 Image 重编，漏掉这一步会沿用上一轮的板级 dtb
         targets: [Image, modules, dtbs]
         # 内核是全仓最重的一次编译，开启共享 ccache

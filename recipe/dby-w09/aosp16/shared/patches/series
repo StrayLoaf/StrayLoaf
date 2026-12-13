@@ -163,10 +163,23 @@
 0033-misc-add-airoha-gps-power.patch    # kind: new-driver
 
 # 面板日志通道：GKI 关掉了 VT 与 fbcon，DRM_MSM 又是模块，内核阶段屏幕本来一片
-# 空。补丁在 kernel_init_freeable 里直接往 U-Boot 留下的 chosen/framebuffer 写
-# 字，注册成带 CON_PRINTBUFFER 的 console，注册点之前的日志整段回放，font 用
-# FONT_8x16（DRM_CLIENT_LOG 选中 FONT_SUPPORT 后默认打开）。比 drm_log 早得多：
-# simpledrm 是 initcall，这条通道在 do_basic_setup 之前就接上。右下角的方块是
-# 存活性指示，绿为 CPU0、蓝为其他核。仅在定位引导失败时进序列：它把整屏刷成
-# 文本，图形界面的日志视图会被盖住。
-0034-init-add-panel-fb-console.patch    # kind: diag
+# 空。上一轮的做法是在 kernel_init_freeable 里往 chosen/framebuffer 写字（0034）、
+# 每秒把日志写进 reserved3（0035）、在 kernel_restart 里拦住复位（0036）并按
+# 阶段画记号（0037）；上一轮的结果说明内核连 kernel_init_freeable 都没到，这四条
+# 因此都不产生输出，已移出本序列。
+
+# 面板早期通道：console 注册在 setup_arch() 的 early_ioremap_init() 之后、
+# setup_machine_fdt() 之前，注册点之前的日志带 CON_PRINTBUFFER 回放，之后的日志
+# 逐行落到面板上。帧缓冲在 EFI 内存图里是 Reserved，efi_init() 重建 memblock 时
+# 它就落到 memory 之外，线性映射盖不到；因此这条通道自己占一组永久 fixmap 槽位
+# （FIX_DBY_PANEL），与线性映射、init 段的生命期都不相干。head.S 在打开 MMU 之前
+# 先按物理地址画一条洋红，setup_arch() 再在四个里程碑各画一块（青、红、绿、黄）。
+# 仅在定位引导失败时进序列：它把整屏刷成文本，而且与后面的日志通道争同一块显存。
+0038-arm64-add-panel-early-console.patch    # kind: diag
+
+# 引导期日志落盘：起一个内核线程，每秒把 log buffer 的快照写进 LUN 0 的 reserved3
+# 分区，头 8 字节是 DBYLOG01、后跟长度与序号，正文最多 2 MiB；reboot(2) 的通知链
+# 在设备关停之前再补一份。UFS 不给 panic_write，pstore/blk 在这块板子上用不了
+# （无 DEVTMPFS、late_initcall 早于 UFS probe），这条线程是读回内核日志的唯一通道。
+# 回读用 `edl r reserved3`，按头里的长度截出正文。
+0039-init-add-rawdump-log.patch    # kind: diag

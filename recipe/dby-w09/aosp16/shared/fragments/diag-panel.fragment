@@ -1,0 +1,7 @@
+# 诊断轮的 Kconfig 片段，与补丁 0038 成组，临时加进配方的 build.fragments。
+#
+# setup_arch() 期间的 panic 用的是内建值：命令行里的 panic=0 要等 start_kernel()
+# 末尾的 parse_args() 才生效，而 GKI 的 CONFIG_PANIC_TIMEOUT 是 -1，panic() 打印完
+# 立刻 emergency_restart，复位把现场一起冲掉，面板上也来不及看清。把内建值改成 0
+# 之后 panic() 停在原地，长按电源键复位。
+CONFIG_PANIC_TIMEOUT=0
