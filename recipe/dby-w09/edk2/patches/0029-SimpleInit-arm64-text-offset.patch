@@ -1,0 +1,63 @@
+diff --git a/GPLDrivers/Library/SimpleInit/src/linux-boot/aboot.c b/GPLDrivers/Library/SimpleInit/src/linux-boot/aboot.c
+index c7fb681..e9ea244 100644
+--- a/GPLDrivers/Library/SimpleInit/src/linux-boot/aboot.c
++++ b/GPLDrivers/Library/SimpleInit/src/linux-boot/aboot.c
+@@ -21,6 +21,26 @@
+ #include"KernelFdt.h"
+ #define TAG "abootimg"
+ 
++/*
++ * 读 arm64 Image 头部声明的 text_offset。
++ *
++ * 头部布局见 Documentation/arch/arm64/booting.rst：code0、code1、text_offset、
++ * image_size、flags…，text_offset 在第 8 字节。内核要求 Image 落在 2 MiB 对齐
++ * 基址加 text_offset 处。5.8 之后内核把这个字段固定为 0（旧的 TEXT_OFFSET 约定
++ * 已删除），而 LINUX_ARM64_OFFSET 沿用的是 5.8 之前的 0x80000：按它放置，内核
++ * 比预期高 512 KiB，在打开 MMU 之后立即失效，连一行日志都留不下。
++ *
++ * 取值超出 2 MiB 说明这不是可用的 arm64 Image 头部，按 0 处理。
++ */
++static size_t arm64_kernel_offset(aboot_image*img){
++	uint64_t*head=NULL;
++	size_t offset=0;
++	if(abootimg_get_kernel(img,(void**)&head)<32||!head)return 0;
++	offset=(size_t)head[1];
++	if(offset>=MEM_ALIGN)return 0;
++	return offset;
++}
++
+ static void load_kernel(linux_boot*lb,aboot_image*img){
+ 	if(!abootimg_have_kernel(img))return;
+ 	if(lb->config->skip_abootimg_kernel)
+@@ -28,7 +48,7 @@ static void load_kernel(linux_boot*lb,aboot_image*img){
+ 	linux_file_clean(&lb->kernel);
+ 	switch(lb->arch){
+ 		case ARCH_ARM32:lb->kernel.offset=LINUX_ARM32_OFFSET;break;
+-		case ARCH_ARM64:lb->kernel.offset=LINUX_ARM64_OFFSET;break;
++		case ARCH_ARM64:lb->kernel.offset=arm64_kernel_offset(img);break;
+ 		default:;
+ 	}
+ 	lb->kernel.size=abootimg_get_kernel_size(img);
+diff --git a/GPLDrivers/Library/SimpleInit/src/linux-boot/arm.c b/GPLDrivers/Library/SimpleInit/src/linux-boot/arm.c
+index d11dbb7..1be62fb 100644
+--- a/GPLDrivers/Library/SimpleInit/src/linux-boot/arm.c
++++ b/GPLDrivers/Library/SimpleInit/src/linux-boot/arm.c
+@@ -117,6 +117,18 @@ int boot_linux_arm(linux_boot*boot){
+ 
+ 	tlog_notice("kernel main at 0x%llx",(unsigned long long)(UINTN)boot->kernel.address);
+ 
++	/*
++	 * arm64 内核要求 Image 落在 2 MiB 对齐地址上（text_offset 由 load_kernel
++	 * 按头部读出），放错位置时内核在打开 MMU 之后立即失效，屏幕上不会有任何
++	 * 输出。这条日志把引导器的算错与内核自身的问题分开。
++	 */
++	if((UINTN)boot->kernel.address&(MEM_ALIGN-1))
++		tlog_error(
++			"kernel address 0x%llx is not %d KiB aligned, boot will fail",
++			(unsigned long long)(UINTN)boot->kernel.address,
++			(int)(MEM_ALIGN/1024)
++		);
++
+ 	#ifdef __aarch64__
+ 	switch(ArmReadCurrentEL()){
+ 		case AARCH64_EL1:tlog_info("in arm64 EL1");break;
