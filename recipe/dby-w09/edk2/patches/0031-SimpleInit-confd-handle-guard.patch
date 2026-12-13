@@ -1,0 +1,150 @@
+diff --git a/GPLDrivers/Library/SimpleInit/src/confd/file.c b/GPLDrivers/Library/SimpleInit/src/confd/file.c
+--- a/GPLDrivers/Library/SimpleInit/src/confd/file.c
++++ b/GPLDrivers/Library/SimpleInit/src/confd/file.c
+@@ -8,6 +8,7 @@
+ 
+ #define _GNU_SOURCE
+ #include<string.h>
++#include<Library/DebugLib.h>
+ #include"confd_internal.h"
+ #include"logger.h"
+ #define TAG "config"
+@@ -69,8 +70,30 @@
+ 	int r=0;
+ 	do_close(hand,false);
+ 	hand->file=NULL,hand->len=0;
++	// 父句柄被覆盖或已释放时，fs_open 会一路走到 fs_open_locked 才解引用
++	// f->uri，异常处理器在那里接手，整个引导停在寄存器屏上。坏句柄等同于
++	// 这个卷上没有配置文件，按 ENOENT 交回上层，让 confd 换下一个卷。
++	if(hand->parent&&!fsh_check(hand->parent)){
++		DEBUG((
++			EFI_D_ERROR,
++			"confd: parent handle %p of %a is invalid\n",
++			hand->parent,
++			hand->path?hand->path:"?"
++		));
++		errno=ENOENT;
++		EDONE();
++	}
+ 	r=fs_open(hand->parent,&hand->file,hand->path,FILE_FLAG_READ);
+-	if(r!=0)EDONE(if(r!=ENOENT)tlog_warn("open config '%s' failed: %s",hand->path,strerror(r)));
++	if(r!=0)EDONE(
++		DEBUG((
++			EFI_D_ERROR,
++			"confd: open %a under handle %p failed: %d\n",
++			hand->path?hand->path:"?",
++			hand->parent,
++			r
++		));
++		if(r!=ENOENT)tlog_warn("open config '%s' failed: %s",hand->path,strerror(r));
++	);
+ 	r=fs_get_size(hand->file,&hand->len);
+ 	if(hand->len>0x400000)EDONE(tlog_warn("config '%s' too large",hand->path));
+ 	if(hand->len<=0)EDONE(tlog_warn("config '%s' too small",hand->path));
+diff --git a/GPLDrivers/Library/SimpleInit/src/confd/uefi.c b/GPLDrivers/Library/SimpleInit/src/confd/uefi.c
+--- a/GPLDrivers/Library/SimpleInit/src/confd/uefi.c
++++ b/GPLDrivers/Library/SimpleInit/src/confd/uefi.c
+@@ -10,6 +10,7 @@
+ #include<stdarg.h>
+ #include<stdlib.h>
+ #include<string.h>
++#include<Library/DebugLib.h>
+ #include"uefi.h"
+ #include"logger.h"
+ #include"filesystem.h"
+@@ -26,6 +27,13 @@
+ 	char xpath[1024];
+ 	char*shown="?";
+ 	int r;
++	// 保存目标句柄要留到最后一次 confd_save_file。magic 坏掉的句柄留在 def_fp
++	// 里，后面的 fs_close 会对已被复用的内存做 url_free，堆就坏了。
++	if(fp&&!fsh_check(fp)){
++		DEBUG((EFI_D_ERROR,"confd: drop invalid default handle %p\n",fp));
++		tlog_warn("drop invalid default config volume handle %p",fp);
++		fp=NULL;
++	}
+ 	if(def_path)free(def_path);
+ 	if(def_fp)fs_close(&def_fp);
+ 	if(!(def_path=malloc(PATH_MAX)))return;
+@@ -78,6 +86,45 @@
+ 	tlog_warn("no logfs or esp found");
+ }
+ 
++/*
++ * 卷句柄的校核。confd 后续每一步都拿这个句柄，而 fs_get_path 只返回错误码、
++ * 返回值没人接，magic 坏掉的句柄会被一直带到 fs_open_locked 才解引用 f->uri，
++ * 异常处理器接手之后引导就停住了。这里先判一次并留下现场，坏句柄当作「这个卷
++ * 没有配置文件」。
++ */
++static bool confd_check_volume(fsvol_info*vol,fsh*f){
++	url*u=NULL;
++	char path[1024];
++	int r;
++	if(!fsh_check(f)){
++		DEBUG((
++			EFI_D_ERROR,
++			"confd: volume %a (%a) returned invalid handle %p\n",
++			vol->part.label,vol->fs.type,f
++		));
++		tlog_warn(
++			"volume %s (%s) returned invalid handle %p",
++			vol->part.label,vol->fs.type,f
++		);
++		return false;
++	}
++	// confd 看不到 struct fsh 的完整定义，uri 要经 fs_get_url 取出来；
++	// 这一行是判断「卷到底开成了什么」的依据。
++	memset(path,0,sizeof(path));
++	r=fs_get_url(f,&u);
++	if(r!=0||!u||!url_generate(path,sizeof(path),u))strcpy(path,"?");
++	DEBUG((
++		EFI_D_INFO,
++		"confd: volume %a (%a) handle %p url %a\n",
++		vol->part.label,vol->fs.type,f,path
++	));
++	tlog_debug(
++		"volume %s (%s) handle %p url %s",
++		vol->part.label,vol->fs.type,f,path
++	);
++	return true;
++}
++
+ int confd_init(){
+ 	fsh*f=NULL;
+ 	size_t i,x;
+@@ -94,6 +141,11 @@
+ 		for(i=0;vs[i];i++){
+ 			// 打开失败与返回空句柄同等处置：后续每一步都要拿这个句柄
+ 			if(fsvol_open_volume(vs[i],&f)!=0||!f)continue;
++			// 坏句柄不能交给 fs_close，直接丢弃
++			if(!confd_check_volume(vs[i],f)){
++				f=NULL;
++				continue;
++			}
+ 			fs_get_path(f,path,sizeof(path));
+ 			for(x=0;exts[x];x++){
+ 				memset(fn,0,sizeof(fn));
+@@ -109,6 +161,11 @@
+ 		}
+ 		for(i=0;vs[i];i++){
+ 			if(fsvol_open_volume(vs[i],&f)!=0||!f)continue;
++			// 坏句柄不能交给 fs_close，直接丢弃
++			if(!confd_check_volume(vs[i],f)){
++				f=NULL;
++				continue;
++			}
+ 			fs_get_path(f,path,sizeof(path));
+ 			for(x=0;exts[x];x++){
+ 				memset(fn,0,sizeof(fn));
+@@ -123,7 +180,10 @@
+ 					c=false;
+ 				}
+ 			}
+-			if(!c)fs_close(&f);
++			// set_default 把句柄存进 def_fp 留作保存目标，这里再关一次会让
++			// def_fp 变成悬挂指针：下一次 set_default 的 fs_close 二次释放同一个
++			// fsh，fsh_free 还会对已复用的内存做 url_free。主句柄留给 def_fp。
++			if(!c&&f!=def_fp)fs_close(&f);
+ 			c=true;
+ 		}
+ 		for(i=0;vs[i];i++)if(try_default(vs[i]))break;

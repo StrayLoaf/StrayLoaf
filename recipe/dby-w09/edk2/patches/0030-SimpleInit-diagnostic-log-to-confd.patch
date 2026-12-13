@@ -1,0 +1,101 @@
+diff --git a/GPLDrivers/Library/SimpleInit/include/logger.h b/GPLDrivers/Library/SimpleInit/include/logger.h
+index ad61d77..92a7987 100644
+--- a/GPLDrivers/Library/SimpleInit/include/logger.h
++++ b/GPLDrivers/Library/SimpleInit/include/logger.h
+@@ -102,6 +102,8 @@ static inline int logger_syslog(void){return -1;}
+ static inline int start_loggerd(int*p __attribute__((unused))){return -1;}
+ extern void logger_set_console(bool enabled);
+ extern void logger_init(void);
++// src/loggerd/client.c: 把日志尾部镜像进 confd 的 diag.log，由 confd_save_file 写回 esp
++extern void logger_diag_flush(void);
+ #endif
+ 
+ // src/loggerd/client.c: set local logger level
+diff --git a/GPLDrivers/Library/SimpleInit/src/linux-boot/arm.c b/GPLDrivers/Library/SimpleInit/src/linux-boot/arm.c
+index 1be62fb..cbea649 100644
+--- a/GPLDrivers/Library/SimpleInit/src/linux-boot/arm.c
++++ b/GPLDrivers/Library/SimpleInit/src/linux-boot/arm.c
+@@ -147,6 +147,8 @@ int boot_linux_arm(linux_boot*boot){
+ 	);
+ 
+ 	tlog_info("prepare platform for arm linux boot...");
++	/* 移交之前把日志尾部写进配置存储，confd_save_file 会把它落 esp */
++	logger_diag_flush();
+ 	confd_save_file(NULL);
+ 	exit_boot_services();
+ 	platform_cleanup(boot);
+diff --git a/GPLDrivers/Library/SimpleInit/src/linux-boot/uefi.c b/GPLDrivers/Library/SimpleInit/src/linux-boot/uefi.c
+index db9d246..a9d6b5b 100644
+--- a/GPLDrivers/Library/SimpleInit/src/linux-boot/uefi.c
++++ b/GPLDrivers/Library/SimpleInit/src/linux-boot/uefi.c
+@@ -64,6 +64,8 @@ int boot_linux_uefi(linux_boot*boot){
+ 		cmdline,
+ 		sizeof(cmdline)/sizeof(CHAR16)
+ 	);
++	/* 移交之前把日志尾部写进配置存储，confd_save_file 会把它落 esp */
++	logger_diag_flush();
+ 	confd_save_file(NULL);
+ 	li->LoadOptions=cmdline;
+ 	li->LoadOptionsSize=(StrLen(cmdline)+1)*sizeof(CHAR16);
+diff --git a/GPLDrivers/Library/SimpleInit/src/loggerd/client.c b/GPLDrivers/Library/SimpleInit/src/loggerd/client.c
+index 9a6fc6b..89d07eb 100644
+--- a/GPLDrivers/Library/SimpleInit/src/loggerd/client.c
++++ b/GPLDrivers/Library/SimpleInit/src/loggerd/client.c
+@@ -251,6 +251,49 @@ void logger_out_write(char*buff){
+ 	fs_println(logger_output,buff);
+ 	fs_flush(logger_output);
+ }
++
++/*
++ * 诊断通道：把日志尾部镜像进 confd 的 diag.log，由 confd_save_file 写回 esp。
++ *
++ * 本机没有可用的实时输出通道：DEBUG 经补丁 0020 落内存，AsciiPrint 在
++ * PcdLoggerdUseConsole=FALSE 下默认关闭，USB ACM 终端只在 SerialShell 应用运行
++ * 期间存在，esp 上的 logger 文件通道也没有产出。confd 的保存通道是唯一确定可用
++ * 的一处：linux_boot_arm 与 boot_linux_uefi 在内核移交之前都会调 confd_save_file(NULL)，
++ * 把整个配置存储写回 esp 卷根的 simpleinit.uefi.cfg，复位之后从 esp 读回即可。
++ *
++ * 上限取 64 KiB。超出时丢掉较旧的一半，并让切点落在行首：复位之前的最后几行
++ * 才是要看的。
++ */
++#define DIAG_LOG_SIZE (64*1024)
++static char diag_log[DIAG_LOG_SIZE];
++static size_t diag_log_len=0;
++
++static void diag_log_append(const char*line){
++	size_t l=strlen(line);
++	if(!l)return;
++	if(diag_log_len+l+2>sizeof(diag_log)){
++		size_t drop=(diag_log_len+l+2)-sizeof(diag_log);
++		char*nl;
++		if(drop>diag_log_len)drop=diag_log_len;
++		nl=memchr(diag_log+drop,'\n',diag_log_len-drop);
++		if(nl)drop=(size_t)(nl-diag_log)+1;
++		memmove(diag_log,diag_log+drop,diag_log_len-drop);
++		diag_log_len-=drop;
++		diag_log[diag_log_len]=0;
++	}
++	if(l+2>sizeof(diag_log))l=sizeof(diag_log)-2;
++	memcpy(diag_log+diag_log_len,line,l);
++	diag_log_len+=l;
++	diag_log[diag_log_len++]='\n';
++	diag_log[diag_log_len]=0;
++}
++
++void logger_diag_flush(void){
++	if(diag_log_len<=0)return;
++	/* 新键默认的 save 标记由存储层决定，这里显式打开，确保 conf_save 会写出它 */
++	confd_set_save("diag.log",true);
++	confd_set_string("diag.log",diag_log);
++}
+ #endif
+ 
+ void logger_set_level(enum log_level level){
+@@ -288,6 +331,7 @@ int logger_write(struct log_item*log){
+ 		AsciiPrint("\n");
+ 	}
+ 	logger_out_write(print_buff);
++	diag_log_append(print_buff);
+ 	return 0;
+ 	#endif
+ }
