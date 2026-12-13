@@ -829,6 +829,13 @@
 (allow hal_usb_gadget_default sysfs_udc (file (open read getattr)))
 (allow hal_usb_gadget_default sysfs_udc (lnk_file (open read getattr)))
 
+; DAC 越权读。HAL 以 root 运行，但 setCurrentUsbFunctions() 在链接 ffs.adb 之前会
+; 去 /dev/usb-ffs/adb 下看 ep0 就绪与否，那个目录是 init 按 0770 shell:shell 建的，
+; 于是每次都要 CAP_DAC_READ_SEARCH 与 CAP_DAC_OVERRIDE。平台策略的
+; hal_usb_gadget.te 没有给这两条，日志里就是每 50 毫秒一对 capability 拒绝、HAL
+; 永远走不到写 UDC 那一步。授给域自身即可，权限面比改 /dev/usb-ffs 的属主小。
+(allow hal_usb_gadget_default hal_usb_gadget_default (capability (dac_override dac_read_search)))
+
 ; 开发者选项里的 logpersistd 面板。Settings 的
 ; AbstractLogpersistPreferenceController.isAvailable() 按 ro.debuggable 判定，载荷把它置 1
 ; （ramdisk 的 adb_debug.prop），面板因此显示；resume 时 LogdSizePreferenceController 与
