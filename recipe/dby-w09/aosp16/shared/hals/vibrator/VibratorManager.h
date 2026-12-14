@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 单路马达的 vibrator manager。框架要求 IVibratorManager/default 存在，否则
-// VibratorManagerService 拿不到任何控制器，IVibrator/default 也不会被使用。
+// VibratorManagerService 获取不到任何控制器，IVibrator/default 也不会被使用。
 // 本机只有一颗 ERM 马达，能力位为 0，同步与会话接口都返回不支持，框架按单路
-// 路径直接调 IVibrator.default 的 on()。
+// 路径直接调用 IVibrator.default 的 on()。
 #pragma once
 
 #include <aidl/android/hardware/vibrator/BnVibratorManager.h>

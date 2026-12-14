@@ -3,10 +3,11 @@
 //
 // 硬件由 tlmm gpio72 通断控制，内核侧是驱动 gpio-vibrator（input_ff_create_memless），
 // 只支持 FF_RUMBLE 的通断，不支持振幅。用户态经 /dev/input/event* 上传效果并播放，
-// 因此这里替掉上游参考实现里「起线程、睡眠、回调」的低层，AIDL 外壳保持同一形状。
+// 因此这里替换上游参考实现里「创建线程、睡眠、回调」的低层，AIDL 外壳保持同一形状。
 #pragma once
 
 #include <aidl/android/hardware/vibrator/BnVibrator.h>
+#include <android-base/unique_fd.h>
 
 #include <condition_variable>
 #include <cstdint>
@@ -18,12 +19,13 @@ namespace aidl::android::hardware::vibrator {
 
 class Vibrator : public BnVibrator {
   public:
-    // 扫描 /dev/input/event*，按 EVIOCGNAME 找 gpio-vibrator 并确认 EV_FF 与
-    // FF_RUMBLE。找不到或节点不支持时返回空指针，由 main 终止服务。
+    // 扫描 /dev/input/event*，按 EVIOCGNAME 查找 gpio-vibrator 并确认 EV_FF 与
+    // FF_RUMBLE。查找失败或节点不支持时返回空指针，由 main 终止服务。
     static std::shared_ptr<Vibrator> create();
     // 公开只因为 ndk::SharedRefBase::make<>() 要在自己的上下文里构造；外部入口
-    // 是 create()，由它先找设备节点再决定是否建对象。
-    explicit Vibrator(int fd);
+    // 是 create()，由它先查找设备节点再决定是否构造对象。fd 交给 unique_fd 接管，
+    // 析构时由它关闭，本类不再手工 close。
+    explicit Vibrator(::android::base::unique_fd fd);
     ~Vibrator() override;
 
     ndk::ScopedAStatus getCapabilities(int32_t* _aidl_return) override;
@@ -73,7 +75,7 @@ class Vibrator : public BnVibrator {
     void playLocked(int timeoutMs);
     void stopLocked();
 
-    // 唯一的后台线程：等请求、按下发时长等待、正常结束或被动撤销时收尾。
+    // 唯一的后台线程：等待请求、按下发时长休眠、正常结束或被动撤销时收尾。
     void run();
     void startLocked(int timeoutMs, const std::shared_ptr<IVibratorCallback>& callback);
 
@@ -83,13 +85,15 @@ class Vibrator : public BnVibrator {
         std::shared_ptr<IVibratorCallback> callback;
     };
 
-    const int mFd;
+    ::android::base::unique_fd mFd;
     std::mutex mMutex;
     std::condition_variable mCond;
     Request mRequest;
     bool mPending = false;
-    // 每次 on()/off() 递增。后台线程据此判断手上的请求是否已被撤销，
-    // 撤销的请求不再调用回调，也不会把马达停在别的请求的中间。
+    // 每次 on()/off() 递增。后台线程在播放期间只持有这一份请求，定时等待的谓词
+    // 将它与自己的 mRequest.generation 比较：不等意味着请求已被 off() 或新的
+    // on() 覆盖，此时既不调用旧回调，也不再触碰硬件——硬件状态已由撤销方
+    // 在锁内收尾，后台线程再停一次会打断新一轮请求。
     uint64_t mGeneration = 0;
     bool mExiting = false;
     int mEffectId = -1;

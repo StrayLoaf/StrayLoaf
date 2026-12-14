@@ -152,8 +152,8 @@ inputs:
           modules:
             - {name: android.hardware.vibrator-service.dby,
                to: bin/hw/android.hardware.vibrator-service.dby}
-            - {name: android.hardware.vibrator-V4-ndk,
-               to: lib64/android.hardware.vibrator-V4-ndk.so}
+            - {name: android.hardware.vibrator-V3-ndk,
+               to: lib64/android.hardware.vibrator-V3-ndk.so}
     sensors:
       version: dby-w09
       source: local

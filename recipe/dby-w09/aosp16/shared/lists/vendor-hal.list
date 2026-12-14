@@ -281,7 +281,7 @@ overlay/StrayLoafDeviceConfig.apk	vendor_overlay_file	device-overlay
 bin/hw/android.hardware.lights-service.dby	hal_light_default_exec	lights-root
 lib64/android.hardware.light-V2-ndk.so	vendor_file	lights-root
 bin/hw/android.hardware.vibrator-service.dby	hal_vibrator_default_exec	vibrator-root
-lib64/android.hardware.vibrator-V4-ndk.so	vendor_file	vibrator-root
+lib64/android.hardware.vibrator-V3-ndk.so	vendor_file	vibrator-root
 
 # USB HAL（``usb-root``）：端口 HAL 与 gadget HAL 两个服务。
 #
