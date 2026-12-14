@@ -12,7 +12,10 @@ hardware:
   # U-Boot 与 FIT 一并退出
   bootloader: edk2
   partitions:
-    bootloader: recovery
+    # EDK2 的载荷写在 boot（LUN 4），与 dby-w09/edk2 配方一致
+    bootloader: boot
+    # rootfs 在 SD 卡上，卡上的 GPT 分区名与卷标都是 archroot：SimpleInit 按
+    # partition 名定位内核与 initramfs，内核按同一个名字挂根，两处只留一个字符串
     rootfs: sdcard
     forbidden: [cache, log]
   features:
@@ -276,7 +279,9 @@ slices:
     format: "@filesystem"
     source: "@rootfs"
     size: 8G
-    label: loaf-dby-w09
+    # 卷标与 SD 卡上分区的 GPT 名一致：SimpleInit 的 Arch 启动项按 root=PARTLABEL=archroot
+    # 把这块分区交给内核，标签与分区名不同时排查一层多出来的变量
+    label: archroot
 
 taste:
   transport: ssh-usb-ecm

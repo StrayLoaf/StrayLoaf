@@ -22,5 +22,6 @@ owners:
   - {prefix: /EFI/, system: woa}
   # Android 的内核、ramdisk 与命令行，由 boot.img 的头带进内存
   - {prefix: /aosp/, system: aosp16}
-  # 发行版内核与 initramfs，将来挂成 /boot
+  # 发行版内核与 initramfs。Arch Linux 目前直接从 SD 卡的 rootfs 的 /boot 读这几项，
+  # 本项留给 rootfs 搬上 UFS 之后：那时 ESP 挂成 /boot，内核与 initramfs 改落这里
   - {prefix: /linux/, system: archlinux}
