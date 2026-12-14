@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """gloves prune：按构建序号清理旧的 loaf。
 
-每组配方保留最新若干份，连同同名归档一起删除；阶段目录保持原样。
+每组配方保留最新若干份，连同同名归档一起删除；阶段目录保持原样。``--cache`` 另行
+清空 ``cache/ccache``，下一次用时会重新生成配置与目录。
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from .. import digest
 from ..errors import CrumbError, UsageError
 from ..layout import Layout
 from ..loaf import CRUMB_NAME, read_crumb
@@ -122,13 +124,38 @@ def _remove(item: Item, ui: Ui) -> None:
 
 
 def _prune_cache(layout: Layout, ui: Ui, dry_run: bool) -> None:
-    root = layout.cache / "ccache"
+    _clear_tree(layout.cache / "ccache", "编译缓存", ui, dry_run)
+    cache = layout.cache / digest.CACHE_NAME
+    _clear_files(_cache_parts(cache), "摘要缓存", ui, dry_run)
+
+
+def _clear_tree(root: Path, label: str, ui: Ui, dry_run: bool) -> None:
     if not root.is_dir():
-        ui.task(f"编译缓存尚不存在: {root}")
+        ui.task(f"{label}尚不存在: {root}")
         return
     total = allocated_bytes(root)
     if dry_run:
-        ui.step(f"dry-run: 将清空编译缓存 {root}，释放约 {human_size(total)}")
+        ui.step(f"dry-run: 将清空{label} {root}，释放约 {human_size(total)}")
         return
     shutil.rmtree(root)
-    ui.task(f"prune: 清空编译缓存 {root}，释放约 {human_size(total)}")
+    ui.task(f"prune: 清空{label} {root}，释放约 {human_size(total)}")
+
+
+def _clear_files(paths: list[Path], label: str, ui: Ui, dry_run: bool) -> None:
+    """按文件清空：摘要缓存是一个文件加 SQLite 的 WAL 边车。"""
+    present = [path for path in paths if path.is_file()]
+    if not present:
+        ui.task(f"{label}尚不存在: {paths[0]}")
+        return
+    total = sum(path.stat().st_size for path in present)
+    if dry_run:
+        ui.step(f"dry-run: 将清空{label} {paths[0]}，释放约 {human_size(total)}")
+        return
+    for path in present:
+        path.unlink()
+    ui.task(f"prune: 清空{label} {paths[0]}，释放约 {human_size(total)}")
+
+
+def _cache_parts(path: Path) -> list[Path]:
+    """摘要缓存的文件与 WAL 边车。"""
+    return [path, path.with_name(f"{path.name}-wal"), path.with_name(f"{path.name}-shm")]

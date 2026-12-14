@@ -68,6 +68,7 @@ class Layout:
 
     @property
     def cache(self) -> Path:
+        """缓存：编译缓存与逐文件摘要缓存，跨阶段、跨配方共用。"""
         return self.root / "cache"
 
     def recipe_dir(self, device: str, system: str) -> Path:

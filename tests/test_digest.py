@@ -1,14 +1,25 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""结构指纹的两种粒度。"""
+"""结构指纹的两种粒度，以及逐文件摘要缓存。"""
 
 from __future__ import annotations
 
 import hashlib
+import os
+from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
 import support
+import xxhash
 
-from gloves.digest import hash_file, tree_digest
+from gloves.digest import content_digest, hash_file, tree_digest, use_cache
+
+
+@pytest.fixture(autouse=True)
+def _无缓存() -> Iterator[None]:
+    """用例默认不写缓存：落点由 CLI 入口按仓库布局设定。"""
+    yield
+    use_cache(None)
 
 
 def write(root: Path, relative: str, content: str) -> Path:
@@ -116,15 +127,60 @@ def test_不跟随指向目录的符号链接(tmp_path: Path) -> None:
 
 
 def test_属主不可读的文件交给沙箱读取(tmp_path: Path) -> None:
-    """发行版 rootfs 里有 ``---s--x---`` 这类文件，宿主身份拿不到字节。"""
+    """发行版 rootfs 里有 ``---s--x---`` 这类文件，宿主身份无法读取字节。"""
     support.require_sandbox()
     path = write(tmp_path, "usr/lib/helper", "#!/bin/sh\ntrue\n")
     path.chmod(0o111)
     expected = hashlib.sha256(b"#!/bin/sh\ntrue\n").hexdigest()
     assert hash_file(path) == expected
-    # 结构指纹的内容模式走同一条通道：改写内容（先恢复写权限，再把权限收回）后指纹变化
+    # 内容模式走同一套沙箱兜底，沙箱里的 xxh128sum 与库内的实现同值
+    assert content_digest(path) == xxhash.xxh3_128(b"#!/bin/sh\ntrue\n").hexdigest()
+    # 改写内容（先恢复写权限，再收回权限）后指纹变化
     before = tree_digest(tmp_path, content=True)
     path.chmod(0o600)
     path.write_text("#!/bin/sh\nfalse\n", encoding="utf-8")
     path.chmod(0o111)
     assert tree_digest(tmp_path, content=True) != before
+
+
+def test_缓存按路径_字节数与_mtime_命中(tmp_path: Path) -> None:
+    """reflink 复制保留 mtime，prepare 每轮重建的副本因此能直接用上一轮的记录。"""
+    tree = tmp_path / "tree"
+    path = write(tree, "a.txt", "hello\n")
+    use_cache(tmp_path / "digest.sqlite3")
+    first = tree_digest(tree, content=True)
+
+    before = path.stat()
+    path.write_text("world\n", encoding="utf-8")
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert tree_digest(tree, content=True) == first
+    # 关掉缓存就按字节重新算：缓存省的是读取，它认的是路径、字节数与 mtime 三项
+    assert tree_digest(tree, content=True, cache=False) != first
+
+
+def test_mtime_变化后重新计算(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    path = write(tree, "a.txt", "hello\n")
+    use_cache(tmp_path / "digest.sqlite3")
+    first = tree_digest(tree, content=True)
+
+    path.write_text("world\n", encoding="utf-8")
+    assert tree_digest(tree, content=True) != first
+
+
+def test_缓存目录缺失时自建(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    write(tree, "a.txt", "hello\n")
+    use_cache(tmp_path / "cache" / "digest.sqlite3")
+    first = tree_digest(tree, content=True)
+    assert (tmp_path / "cache" / "digest.sqlite3").is_file()
+    assert tree_digest(tree, content=True) == first
+
+
+def test_缓存不改结构指纹(tmp_path: Path) -> None:
+    tree = tmp_path / "tree"
+    write(tree, "a.txt", "hello\n")
+    fast = tree_digest(tree)
+    use_cache(tmp_path / "digest.sqlite3")
+    tree_digest(tree, content=True)
+    assert tree_digest(tree) == fast

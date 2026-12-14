@@ -29,6 +29,7 @@ class Tool:
 TOOLS: dict[str, Tool] = {
     "git": Tool("git", "应用补丁并读取 ingredient 提交号", "git"),
     "cp": Tool("cp", "在阶段之间复制源码与产物", "coreutils"),
+    "xxh128sum": Tool("xxh128sum", "在沙箱里为宿主读不到的文件算内容摘要", "xxhash"),
     "make": Tool("make", "编译 ingredient", "base-devel"),
     "clang": Tool("clang", "以 LLVM=1 编译内核", "clang 或 AOSP 预编译工具链"),
     "rustc": Tool("rustc", "编译内核的 Rust 部分", "rustup 中的对应 Rust 工具链"),
@@ -79,8 +80,9 @@ TOOLS: dict[str, Tool] = {
     "ssh": Tool("ssh", "经 USB 网口执行设备命令", "openssh"),
 }
 
-# 无特权沙箱：建立命名空间、映射 id、在 chroot 内执行 aarch64 程序
-SANDBOX = ("unshare", "newuidmap", "newgidmap", "qemu-aarch64-static")
+# 无特权沙箱：建立命名空间、映射 id、在 chroot 内执行 aarch64 程序。
+# xxh128sum 为宿主读不到的文件算内容摘要（见 digest._hash_sandboxed），沙箱里跑。
+SANDBOX = ("unshare", "newuidmap", "newgidmap", "qemu-aarch64-static", "xxh128sum")
 # rootfs 组装：装包、验签、启用单元、写 sudo 规则、解 keyring
 ROOTFS = ("pacman", "pacman-key", "systemctl", "visudo", "bsdtar")
 # 每种切片格式各自需要的打包工具

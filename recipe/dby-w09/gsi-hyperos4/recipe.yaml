@@ -327,18 +327,18 @@ inputs:
     - id: slpi
       from: dir:blobs/sensors/vendor/firmware/qcom/sm8250/dby-w09/slpi
       target: firmware-slpi/lib/firmware/qcom/sm8250/dby-w09/
-      tree: sha256:1255406ea065dc56a8379e8d6f053a8ad4d375142c13b1ad0b7df3d120b9b8d8
+      tree: sha256:9a7c11cfacf0b5d7d3f23fa20e5a7c9620995f675db375e97a46128e3c5af8ad
     - id: adsp
       from: dir:blobs/audio/vendor/firmware/adsp
       target: firmware-adsp/lib/firmware/qcom/sm8250/dby-w09/
-      tree: sha256:9ba4807d7699096b3936f5ec2417bf04d44d4cdc2792c14f170b95a702ffc3e2
+      tree: sha256:f7ba4426dc6dc2723b3d14fb602dffac6a0648891d770817aa26040049885562
 
     # Venus 视频加速器：固件由 tools/host/qcom/dby-w09/venus-firmware.py 从 modem
-    # 分区的 FAT 镜像取出，独占一棵 target，只经整目录清单铺到 /vendor/firmware。
+    # 分区的 FAT 镜像提取，独占一棵 target，只经整目录清单铺到 /vendor/firmware。
     - id: venus
       from: dir:blobs/venus/vendor/firmware/qcom/sm8250/dby-w09
       target: firmware-venus/lib/firmware/qcom/sm8250/dby-w09/
-      tree: sha256:2cf40140be37269fdc39532e525cbde52d181699843a8ba9200d51b4c96d9636
+      tree: sha256:c7ab21cfa8ea0a59ed0cb60e7a21e62a8a62b0ff7edfeecd487d2e303009deca
 
     # 音频校准块与拓扑表：路径写在音频补丁的 Q6*_FW_* 宏里，四个文件进 audio/ 子目录
     - id: core-custom-topologies
@@ -392,7 +392,7 @@ inputs:
     - id: sensors-config
       from: dir:blobs/sensors/vendor/etc/sensors/config
       target: sensors-config/
-      tree: sha256:21ca57f139e8805d295b322ffe61124732f681f21a0b0b5e3c8a86c5cf433d76
+      tree: sha256:c742333352ba0f7bfbeec3ddcb092ff805b054a2cab4b89a1dadb67df268da78
     - id: sns-reg-config
       from: file:blobs/sensors/vendor/etc/sensors/sns_reg_config
       target: sns-reg-config
@@ -402,14 +402,14 @@ inputs:
     - id: audio-nxp
       from: dir:blobs/audio/odm/etc/audio/nxp
       target: audio-nxp/
-      tree: sha256:49ecd6545c24b2c8ca431ecea7e9473ef6a2f9930a1f826b347581b5d1ceeb84
+      tree: sha256:244d3ba852d5ef4028156ced2aaddd9e282b95f6bf2aae9470705242417754ce
 
     # vendor 侧 SELinux 策略的输入：平台策略从 GSI 镜像现读，vendor 那份额按平台
     # 策略核对后写出。平台代次之间的差异由 --allow-missing 声明：Android 17 的
     # 平台策略若少了 vendor 用到的许可（例如 class system 的 firmware_load），
     # 删掉对应语句，其余缺失（说明 vendor 策略与镜像不匹配）当场终止
     # 生成结果是 pantry 里的材料：改了 vendor_sepolicy.cil 之后，下一轮 fetch 按
-    # 引用的内容重生成，无需 --force。
+    # 引用的内容重生成。
     - id: platform-policy
       from: file:gsi-system
       steps:

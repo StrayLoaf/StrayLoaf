@@ -101,7 +101,8 @@ gloves prune [-k <n>] [--dry-run] [--cache]
 ```
 
 每组配方按构建序号保留最新 `n` 份（缺省 2），其余连同同名归档一起删除。`out/oven` 的阶段
-目录保持原样。`--cache` 同时清空编译缓存 `cache/ccache/`，下一次编译重新铺目录与配置。
+目录保持原样。`--cache` 同时清空编译缓存 `cache/ccache/` 与逐文件摘要缓存
+`cache/digest.sqlite3`，下一次编译重新铺目录与配置，摘要重新读一遍字节。
 
 ## serve
 

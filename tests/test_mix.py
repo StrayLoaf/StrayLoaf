@@ -363,17 +363,19 @@ def test_声明编译缓存但宿主没有_ccache_时终止(tmp_path: Path) -> N
 
 
 def test_配方声明后才用编译缓存(tmp_path: Path, capsys) -> None:
-    """build.cache 缺省不开；开启时 crumb 里记开关、目录与命中数。"""
+    """build.cache 缺省关闭；开启时 crumb 里写入开关、目录与命中数。"""
     require("cp", "make", "cc", "ccache")
     make_tree(tmp_path, makefile=TWO_STEP_MAKEFILE)
     assert bake(tmp_path) == 0
-    assert not (tmp_path / "cache").exists()
+    # 摘要缓存落在 cache/，编译缓存则只按配方里的 build.cache 铺开
+    assert not (tmp_path / "cache/ccache").exists()
     assert "cache" not in mix_crumb(tmp_path)
     capsys.readouterr()
 
     text = (tmp_path / "recipe/testdev/mainline/recipe.yaml").read_text(encoding="utf-8")
     text = text.replace("        targets: [hello]", "        cache: true\n        targets: [hello]")
     write(tmp_path, "recipe/testdev/mainline/recipe.yaml", text)
+    # 构建树还在，源码不变时 make 无事可做；改一行源码让这一轮真的编译一次
     write(
         tmp_path,
         "ingredient/tool/1.0/hello.c",

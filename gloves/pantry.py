@@ -327,7 +327,9 @@ def _verify_tree(path: Path, item: dict, object_id: str, ui: Ui | None) -> None:
     algorithm, _, expected = str(declared).partition(":")
     if algorithm != "sha256" or not expected:
         raise RecipeError(f"pantry 条目 {object_id} 的 tree 字段须为 sha256:<值>: {declared}")
-    actual = tree_digest(path, content=True)
+    # 与配方声明的值对照，不走逐文件摘要缓存：缓存命中靠 mtime 与字节数，而这一处要核的
+    # 正是盘上的字节
+    actual = tree_digest(path, content=True, cache=False)
     if actual != expected:
         raise RecipeError(f"pantry 条目 {object_id} 的目录指纹不符: {actual} != {expected}")
     if ui is not None:

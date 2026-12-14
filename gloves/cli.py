@@ -7,7 +7,7 @@ import argparse
 import difflib
 import sys
 
-from . import __version__
+from . import __version__, digest
 from .commands import bake, console, fetch, listing, prune, serve, taste, verify
 from .errors import GlovesError, UsageError
 from .layout import Layout
@@ -106,7 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     _global_options(parser)
 
     operations = parser.add_subparsers(dest="operation", metavar="<operation>", title="操作")
-    # 不给操作时打印自我介绍，由 main 在分发前处理
+    # 未提供操作时打印自我介绍，由 main 在分发前处理
     operations.required = False
 
     def add(name: str) -> argparse.ArgumentParser:
@@ -283,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         layout = Layout.discover(args.root)
+        # 逐文件摘要的缓存放进仓库的 cache/：同一棵树第二次开烤时不用再读一遍字节
+        digest.use_cache(layout.cache / digest.CACHE_NAME)
         return HANDLERS[args.operation](layout, ui, args)
     except GlovesError as exc:
         ui.error(str(exc))
@@ -297,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def introduce(ui: Ui, root: str | None) -> None:
-    """不带操作运行时的一次自我介绍：说明用途、当前仓库状态与上手顺序。"""
+    """未提供操作时运行的一次自我介绍：说明用途、当前仓库状态与上手顺序。"""
     depot = _depot_summary(root)
     ui.plain(f"gloves {__version__}")
     ui.plain()

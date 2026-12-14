@@ -8,6 +8,7 @@ dependencies = [
     "psutil>=7",
     "pyelftools>=0.33",
     "PyYAML>=6.0",
+    "xxhash>=4.1.0",
 ]
 classifiers = [
     "Operating System :: POSIX :: Linux",
