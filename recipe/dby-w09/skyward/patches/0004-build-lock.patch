@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: loa <loa@local>
+Date: Mon, 14 Dec 2026 04:36:40 +0800
+Subject: [PATCH] build: lock what the Linux package reader and gzip the boot
+ images take
+
+---
+ Cargo.lock | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index b29963d..8adbaab 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2539,6 +2539,7 @@ dependencies = [
+  "abootimg-oxide",
+  "anyhow",
+  "cpio",
++ "flate2",
+  "libc",
+  "lz4_flex 0.14.0",
+  "tempfile",
+@@ -2624,6 +2625,18 @@ dependencies = [
+  "zstd",
+ ]
+ 
++[[package]]
++name = "skyward-linux"
++version = "0.6.1"
++dependencies = [
++ "anyhow",
++ "serde",
++ "skyward-config",
++ "tempfile",
++ "toml",
++ "zip 8.6.0",
++]
++
+ [[package]]
+ name = "skyward-lp"
+ version = "0.6.1"
+@@ -2700,6 +2713,7 @@ dependencies = [
+  "sha2 0.10.9",
+  "skyward-bootimg",
+  "skyward-config",
++ "skyward-linux",
+  "skyward-programs",
+  "tempfile",
+  "unpayload",

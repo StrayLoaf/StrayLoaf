@@ -6,7 +6,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from gloves.cli import main
-from gloves.recipe import Recipe, expand_vars
+from gloves.layout import Layout
+from gloves.recipe import Recipe, expand_vars, load_recipe
 
 HEAD = """schema: 1
 device: demo
@@ -16,6 +17,9 @@ inputs:
   ingredient: {}
   pantry: []
 """
+
+# ABL 在 recovery 流程里读的三份分区加上校验开关
+RECOVERY_CHAIN = ("recovery", "recovery_ramdisk", "recovery_vendor", "recovery_vbmeta")
 
 ROOTFS = """rootfs:
   base: base
@@ -346,3 +350,62 @@ def test_edk2_不接受_avb(tmp_path: Path, capsys) -> None:
     )
     assert bake(tmp_path, "--dry-run") == 1
     assert "avb 只适用于" in capsys.readouterr().err
+
+
+def test_仓库里的_skyward_配方可解析并声明四片载荷() -> None:
+    """dby-w09/skyward 的切片与下发段在这儿立一份：改名、漏写或分区容量写错都当场报出。"""
+    root = Path(__file__).resolve().parent.parent
+    loaded = load_recipe(Layout.discover(str(root)), "dby-w09/skyward")
+
+    partitions = loaded.hardware["partitions"]
+    # ABL 在 recovery 流程里读的三份加上校验开关，容量取自 dump/gpt-esp/printgpt.txt
+    sizes = {name: partitions[name] for name in RECOVERY_CHAIN}
+    assert sizes == {
+        "recovery": "128M",
+        "recovery_ramdisk": "36M",
+        "recovery_vendor": "24M",
+        "recovery_vbmeta": "1M",
+    }
+
+    slices = {slice["name"]: slice for slice in loaded.data["slices"]}
+    assert set(slices) == {"recovery", "recovery_ramdisk", "recovery_vendor", "recovery_vbmeta"}
+    # 内核与设备树取自 aosp16 的产物，内核按 gzip 写进内核段：ABL 解压内核段
+    recovery = slices["recovery"]
+    assert recovery["format"] == "android-boot"
+    assert recovery["kernel"] == {
+        "from": "@artifacts:dby-w09/aosp16@/kernel/Image",
+        "gzip": True,
+    }
+    assert recovery["dtb"] == "@artifacts:dby-w09/aosp16@/kernel/dby-w09.dtb"
+    assert recovery["ramdisk"] == "@ramdisk@"
+    # 分区从 96 MiB 扩到 128 MiB 之后 footer 落在分区末尾，载荷自己带一份关闭校验的 footer
+    assert "erase_footer" not in recovery
+    assert recovery["avb"]["algorithm"] == "NONE"
+    # 跨配方引用要写进 depends，归属只在一处声明
+    assert "dby-w09/aosp16" in loaded.depends
+    # ramdisk 段以厂商首段归档作底座，叠上本配方名单里的模块与固件
+    ramdisk = loaded.data["ramdisk"]
+    assert ramdisk["base"] == "recovery-ramdisk"
+    assert ramdisk["modules"] == {
+        "from": "@artifacts:dby-w09/aosp16@/kernel/modules",
+        "list": "modules.list",
+    }
+    # 叠加层由打包器按分区尺寸收尾，切片只照搬字节
+    assert slices["recovery_vendor"]["source"] == "@artifacts@/skyward/recovery_vendor.img"
+    assert "avb" not in slices["recovery_vendor"]
+    # 关闭校验的那一份：Flags=2，不带描述符
+    assert slices["recovery_vbmeta"] == {
+        "name": "recovery_vbmeta",
+        "format": "vbmeta",
+        "flags": 2,
+        "algorithm": "NONE",
+    }
+
+    edl = loaded.data["serve"]["edl"]
+    assert [step.get("flash") for step in edl if "flash" in step] == [
+        "recovery_vbmeta",
+        "recovery",
+        "recovery_ramdisk",
+        "recovery_vendor",
+    ]
+    assert edl[-1] == {"reboot": "system"}

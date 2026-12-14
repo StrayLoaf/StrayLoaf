@@ -1,0 +1,529 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: loa <loa@local>
+Date: Mon, 14 Dec 2026 04:36:45 +0800
+Subject: [PATCH] feat(pack): build a Linux boot image, and the userspace
+ overlay a phone's own ramdisk partitions carry
+
+---
+ crates/skyward-pack/Cargo.toml  |   1 +
+ crates/skyward-pack/src/main.rs | 414 +++++++++++++++++++++++++++++++-
+ crates/skyward-pack/src/mtp.rc  |   5 +-
+ 3 files changed, 409 insertions(+), 11 deletions(-)
+
+diff --git a/crates/skyward-pack/Cargo.toml b/crates/skyward-pack/Cargo.toml
+index 077825b..d7cb515 100644
+--- a/crates/skyward-pack/Cargo.toml
++++ b/crates/skyward-pack/Cargo.toml
+@@ -23,6 +23,7 @@ rust-fs-erofs = "0.6.0"
+ sha2 = "0.10.9"
+ skyward-bootimg = { path = "../skyward-bootimg" }
+ skyward-config = { path = "../skyward-config" }
++skyward-linux = { path = "../skyward-linux" }
+ skyward-programs = { path = "../skyward-programs" }
+ tempfile = "3.27.0"
+ # Takes the stock recovery partition out of a full update package on its
+diff --git a/crates/skyward-pack/src/main.rs b/crates/skyward-pack/src/main.rs
+index badefa7..980a53d 100644
+--- a/crates/skyward-pack/src/main.rs
++++ b/crates/skyward-pack/src/main.rs
+@@ -1,4 +1,4 @@
+-use anyhow::{ensure, Context, Result};
++use anyhow::{bail, ensure, Context, Result};
+ use clap::{Parser, Subcommand};
+ use sha2::{Digest, Sha256};
+ use skyward_config::ramdisk as paths;
+@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
+ mod avb;
+ mod described;
+ 
+-use skyward_bootimg::{BootImage, Ramdisk};
++use skyward_bootimg::{BootImage, BootImageV0, Ramdisk};
+ 
+ /// Builds Skyward recovery images from a device's own stock images.
+ #[derive(Parser)]
+@@ -39,6 +39,89 @@ enum Cmd {
+         #[arg(long)]
+         out: PathBuf,
+     },
++    /// Build a Linux system's boot image out of its package, over the header
++    /// of a stock image of the partition it goes in: the kernel, the device
++    /// tree and the initramfs of the package, and the command line its
++    /// manifest asks for. The image fills the whole partition and ends in an
++    /// unsigned AVB footer of its own.
++    Linux {
++        /// The package: a zip holding linux.toml, the kernel and device tree
++        /// it names, and the initramfs it may name.
++        package: PathBuf,
++        /// The stock image of the partition the Linux boot image goes in,
++        /// whole, ending in its AVB footer.
++        #[arg(long)]
++        template: PathBuf,
++        /// The device configuration, devices/<codename>.toml, which names
++        /// the partition.
++        #[arg(long)]
++        config: PathBuf,
++        #[arg(long)]
++        out: PathBuf,
++    },
++    /// Add Skyward's userspace to the ramdisk partition a phone's bootloader
++    /// joins into its recovery's initramfs after the userland one: the
++    /// recovery service, its configuration, the typefaces and the properties
++    /// adb runs as root by. The image fills the whole partition and ends in
++    /// an unsigned AVB footer of its own.
++    Vendor {
++        /// The stock vendor ramdisk partition image, whole, ending in its AVB
++        /// footer.
++        #[arg(long)]
++        stock: PathBuf,
++        /// The stock userland ramdisk partition image the bootloader unpacks
++        /// before it, which holds the properties and the typeface the overlay
++        /// takes as they are.
++        #[arg(long)]
++        ramdisk: PathBuf,
++        /// Skyward built for the device (aarch64-linux-android).
++        #[arg(long)]
++        binary: PathBuf,
++        /// The device configuration, devices/<codename>.toml.
++        #[arg(long)]
++        config: PathBuf,
++        /// The terminal's monospaced typeface.
++        #[arg(long)]
++        mono: PathBuf,
++        /// The monospaced typeface's licence, which goes with it.
++        #[arg(long)]
++        mono_license: PathBuf,
++        /// The UI typeface, for a device whose ramdisks do not carry the one
++        /// the configuration names.
++        #[arg(long)]
++        font: Option<PathBuf>,
++        /// Another file to put in the ramdisk, as `<mode>:<path>:<source>`: an
++        /// octal mode, the archive path from the ramdisk's root, and the file
++        /// it comes from. For what a device needs while it is brought up,
++        /// such as an init script that brings adb up before the recovery
++        /// service starts.
++        #[arg(long = "add", value_name = "MODE:PATH:FILE")]
++        add: Vec<String>,
++        #[arg(long)]
++        out: PathBuf,
++    },
++    /// Put files in the device's stock ramdisk partition as it stands: what
++    /// `vendor` does, without the recovery service, the properties, the init
++    /// scripts or the typefaces. For bringing a device up a step at a time.
++    /// The image fills the whole partition and ends in an unsigned AVB footer
++    /// of its own.
++    Overlay {
++        /// The stock vendor ramdisk partition image, whole, ending in its AVB
++        /// footer.
++        #[arg(long)]
++        stock: PathBuf,
++        /// The device configuration, devices/<codename>.toml, which names the
++        /// partition.
++        #[arg(long)]
++        config: PathBuf,
++        /// A file to put in the ramdisk, as `<mode>:<path>:<source>`: an octal
++        /// mode, the archive path from the ramdisk's root, and the file it
++        /// comes from.
++        #[arg(long = "add", value_name = "MODE:PATH:FILE")]
++        add: Vec<String>,
++        #[arg(long)]
++        out: PathBuf,
++    },
+     /// Build a Skyward recovery image on top of the device's stock recovery:
+     /// its init, adbd, SELinux policy and libraries stay, the recovery
+     /// service becomes Skyward. The image fills the whole partition and ends
+@@ -135,7 +218,7 @@ fn main() -> Result<()> {
+                 anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
+             }
+             let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
+-            skyward_config::DeviceConfig::load(&config)?;
++            let cfg = skyward_config::DeviceConfig::load(&config)?;
+             rd.replace(paths::RECOVERY, read(&binary)?)?;
+             // Install scripts look for the commands a stock recovery lacks
+             // among its programs, and its unzip there too, a link to ziptool
+@@ -155,19 +238,26 @@ fn main() -> Result<()> {
+                 rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
+             }
+             rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
+-            // On an unlocked device adbd keeps root when ro.secure is 0 and
+-            // lets any computer in without authorization when ro.adb.secure is
+-            // 0; init lets a later line of a property file override an earlier
+-            // one. update_engine refuses a package built before the recovery
+-            // itself unless both of the last two are set; the recovery checks
+-            // packages against the installed system instead.
++            if let Some(usb) = &cfg.usb {
++                rd.add(paths::USB_RC, 0o644, usb_rc(usb)?)?;
++            }
++            if let Some(seclabel) = cfg.usb.as_ref().and_then(|usb| usb.seclabel.as_deref()) {
++                let init_rc = rd.find(paths::INIT_RC).with_context(|| format!("{} is not in the ramdisk", paths::INIT_RC))?.data.clone();
++                rd.add(paths::ADBD_RC, 0o644, adbd_rc(&init_rc, seclabel)?)?;
++            }
++            // update_engine refuses a package built before the recovery
++            // itself unless ro.secure, ro.adb.secure and ro.debuggable are
++            // set; the recovery checks packages against the installed system
++            // instead.
+             let stock_props = &rd
+                 .find(paths::PROP_DEFAULT)
+                 .with_context(|| format!("{} is not in the ramdisk", paths::PROP_DEFAULT))?
+                 .data;
+             let mut props = without(stock_props, &BUILD_VERSION);
+-            props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
++            props = adb_props(&props, cfg.usb.as_ref().is_none_or(|usb| usb.root));
++            props.extend_from_slice(b"\nro.ota.allow_downgrade=true\n");
+             rd.replace(paths::PROP_DEFAULT, props)?;
++            unroot_later_props(&mut rd)?;
+             img.ramdisk = rd.encode()?;
+             let bytes = img.to_bytes()?;
+             // The bootloader holds the rollback index of each partition
+@@ -178,6 +268,130 @@ fn main() -> Result<()> {
+                 .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))?;
+             write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes), rollback_index)?)
+         }
++        Cmd::Linux { package, template, config, out } => {
++            let cfg = skyward_config::DeviceConfig::load(&config)?;
++            let linux = cfg.linux.as_ref().with_context(|| format!("{} names no [linux] target to install into", config.display()))?;
++            let size = partition_size(&template)?;
++            let package = skyward_linux::Package::open(&package)?;
++            let cmdline = package.manifest.cmdline()?;
++            let mut img = BootImageV0::read(&template)?;
++            img.kernel = package.kernel;
++            img.ramdisk = package.initramfs;
++            img.second = Vec::new();
++            // A Linux kernel mounts the device tree the package holds as it
++            // is: the recovery DTBO the bootloader lays over it on its
++            // recovery path stays out.
++            img.recovery_dtbo = Vec::new();
++            img.dtb = package.dtb;
++            img.set_cmdline(&cmdline)?;
++            let bytes = img.to_bytes()?;
++            // 引导器对每个分区保存一个 rollback index，原厂镜像立下的下限不能退回去
++            let rollback_index = avb::stock_rollback_index(&std::fs::read(&template).with_context(|| format!("read {}", template.display()))?)
++                .with_context(|| format!("{} has no vbmeta image the rollback index is read of", template.display()))?;
++            let image = avb::footed(&bytes, &linux.slot, size, &Sha256::digest(&bytes), rollback_index)?;
++            std::fs::write(&out, &image).with_context(|| format!("write {}", out.display()))?;
++            println!(
++                "wrote {} ({} bytes kernel, {} bytes ramdisk, {} bytes dtb, {} bytes in all, of a {size} byte {} partition)",
++                out.display(),
++                img.kernel.len(),
++                img.ramdisk.len(),
++                img.dtb.len(),
++                image.len(),
++                linux.slot
++            );
++            println!("  command line: {cmdline}");
++            Ok(())
++        }
++        Cmd::Vendor { stock, ramdisk, binary, config, mono, mono_license, font, add, out } => {
++            let cfg = skyward_config::DeviceConfig::load(&config)?;
++            let linux = cfg.linux.as_ref().with_context(|| format!("{} names no [linux] target the overlay belongs to", config.display()))?;
++            let size = partition_size(&stock)?;
++            let base = BootImageV0::read(&ramdisk)?;
++            let base = Ramdisk::decode(&base.ramdisk).with_context(|| format!("read the ramdisk of {}", ramdisk.display()))?;
++            let mut img = BootImageV0::read(&stock)?;
++            let mut rd = Ramdisk::decode(&img.ramdisk).with_context(|| format!("read the ramdisk of {}", stock.display()))?;
++            let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
++            let recovery = cfg.device.recovery_path.as_str();
++            let (dir, name) = recovery.rsplit_once('/').with_context(|| format!("the recovery's path {recovery:?} has no folder to put its commands in"))?;
++            rd.add(recovery, 0o750, read(&binary)?)?;
++            // Install scripts look for the commands a stock recovery lacks
++            // among its programs; each is the recovery service itself, run as
++            // the command it is started as.
++            for command in paths::COMMANDS {
++                let command = command.rsplit_once('/').expect("a command with a folder").1;
++                rd.link(&format!("{dir}/{command}"), name)?;
++            }
++            rd.add(paths::CONFIG, 0o644, read(&config)?)?;
++            if rd.find(&cfg.interface.font).is_none() && base.find(&cfg.interface.font).is_none() {
++                let font = font.as_ref().with_context(|| format!("neither ramdisk holds {}, the typeface the configuration names; give it with --font", cfg.interface.font))?;
++                rd.add(&cfg.interface.font, 0o644, read(font)?)?;
++            }
++            rd.add(&cfg.interface.mono, 0o644, read(&mono)?)?;
++            let (mono_dir, _) = cfg.interface.mono.rsplit_once('/').with_context(|| format!("the monospaced typeface's path {:?} has no folder", cfg.interface.mono))?;
++            let license = format!("{mono_dir}/{}", paths::MONO_LICENSE.rsplit_once('/').expect("a licence with a folder").1);
++            rd.add(&license, 0o644, read(&mono_license)?)?;
++            if base.find(paths::TASK_PROFILES).is_none() {
++                // logd stops as soon as it cannot find the profiles it asks
++                // for, and a stock recovery may carry none.
++                rd.add(paths::TASK_PROFILES, 0o644, TASK_PROFILES.to_vec())?;
++            }
++            rd.add(paths::MTP_RC, 0o644, MTP_RC.to_vec())?;
++            if let Some(usb) = &cfg.usb {
++                rd.add(paths::USB_RC, 0o644, usb_rc(usb)?)?;
++            }
++            if let Some(seclabel) = cfg.usb.as_ref().and_then(|usb| usb.seclabel.as_deref()) {
++                let init_rc = base
++                    .find(paths::INIT_RC)
++                    .or_else(|| rd.find(paths::INIT_RC))
++                    .with_context(|| format!("{} is in neither ramdisk", paths::INIT_RC))?
++                    .data
++                    .clone();
++                rd.add(paths::ADBD_RC, 0o644, adbd_rc(&init_rc, seclabel)?)?;
++            }
++            // The userland ramdisk's property file comes whole, the lines adb
++            // runs by after it.
++            let stock_props = base.find(paths::PROP_DEFAULT).with_context(|| format!("{} is in neither ramdisk", paths::PROP_DEFAULT))?;
++            let props = adb_props(&stock_props.data, cfg.usb.as_ref().is_none_or(|usb| usb.root));
++            rd.add(paths::PROP_DEFAULT, 0o644, props)?;
++            unroot_later_props(&mut rd)?;
++            adds(&mut rd, &add)?;
++            img.ramdisk = rd.encode_gzip()?;
++            let bytes = img.to_bytes()?;
++            let rollback_index = overlay_rollback_index(&stock)?;
++            let image = avb::footed(&bytes, &linux.overlay, size, &Sha256::digest(&bytes), rollback_index)?;
++            std::fs::write(&out, &image).with_context(|| format!("write {}", out.display()))?;
++            println!(
++                "wrote {} ({} bytes ramdisk, {} entries, {} bytes in all, of a {size} byte {} partition)",
++                out.display(),
++                img.ramdisk.len(),
++                rd.entries.len(),
++                image.len(),
++                linux.overlay
++            );
++            Ok(())
++        }
++        Cmd::Overlay { stock, config, add, out } => {
++            let cfg = skyward_config::DeviceConfig::load(&config)?;
++            let linux = cfg.linux.as_ref().with_context(|| format!("{} names no [linux] target the overlay belongs to", config.display()))?;
++            let size = partition_size(&stock)?;
++            let mut img = BootImageV0::read(&stock)?;
++            let mut rd = Ramdisk::decode(&img.ramdisk).with_context(|| format!("read the ramdisk of {}", stock.display()))?;
++            adds(&mut rd, &add)?;
++            img.ramdisk = rd.encode_gzip()?;
++            let bytes = img.to_bytes()?;
++            let rollback_index = overlay_rollback_index(&stock)?;
++            let image = avb::footed(&bytes, &linux.overlay, size, &Sha256::digest(&bytes), rollback_index)?;
++            std::fs::write(&out, &image).with_context(|| format!("write {}", out.display()))?;
++            println!(
++                "wrote {} ({} bytes ramdisk, {} entries, {} bytes in all, of a {size} byte {} partition)",
++                out.display(),
++                img.ramdisk.len(),
++                rd.entries.len(),
++                image.len(),
++                linux.overlay
++            );
++            Ok(())
++        }
+         Cmd::Stock { config, out } => {
+             let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
+             println!("version={}\npackage={}\nrecovery={}", stock.version, stock.package, stock.recovery);
+@@ -194,6 +408,13 @@ fn main() -> Result<()> {
+     }
+ }
+ 
++/// The rollback index of the stock overlay partition's own vbmeta image,
++/// which the bootloader holds the next image written there against.
++fn overlay_rollback_index(stock: &Path) -> Result<u64> {
++    avb::stock_rollback_index(&std::fs::read(stock).with_context(|| format!("read {}", stock.display()))?)
++        .with_context(|| format!("{} has no vbmeta image the rollback index is read of", stock.display()))
++}
++
+ /// The partition a recovery is made on, as a full update package names it.
+ const RECOVERY: &str = "recovery";
+ 
+@@ -225,6 +446,22 @@ fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()>
+     Ok(())
+ }
+ 
++/// Put each `<mode>:<path>:<source>` file in `rd`: an octal mode, the
++/// archive path from the ramdisk's root, and the file it comes from. A later
++/// entry of the same path takes the place of an earlier one.
++fn adds(rd: &mut Ramdisk, add: &[String]) -> Result<()> {
++    for text in add {
++        let mut parts = text.splitn(3, ':');
++        let (Some(mode), Some(path), Some(source)) = (parts.next(), parts.next(), parts.next()) else {
++            bail!("--add {text:?} is not <mode>:<path>:<source>");
++        };
++        let mode = u32::from_str_radix(mode.trim_start_matches("0o"), 8).with_context(|| format!("--add {text:?}: the mode is not octal"))?;
++        let data = std::fs::read(source).with_context(|| format!("read {source}"))?;
++        rd.add(path, mode, data)?;
++    }
++    Ok(())
++}
++
+ /// The size of the partition `stock` fills: all of it, as the phone and a
+ /// full update package hold it, which its AVB footer ends.
+ fn partition_size(stock: &Path) -> Result<usize> {
+@@ -257,6 +494,122 @@ const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.
+ /// profiles do, only the timer slack applies here.
+ const TASK_PROFILES: &[u8] = include_bytes!("task_profiles.json");
+ 
++/// The line that decides whether adb keeps root and lets a computer in
++/// without authorization. Android sets a property once, so a stock line for
++/// one of these has to be taken out before the value wanted is added.
++const ROOT: [&str; 3] = ["ro.secure", "ro.adb.secure", "ro.debuggable"];
++
++/// What an adbd that keeps root runs by: root, no authorization.
++const ADB_KEEPS_ROOT: &[u8] = b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\n";
++
++/// What an adbd that drops to the shell user runs by: it drops, and with no
++/// build to be debuggable by, the authorization check stays on, so the build
++/// is marked debuggable and authorization is opened.
++const ADB_KEEPS_SHELL: &[u8] = b"\nro.secure=1\nro.adb.secure=0\nro.debuggable=1\n";
++
++/// The boot property files Android reads after the one adb's lines are
++/// written into, in the order it reads them. A later file overrides an
++/// earlier one, so the lines have to come out of each file that sets them:
++/// a stock phone's vendor properties set ro.adb.secure=1.
++const LATER_PROP_FILES: [&str; 8] = [
++    "system/build.prop",
++    "system_ext/build.prop",
++    "vendor/default.prop",
++    "vendor/build.prop",
++    "odm/etc/build.prop",
++    "odm/default.prop",
++    "odm/build.prop",
++    "product/build.prop",
++];
++
++/// Take the lines adb runs by out of the property files Android reads after
++/// the one they are written into, so that none of them puts another value
++/// back.
++fn unroot_later_props(rd: &mut Ramdisk) -> Result<()> {
++    for path in LATER_PROP_FILES {
++        let Some(file) = rd.find(path) else { continue };
++        let stripped = without(&file.data, &ROOT);
++        if stripped == file.data {
++            continue;
++        }
++        rd.replace(path, stripped)?;
++    }
++    Ok(())
++}
++
++/// The property file `props` with the lines adb runs by replaced. Whether
++/// adbd keeps root is the phone's: a phone whose policy cannot give adbd the
++/// `su` context its service line names for root has adbd die on that check at
++/// startup, so there adbd drops to the shell user instead, unless the
++/// configuration names a domain for it to run in.
++fn adb_props(props: &[u8], root: bool) -> Vec<u8> {
++    let mut out = without(props, &ROOT);
++    out.extend_from_slice(if root { ADB_KEEPS_ROOT } else { ADB_KEEPS_SHELL });
++    out
++}
++
++/// The init rules that run adbd in `seclabel`, for a phone whose policy
++/// gives adbd no root of its own: the stock service's own lines, less the
++/// `su` context a root adbd would have to take, in that domain's place. Init
++/// applies it to the service the recovery's earlier rules defined, the stock
++/// rules being read first.
++fn adbd_rc(init_rc: &[u8], seclabel: &str) -> Result<Vec<u8>> {
++    let text = std::str::from_utf8(init_rc).context("the recovery's init rules are not UTF-8")?;
++    let mut lines = text.lines();
++    let service = lines
++        .find_map(|line| {
++            let words: Vec<&str> = line.split_whitespace().collect();
++            (words.len() > 2 && words[0] == "service" && words[1] == "adbd").then_some(words)
++        })
++        .context("the recovery's init rules define no adbd service")?;
++    // The recovery's own rootfs is unlabeled: adbd's domain may neither
++    // execute the shell there nor setcon to it, and this phone's policy has no
++    // `su` domain for a root adbd to take. The recovery's domain has all
++    // three, so adbd is defined anew in it.
++    let mut out = String::from(
++        "# adbd runs in the domain the recovery itself runs in: this phone's policy\n# gives the adbd domain no root of its own to keep, while the recovery's\n# domain can execute the shell and set its context. Init applies this to the\n# stock service, which its own rules define first.\n",
++    );
++    out.push_str(&service.iter().filter(|word| !word.starts_with("--root_seclabel=")).copied().collect::<Vec<_>>().join(" "));
++    out.push('\n');
++    // The stock service's options, less the context it runs in, which is the
++    // one thing this file changes. `override` lets a later file replace a
++    // service an earlier one defined.
++    out.push_str("    override\n");
++    for line in lines {
++        if line.trim().is_empty() || !line.starts_with([' ', '\t']) {
++            break;
++        }
++        if line.split_whitespace().next() == Some("seclabel") {
++            continue;
++        }
++        out.push_str(line);
++        out.push('\n');
++    }
++    out.push_str(&format!("    seclabel {seclabel}\n"));
++    Ok(out.into_bytes())
++}
++
++/// The init rules that reach adb on a phone whose init knows no rule for
++/// `adb` alone: ask for the set of functions it does know, then name the
++/// port `adb` again, which is the state the recovery waits for.
++fn usb_rc(usb: &skyward_config::Usb) -> Result<Vec<u8>> {
++    let adb = usb.adb.trim();
++    ensure!(!adb.is_empty() && !adb.contains([' ', '\t', '\n', '\r']), "the adb configuration {:?} is not one word", usb.adb);
++    let rules = format!(
++        r"# This phone's init builds the port from rules of its own, which name
++# sets of functions that carry adb, but not adb by itself. Asking for the
++# set it does name brings adbd up, and the port is named adb again below,
++# which is the state the recovery waits for.
++on property:sys.usb.config=adb && property:sys.usb.configfs=1
++    setprop sys.usb.config {adb}
++
++on property:sys.usb.state={adb}
++    setprop sys.usb.state adb
++"
++    );
++    Ok(rules.into_bytes())
++}
++
+ /// The init rules that give the USB port file transfer, beside adb or
+ /// alone, which a stock recovery does not offer.
+ const MTP_RC: &[u8] = include_bytes!("mtp.rc");
+@@ -382,4 +735,45 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
+         let kept = without(b"a=1\nb=2", &BUILD_VERSION);
+         assert_eq!(kept, b"a=1\nb=2");
+     }
++
++    #[test]
++    fn an_adbd_that_keeps_root_gets_the_stock_root_lines_taken_out() {
++        let props = b"ro.secure=1\nro.debuggable=0\nro.adb.secure=1\nro.adb.secure=1\n";
++        let text = String::from_utf8(adb_props(props, true)).expect("property files are text");
++        assert_eq!(text.matches("ro.adb.secure=").count(), 1);
++        assert_eq!(text.matches("ro.secure=").count(), 1);
++        assert!(text.ends_with("ro.secure=0\nro.adb.secure=0\nro.debuggable=1\n"));
++    }
++
++    #[test]
++    fn an_adbd_that_drops_to_shell_drops_and_needs_no_authorization() {
++        let props = b"ro.secure=1\nro.debuggable=0\nro.adb.secure=1\n";
++        let text = String::from_utf8(adb_props(props, false)).expect("property files are text");
++        assert_eq!(text.matches("ro.adb.secure=").count(), 1, "the stock line is taken out, the wanted one added");
++        assert!(text.ends_with("\nro.secure=1\nro.adb.secure=0\nro.debuggable=1\n"), "it drops (ro.secure), and the authorization check is off (debuggable, adb.secure)");
++    }
++
++    const STOCK_INIT_RC: &[u8] = b"service recovery /sbin/recovery\n    seclabel u:r:recovery:s0\n\nservice adbd /system/bin/adbd --root_seclabel=u:r:su:s0 --device_banner=recovery\n    disabled\n    socket adbd stream 660 system system\n    seclabel u:r:adbd:s0\n\nservice fastbootd /system/bin/fastbootd\n    disabled\n";
++
++    fn adbd_rules() -> String {
++        String::from_utf8(adbd_rc(STOCK_INIT_RC, "u:r:recovery:s0").expect("the rules define adbd")).expect("init rules are text")
++    }
++
++    #[test]
++    fn adbd_is_defined_anew_in_the_domain_given_less_the_su_context() {
++        let rules = adbd_rules();
++        assert!(rules.contains("\nservice adbd /system/bin/adbd --device_banner=recovery\n"), "the stock arguments stay, less the su context");
++        assert!(!rules.contains("root_seclabel"), "a root adbd takes no context of its own here");
++        assert!(rules.contains("\n    override\n"), "init takes it as a new definition of the stock service");
++        assert!(rules.contains("\n    disabled\n") && rules.contains("\n    socket adbd stream 660 system system\n"), "the stock options stay");
++        assert!(!rules.contains("u:r:adbd:s0"), "the stock context is taken out");
++        assert!(rules.ends_with("    seclabel u:r:recovery:s0\n"), "the domain the recovery runs in is put in its place");
++        assert!(!rules.contains("fastbootd") && !rules.contains("recovery /sbin/recovery"), "only adbd's own lines are taken");
++    }
++
++    #[test]
++    fn init_rules_without_adbd_are_refused() {
++        let rules = b"service recovery /sbin/recovery\n    seclabel u:r:recovery:s0\n";
++        assert!(adbd_rc(rules, "u:r:recovery:s0").is_err());
++    }
+ }
+diff --git a/crates/skyward-pack/src/mtp.rc b/crates/skyward-pack/src/mtp.rc
+index 604f7f2..7c2e68f 100644
+--- a/crates/skyward-pack/src/mtp.rc
++++ b/crates/skyward-pack/src/mtp.rc
+@@ -7,7 +7,10 @@ on fs && property:sys.usb.configfs=1
+     mkdir /dev/usb-ffs/mtp 0770 root root
+     mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=0,gid=0
+ 
+-on property:sys.usb.config=mtp,adb && property:sys.usb.config_disable=0
++# A stock recovery starts adbd only for the sets of functions its own maker
++# names, and none of them is mtp,adb; a phone that guards this with the
++# usb-gadget HAL's sys.usb.config_disable never has that property set here.
++on property:sys.usb.config=mtp,adb
+     start adbd
+ 
+ on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:sys.usb.ffs.mtp.ready=1 && property:sys.usb.configfs=1

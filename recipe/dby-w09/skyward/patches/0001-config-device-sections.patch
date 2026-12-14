@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: loa <loa@local>
+Date: Mon, 14 Dec 2026 04:36:35 +0800
+Subject: [PATCH] feat(config): name the recovery's userspace paths, the adb
+ function sets a phone's init knows, the Linux target's partitions and the
+ panel modes a phone needs
+
+---
+ crates/skyward-config/src/lib.rs | 130 +++++++++++++++++++++++++++++++
+ 1 file changed, 130 insertions(+)
+
+diff --git a/crates/skyward-config/src/lib.rs b/crates/skyward-config/src/lib.rs
+index 34f62d0..5135ce7 100644
+--- a/crates/skyward-config/src/lib.rs
++++ b/crates/skyward-config/src/lib.rs
+@@ -34,6 +34,15 @@ pub mod ramdisk {
+     pub const TASK_PROFILES: &str = "system/etc/task_profiles.json";
+     /// The init rules that set up file transfer's USB function.
+     pub const MTP_RC: &str = "system/etc/init/skyward-mtp.rc";
++    /// The init rules that reach adb on a phone whose init knows no rule
++    /// for `adb` alone, written from the configuration's `[usb]` section.
++    pub const USB_RC: &str = "system/etc/init/skyward-usb.rc";
++    /// The init rules that hand adbd to the domain a `[usb] seclabel` names,
++    /// written from the stock recovery's own rules for it.
++    pub const ADBD_RC: &str = "system/etc/init/skyward-adbd.rc";
++    /// The stock init rules, which define the services the recovery runs,
++    /// adbd among them.
++    pub const INIT_RC: &str = "system/etc/init/hw/init.rc";
+ 
+     /// Whether the running root is Skyward's recovery ramdisk.
+     pub fn in_recovery() -> bool {
+@@ -82,6 +91,15 @@ pub struct DeviceConfig {
+     /// The phone's WLAN, on phones whose driver the recovery brings up.
+     #[serde(default)]
+     pub wlan: Option<Wlan>,
++    #[serde(default)]
++    pub interface: Interface,
++    /// The Linux target this phone runs beside the system it came with.
++    #[serde(default)]
++    pub linux: Option<Linux>,
++    /// How the port reaches adb, on phones whose init knows no rule for
++    /// `adb` alone.
++    #[serde(default)]
++    pub usb: Option<Usb>,
+     /// Where the phone maker answers which system is the newest, on phones
+     /// whose server the recovery knows.
+     #[serde(default)]
+@@ -306,6 +324,11 @@ pub struct Device {
+     /// System property that carries the vendor OS version.
+     #[serde(default = "default_os_version_prop")]
+     pub os_version_prop: String,
++    /// Where the recovery service's program sits in the phone's ramdisk,
++    /// which phones whose recovery userland comes from partitions of their
++    /// own put elsewhere than `system/bin/recovery`.
++    #[serde(default = "default_recovery_path")]
++    pub recovery_path: String,
+ }
+ 
+ #[derive(Debug, Clone, Default, Deserialize)]
+@@ -323,6 +346,44 @@ pub struct Display {
+     /// sliding over another rounds its leading corners to it.
+     #[serde(default)]
+     pub corner_radius: u32,
++    /// The raw level at the top of the brightness slider, for a panel whose
++    /// device tree does not give its normal maximum: the stock system's
++    /// slider reaches this level and no further.
++    #[serde(default)]
++    pub backlight_max: Option<u32>,
++    /// Which of the panel's modes to run in.
++    #[serde(default)]
++    pub refresh: Refresh,
++    /// How long after boot the panel may be committed to for the first time,
++    /// in milliseconds. The bootloader lights the panel itself, and on this
++    /// phone the touch daemon handshakes with the touch controller in the
++    /// seconds after boot: a display commit landing inside that window makes
++    /// the daemon give the controller up for the rest of the boot, and the
++    /// handshake is over about 3.6 seconds in. Left out, the display is taken
++    /// over as soon as the pages have something to draw.
++    #[serde(default)]
++    pub first_commit_after_ms: Option<u64>,
++    /// Whether the panel may go past its rest into off, with the display
++    /// processor stopped and the panel's rails and clocks cut. A panel that
++    /// comes back from that with nothing on it, or whose touch controller
++    /// stops delivering frames, stays at rest instead: the stock system's
++    /// screen-off state is the deeper one only where the panel takes it.
++    #[serde(default = "default_true")]
++    pub panel_turns_off: bool,
++}
++
++/// Which of a panel's modes the recovery runs in.
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum Refresh {
++    /// The fastest refresh at the size the panel prefers, as Android runs a
++    /// phone whose touch reports at that rate too.
++    #[default]
++    Fastest,
++    /// The mode the panel marks preferred, for a panel whose faster mode
++    /// leaves the display processor scanning out frames the panel never
++    /// shows.
++    Preferred,
+ }
+ 
+ #[derive(Debug, Clone, Deserialize)]
+@@ -474,6 +535,63 @@ pub fn capability(name: &str) -> Option<u32> {
+     CAPABILITIES.iter().position(|c| *c == name).map(|n| n as u32)
+ }
+ 
++/// The set of USB functions a phone's init does know, which carries adb, on
++/// phones whose init has no rule for `adb` alone: Skyward asks the port to
++/// be adb by itself, which those phones build nothing for.
++#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
++pub struct Usb {
++    /// The set of functions to ask for instead, such as `manufacture,adb`.
++    pub adb: String,
++    /// Whether adbd keeps root. Left on for phones whose policy lets adbd take
++    /// the `su` context its service line names for a root adbd. A phone whose
++    /// policy grants adbd no way to take that context has adbd die on the
++    /// check at startup whenever it keeps root (DBY-W09, W32: SIGABRT every
++    /// five seconds), so there adbd drops to the shell user instead unless
++    /// `seclabel` names a domain it may run in.
++    #[serde(default = "default_true")]
++    pub root: bool,
++    /// The SELinux context adbd runs in, for a phone whose policy gives adbd
++    /// no root of its own: no `su` domain to take for a root adbd, and no way
++    /// for the `adbd` domain to setcon to the shell or to execute it, since a
++    /// recovery's rootfs is unlabeled. The domain the recovery itself runs in
++    /// has both, so adbd is defined anew in it, as an override of the stock
++    /// service, with the `su` context its line names left out.
++    #[serde(default)]
++    pub seclabel: Option<String>,
++}
++
++/// The typefaces the recovery draws the pages with, as archive paths from
++/// the root of its ramdisk.
++#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
++pub struct Interface {
++    /// The pages' typeface.
++    #[serde(default = "default_font")]
++    pub font: String,
++    /// The terminal's monospaced typeface.
++    #[serde(default = "default_mono")]
++    pub mono: String,
++}
++
++impl Default for Interface {
++    fn default() -> Self {
++        Self { font: default_font(), mono: default_mono() }
++    }
++}
++
++/// A Linux system the recovery installs and starts beside the phone's own:
++/// its boot image comes from a package and goes in one partition, while the
++/// phone's own boot image waits in another.
++#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
++pub struct Linux {
++    /// The partition the Linux boot image goes in.
++    pub slot: String,
++    /// The partition the phone's own boot image is kept in while Linux is in
++    /// the slot.
++    pub harmonyos: String,
++    /// The ramdisk partition the recovery's userspace overlay is written to.
++    pub overlay: String,
++}
++
+ /// A property of the installed system, and a value it may have.
+ #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+ pub struct Property {
+@@ -499,6 +617,18 @@ fn default_true() -> bool {
+     true
+ }
+ 
++fn default_font() -> String {
++    ramdisk::FONT.into()
++}
++
++fn default_mono() -> String {
++    ramdisk::MONO.into()
++}
++
++fn default_recovery_path() -> String {
++    ramdisk::RECOVERY.into()
++}
++
+ fn default_os_version_prop() -> String {
+     "ro.build.display.id".into()
+ }

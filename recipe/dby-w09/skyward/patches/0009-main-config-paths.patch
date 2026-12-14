@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: loa <loa@local>
+Date: Mon, 14 Dec 2026 04:36:51 +0800
+Subject: [PATCH] feat: take the recovery's programs and typefaces from the
+ configuration on a phone whose system has no slots
+
+---
+ crates/skyward/src/main.rs | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/crates/skyward/src/main.rs b/crates/skyward/src/main.rs
+index ac8f652..ee26b81 100644
+--- a/crates/skyward/src/main.rs
++++ b/crates/skyward/src/main.rs
+@@ -859,11 +859,14 @@ fn recovery() -> Result<()> {
+             // erasing them, which may take super with them, and undoing
+             // shared blocks, which writes to the slot's own.
+             let mut programs = cfg.services.clone();
+-            if !matches!(request.work, bcb::Work::Fastboot | bcb::Work::WipeAb { .. } | bcb::Work::UnshareBlocks) {
++            // A phone whose system the recovery installs in whole partitions
++            // of its own has no super to mount; what runs from its own
++            // partitions is the configuration's alone.
++            if cfg.device.ab && !matches!(request.work, bcb::Work::Fastboot | bcb::Work::WipeAb { .. } | bcb::Work::UnshareBlocks) {
+                 programs.extend(prepare(&cfg, booted_slot()?)?);
+             }
+             let root = Path::new("/");
+-            ui::run(&cfg, &programs, &root.join(ramdisk::FONT), &root.join(ramdisk::MONO), kept, request, Screen::Home, None)
++            ui::run(&cfg, &programs, &root.join(&cfg.interface.font), &root.join(&cfg.interface.mono), kept, request, Screen::Home, None)
+         }
+         #[cfg(not(target_os = "android"))]
+         {

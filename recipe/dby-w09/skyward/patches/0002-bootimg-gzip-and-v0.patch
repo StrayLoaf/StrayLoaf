@@ -1,0 +1,330 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: loa <loa@local>
+Date: Mon, 14 Dec 2026 04:36:40 +0800
+Subject: [PATCH] feat(bootimg): read and write gzip newc archives, and the
+ version 0 boot image a bootloader joins several partitions into
+
+---
+ .gitignore                             |   1 +
+ crates/skyward-bootimg/Cargo.toml      |   3 +
+ crates/skyward-bootimg/src/image_v0.rs | 198 +++++++++++++++++++++++++
+ crates/skyward-bootimg/src/lib.rs      |   4 +-
+ crates/skyward-bootimg/src/ramdisk.rs  |  37 ++++-
+ 5 files changed, 239 insertions(+), 4 deletions(-)
+ create mode 100644 crates/skyward-bootimg/src/image_v0.rs
+
+diff --git a/.gitignore b/.gitignore
+index 991a826..bf975af 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -15,3 +15,4 @@ NOTES.md
+ TODO.md
+ *.draft.md
+ notes/
++.tmp/
+diff --git a/crates/skyward-bootimg/Cargo.toml b/crates/skyward-bootimg/Cargo.toml
+index c86d40d..1ab4b3d 100644
+--- a/crates/skyward-bootimg/Cargo.toml
++++ b/crates/skyward-bootimg/Cargo.toml
+@@ -11,6 +11,9 @@ workspace = true
+ abootimg-oxide = "0.5.2"
+ anyhow = { workspace = true }
+ cpio = "0.4.1"
++# The gzip framing the ramdisks of phones whose recovery the bootloader
++# joins out of partitions of its own use.
++flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
+ libc = { workspace = true }
+ lz4_flex = "0.14.0"
+ 
+diff --git a/crates/skyward-bootimg/src/image_v0.rs b/crates/skyward-bootimg/src/image_v0.rs
+new file mode 100644
+index 0000000..13d255d
+--- /dev/null
++++ b/crates/skyward-bootimg/src/image_v0.rs
+@@ -0,0 +1,198 @@
++use abootimg_oxide::{binrw::io::Cursor, Header, HeaderV0, HeaderV0Versioned};
++use anyhow::{anyhow, bail, ensure, Context, Result};
++use std::fs;
++use std::path::Path;
++
++/// A boot image with header version 0, 1 or 2, as the bootloader of a phone
++/// whose recovery the bootloader joins out of partitions of its own lays one
++/// out: the header, then the kernel, the ramdisk, the second stage, the
++/// recovery DTBO and the DTB, each padded to the header's page size, in that
++/// order, the versions past 0 adding what they add.
++///
++/// Version 3 and 4 images, whose layout is another one, are read and written
++/// by [`crate::BootImage`].
++pub struct BootImageV0 {
++    pub header: HeaderV0,
++    pub kernel: Vec<u8>,
++    pub ramdisk: Vec<u8>,
++    pub second: Vec<u8>,
++    pub recovery_dtbo: Vec<u8>,
++    pub dtb: Vec<u8>,
++}
++
++fn section(bytes: &[u8], at: usize, len: u32, what: &str) -> Result<Vec<u8>> {
++    let end = at + len as usize;
++    bytes.get(at..end).map(<[u8]>::to_vec).ok_or_else(|| anyhow!("{what} runs past the end of the image"))
++}
++
++impl BootImageV0 {
++    pub fn read(path: &Path) -> Result<Self> {
++        let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
++        BootImageV0::parse(&bytes).with_context(|| format!("read {}", path.display()))
++    }
++
++    /// The image `bytes` hold, as a partition holds it: the image, then
++    /// whatever fills the partition after it.
++    pub fn parse(bytes: &[u8]) -> Result<Self> {
++        let header = match Header::parse(&mut Cursor::new(bytes)).context("header")? {
++            Header::V0(h) => h,
++            Header::V3(h) => bail!("header version {} lays its sections out another way", h.header_version()),
++        };
++        let kernel = section(bytes, header.kernel_position(), header.kernel_size, "kernel")?;
++        let ramdisk = section(bytes, header.ramdisk_position(), header.ramdisk_size, "ramdisk")?;
++        let second = section(bytes, header.second_bootloader_position(), header.second_bootloader_size, "second stage")?;
++        let (recovery_dtbo_size, dtb_size) = match header.versioned {
++            HeaderV0Versioned::V0 => (0, 0),
++            HeaderV0Versioned::V1 { recovery_dtbo_size, .. } => (recovery_dtbo_size, 0),
++            HeaderV0Versioned::V2 { recovery_dtbo_size, dtb_size, .. } => (recovery_dtbo_size, dtb_size),
++        };
++        let recovery_dtbo = section(bytes, header.recovery_dtbo_position(), recovery_dtbo_size, "recovery DTBO")?;
++        let dtb = match header.dtb_position() {
++            Some(at) => section(bytes, at, dtb_size, "DTB")?,
++            None => Vec::new(),
++        };
++        Ok(BootImageV0 { header, kernel, ramdisk, second, recovery_dtbo, dtb })
++    }
++
++    /// The image with sizes taken from its parts, laid out in the order the
++    /// header's version has. The legacy hash digest is left zero: a
++    /// bootloader that would check it reads a zero digest as no digest to
++    /// check, and a digest written over parts that changed would turn the
++    /// image away.
++    pub fn to_bytes(&self) -> Result<Vec<u8>> {
++        let mut header = self.header.clone();
++        header.kernel_size = u32::try_from(self.kernel.len()).context("kernel size")?;
++        header.ramdisk_size = u32::try_from(self.ramdisk.len()).context("ramdisk size")?;
++        header.second_bootloader_size = u32::try_from(self.second.len()).context("second stage size")?;
++        header.hash_digest = [0; 32];
++        match &mut header.versioned {
++            HeaderV0Versioned::V0 => {
++                ensure!(self.recovery_dtbo.is_empty(), "a version 0 image holds no recovery DTBO");
++                ensure!(self.dtb.is_empty(), "a version 0 image holds no DTB");
++            }
++            HeaderV0Versioned::V1 { recovery_dtbo_size, .. } => {
++                *recovery_dtbo_size = u32::try_from(self.recovery_dtbo.len()).context("recovery DTBO size")?;
++                ensure!(self.dtb.is_empty(), "a version 1 image holds no DTB");
++            }
++            HeaderV0Versioned::V2 { recovery_dtbo_size, dtb_size, .. } => {
++                *recovery_dtbo_size = u32::try_from(self.recovery_dtbo.len()).context("recovery DTBO size")?;
++                *dtb_size = u32::try_from(self.dtb.len()).context("DTB size")?;
++            }
++        }
++        let page = self.page_size();
++        let mut out = Vec::new();
++        Header::V0(header.clone()).write(&mut out).context("write header")?;
++        pad(&mut out, page);
++        for part in [&self.kernel, &self.ramdisk, &self.second] {
++            out.extend_from_slice(part);
++            pad(&mut out, page);
++        }
++        match header.versioned {
++            HeaderV0Versioned::V0 => {}
++            HeaderV0Versioned::V1 { .. } => {
++                out.extend_from_slice(&self.recovery_dtbo);
++                pad(&mut out, page);
++            }
++            HeaderV0Versioned::V2 { .. } => {
++                out.extend_from_slice(&self.recovery_dtbo);
++                pad(&mut out, page);
++                out.extend_from_slice(&self.dtb);
++                pad(&mut out, page);
++            }
++        }
++        Ok(out)
++    }
++
++    pub fn page_size(&self) -> usize {
++        self.header.page_size as usize
++    }
++
++    /// The kernel command line the bootloader hands the kernel: the bytes up
++    /// to the first zero of the header's field.
++    pub fn cmdline(&self) -> &[u8] {
++        let field = &self.header.cmdline[..];
++        &field[..field.iter().position(|b| *b == 0).unwrap_or(field.len())]
++    }
++
++    /// Set the kernel command line, zero-filling the rest of the header's
++    /// 1536-byte field.
++    pub fn set_cmdline(&mut self, cmdline: &str) -> Result<()> {
++        let bytes = cmdline.as_bytes();
++        ensure!(bytes.len() < self.header.cmdline.len(), "the command line is {} bytes; the field takes at most {}", bytes.len(), self.header.cmdline.len() - 1);
++        let mut field = Box::new([0u8; 512 + 1024]);
++        field[..bytes.len()].copy_from_slice(bytes);
++        self.header.cmdline = field;
++        Ok(())
++    }
++}
++
++fn pad(out: &mut Vec<u8>, page: usize) {
++    out.resize(out.len().div_ceil(page) * page, 0);
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use abootimg_oxide::OsVersionPatch;
++
++    /// A version 2 image the way the phone's own boot image is laid out:
++    /// page size 4096, small sections in each place.
++    fn image() -> BootImageV0 {
++        let header = HeaderV0 {
++            kernel_size: 0,
++            kernel_addr: 0x8000,
++            ramdisk_size: 0,
++            ramdisk_addr: 0x2000000,
++            second_bootloader_size: 0,
++            second_bootloader_addr: 0,
++            tags_addr: 0x100,
++            page_size: 4096,
++            osversionpatch: OsVersionPatch(0),
++            board_name: [0; 16],
++            hash_digest: [0; 32],
++            cmdline: Box::new([0; 512 + 1024]),
++            versioned: HeaderV0Versioned::V2 { recovery_dtbo_size: 0, recovery_dtbo_addr: 0, dtb_size: 0, dtb_addr: 0x1f00000 },
++        };
++        BootImageV0 { header, kernel: b"kernel".to_vec(), ramdisk: b"ramdisk".to_vec(), second: Vec::new(), recovery_dtbo: Vec::new(), dtb: b"dtb".to_vec() }
++    }
++
++    #[test]
++    fn the_parts_come_back_as_they_went_in() {
++        let mut made = image();
++        made.set_cmdline("console=tty0 root=/dev/mmcblk0p1").unwrap();
++        let back = BootImageV0::parse(&made.to_bytes().unwrap()).unwrap();
++        assert_eq!(back.kernel, b"kernel");
++        assert_eq!(back.ramdisk, b"ramdisk");
++        assert_eq!(back.dtb, b"dtb");
++        assert_eq!(back.cmdline(), b"console=tty0 root=/dev/mmcblk0p1");
++        assert!(matches!(back.header.versioned, HeaderV0Versioned::V2 { dtb_size: 3, .. }), "each section's size is the one it holds");
++    }
++
++    #[test]
++    fn a_partition_filled_after_the_image_reads_the_same() {
++        let mut bytes = image().to_bytes().unwrap();
++        bytes.resize(1 << 20, 0);
++        let back = BootImageV0::parse(&bytes).unwrap();
++        assert_eq!(back.kernel, b"kernel");
++        assert_eq!(back.dtb, b"dtb");
++    }
++
++    #[test]
++    fn a_version_0_image_holds_no_later_sections() {
++        let mut made = image();
++        made.header.versioned = HeaderV0Versioned::V0;
++        made.header.page_size = 2048;
++        made.recovery_dtbo = b"dtbo".to_vec();
++        assert!(made.to_bytes().is_err());
++        made.recovery_dtbo.clear();
++        made.dtb.clear();
++        assert!(made.to_bytes().is_ok());
++    }
++
++    #[test]
++    fn a_command_line_too_long_for_the_field_is_refused() {
++        let mut made = image();
++        assert!(made.set_cmdline(&"a".repeat(1536)).is_err());
++        assert!(made.set_cmdline(&"a".repeat(1535)).is_ok());
++    }
++}
+diff --git a/crates/skyward-bootimg/src/lib.rs b/crates/skyward-bootimg/src/lib.rs
+index b35dff4..c9c271a 100644
+--- a/crates/skyward-bootimg/src/lib.rs
++++ b/crates/skyward-bootimg/src/lib.rs
+@@ -1,9 +1,11 @@
+-//! Android boot images with header version 3 or 4, and the newc archives
++//! Android boot images, with header version 0 to 4, and the newc archives
+ //! their ramdisks are: read, changed and written again, by the image packer
+ //! on a computer and by the recovery on the phone.
+ 
+ mod image;
++mod image_v0;
+ mod ramdisk;
+ 
+ pub use image::BootImage;
++pub use image_v0::BootImageV0;
+ pub use ramdisk::{lz4_legacy, Entry, Ramdisk};
+diff --git a/crates/skyward-bootimg/src/ramdisk.rs b/crates/skyward-bootimg/src/ramdisk.rs
+index a266fa3..66c32e3 100644
+--- a/crates/skyward-bootimg/src/ramdisk.rs
++++ b/crates/skyward-bootimg/src/ramdisk.rs
+@@ -49,11 +49,19 @@ pub struct Ramdisk {
+ }
+ 
+ impl Ramdisk {
+-    /// Unpack an LZ4 (legacy framing) compressed newc archive, as Android
+-    /// boot images carry.
++    /// Unpack a newc archive, compressed or not: LZ4 in the legacy framing,
++    /// gzip as the bootloader of a phone that joins partitions of its own
++    /// into the initramfs has them, or plain, as a ramdisk partition whose
++    /// container leaves it so holds it.
+     pub fn decode(compressed: &[u8]) -> Result<Self> {
+         let mut cpio = Vec::new();
+-        lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
++        if compressed.starts_with(&GZIP_MAGIC) {
++            flate2::read::GzDecoder::new(compressed).read_to_end(&mut cpio).context("gzip decode")?;
++        } else if compressed.starts_with(&LZ4_LEGACY_MAGIC.to_le_bytes()) {
++            lz4_flex::frame::FrameDecoder::new(compressed).read_to_end(&mut cpio).context("lz4 decode")?;
++        } else {
++            cpio.extend_from_slice(compressed);
++        }
+         let mut entries = Vec::new();
+         let mut rest = Cursor::new(cpio.as_slice());
+         loop {
+@@ -87,6 +95,15 @@ impl Ramdisk {
+         lz4_tool(&self.archive()?)
+     }
+ 
++    /// Pack as a newc archive compressed with gzip at its highest level, the
++    /// framing of the ramdisks a phone's bootloader joins out of partitions
++    /// of its own before it hands them to the kernel.
++    pub fn encode_gzip(&self) -> Result<Vec<u8>> {
++        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
++        encoder.write_all(&self.archive()?).context("gzip encode")?;
++        encoder.finish().context("gzip encode")
++    }
++
+     /// Pack as a newc archive, uncompressed.
+     pub fn archive(&self) -> Result<Vec<u8>> {
+         let mut cpio = Vec::new();
+@@ -254,6 +271,8 @@ fn set_time(path: &Path, mtime: u32) -> Result<()> {
+ 
+ /// The legacy LZ4 framing's magic number.
+ const LZ4_LEGACY_MAGIC: u32 = 0x184C_2102;
++/// The gzip framing's first two bytes.
++const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
+ /// The most a block of the legacy framing unpacks to; the kernel unpacks no
+ /// more of one.
+ const LZ4_LEGACY_BLOCK: usize = 8 << 20;
+@@ -321,6 +340,18 @@ mod tests {
+         assert!(rd.add("system/bin/recovery", 0o644, Vec::new()).is_err());
+     }
+ 
++    #[test]
++    fn a_gzip_archive_reads_as_the_plain_one() {
++        let mut rd = Ramdisk { entries: Vec::new() };
++        rd.add("sbin/recovery", 0o750, b"binary".to_vec()).unwrap();
++        let packed = rd.encode_gzip().unwrap();
++        assert_eq!(&packed[..2], &GZIP_MAGIC, "the framing is gzip's");
++        let back = Ramdisk::decode(&packed).unwrap();
++        assert_eq!(back.find("sbin/recovery").unwrap().data, b"binary");
++        let plain = rd.archive().unwrap();
++        assert_eq!(Ramdisk::decode(&plain).unwrap().find("sbin/recovery").unwrap().data, b"binary", "an archive with no framing reads too");
++    }
++
+     /// What the reference `lz4` tool unpacks `packed` to.
+     fn unpacked_by_the_tool(packed: &[u8]) -> Vec<u8> {
+         let mut child = Command::new("lz4").args(["-d", "-c"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();

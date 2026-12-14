@@ -17,10 +17,12 @@ StrayLoaf 是一套镜像构建工具，按配方为设备产出内核与系统�
 | | | Android GSI | HyperOS 4  | 实验 |
 | | | Android GSI | One UI 8 | 实验|
 | | | Linux Mainline | Arch Linux（KDE Plasma）7.3 | 可用 |
+| | | Recovery | Skyward 0.6.1 | 实验 |
 
 ## 设备文档
 
 - [AOSP 16 QPR2（DBY-W09）](docs/DBY-W09/AOSP16-QPR2.md)：支持情况、使用方法与常见问题
+- [Skyward（DBY-W09）](docs/DBY-W09/skyward.md)：recovery 链的四份分区、复用 ACK 6.18 内核的模块与固件、构建与升级上游
 
 配方字段 [docs/recipe.md](docs/recipe.md)，
 加工段 [docs/oven.md](docs/oven.md)，
@@ -93,7 +95,7 @@ StrayLoaf 会写入设备分区并替换系统镜像。刷写过程存在风险�
 
 - 本项目原创的代码、脚本、文档与配方采用 `GPL-3.0-or-later`，全文见根目录 `LICENSE`。
 - `recipe/` 下的派生文件沿用上游许可证：内核实现补丁与设备树为 `GPL-2.0-only`，
-  U-Boot 补丁为 `GPL-2.0-or-later`。
+  U-Boot 补丁为 `GPL-2.0-or-later`，Skyward 的补丁为 `AGPL-3.0-or-later`。
 - `recipe/dby-w09/aosp16/shared/hals/ssc/third_party/` 收有 protobuf-c，沿用其
   `BSD-2-Clause`，版权与全文见该目录的 `LICENSE`。
 - 分发的第三方组件与各自的许可证见 `ACKNOWLEDGEMENTS.md`；各 HAL 的组合许可证见

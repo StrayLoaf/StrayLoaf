@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: loa <loa@local>
+Date: Mon, 14 Dec 2026 04:36:51 +0800
+Subject: [PATCH] fix(sys): go on where the suspend mode or the kernel's
+ uevents may not be taken
+
+---
+ crates/skyward-sys/src/sleep.rs  |  8 ++++-
+ crates/skyward-sys/src/uevent.rs | 53 ++++++++++++++++++++++----------
+ 2 files changed, 43 insertions(+), 18 deletions(-)
+
+diff --git a/crates/skyward-sys/src/sleep.rs b/crates/skyward-sys/src/sleep.rs
+index d12a416..d39074f 100644
+--- a/crates/skyward-sys/src/sleep.rs
++++ b/crates/skyward-sys/src/sleep.rs
+@@ -58,7 +58,13 @@ pub struct Sleeper {
+ 
+ impl Sleeper {
+     pub fn start() -> Result<Sleeper> {
+-        fs::write(MEM_SLEEP, "s2idle").with_context(|| format!("write s2idle to {MEM_SLEEP}"))?;
++        // A phone whose recovery may not write the mode keeps the one the
++        // kernel booted with: the sleep still works, though the kernel may
++        // take the long way there, and the uevent that sends a CPU offline
++        // may wake it as it begins.
++        if let Err(e) = fs::write(MEM_SLEEP, "s2idle") {
++            crate::kmsg(&format!("the suspend mode stays as it is: write s2idle to {MEM_SLEEP}: {e}"))?;
++        }
+         let (tell, told) = worker::telling().context("make the sleeper's wake pipe")?;
+         let leave = Arc::new((Mutex::new(Leave { allowed: false, not_before: Instant::now() }), Condvar::new()));
+         let shared = leave.clone();
+diff --git a/crates/skyward-sys/src/uevent.rs b/crates/skyward-sys/src/uevent.rs
+index efed7eb..1beef96 100644
+--- a/crates/skyward-sys/src/uevent.rs
++++ b/crates/skyward-sys/src/uevent.rs
+@@ -10,32 +10,50 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+ /// The group the kernel sends its uevents to.
+ const KERNEL_GROUP: u32 = 1;
+ 
++/// Join the kernel's group of uevent readers.
++fn listen() -> Result<OwnedFd> {
++    let fd = unsafe {
++        libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::NETLINK_KOBJECT_UEVENT)
++    };
++    if fd < 0 {
++        return Err(io::Error::last_os_error()).context("open the uevent socket");
++    }
++    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
++    let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
++    addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
++    addr.nl_groups = KERNEL_GROUP;
++    let len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
++    if unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_nl).cast(), len) } != 0 {
++        return Err(io::Error::last_os_error()).context("listen for the kernel's uevents");
++    }
++    Ok(socket)
++}
++
+ /// The kernel's uevent socket. A uevent keeps the phone awake until it is
+ /// read.
+ pub struct Listener {
+-    socket: OwnedFd,
++    /// Nothing when this security domain may not open the kernel's socket:
++    /// the phone then reads the battery for its own reasons only, and a
++    /// charger or a cable plugged in shows up on the next reading taken.
++    socket: Option<OwnedFd>,
+     wakeful: Wakeful,
+ }
+ 
+ impl Listener {
+     pub fn open() -> Result<Listener> {
+-        let fd = unsafe {
+-            libc::socket(libc::AF_NETLINK, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, libc::NETLINK_KOBJECT_UEVENT)
++        let socket = match listen() {
++            Ok(socket) => socket,
++            // The phone's recovery runs in a domain of too few rights, and
++            // a phone whose screen keeps working without uevents serves it
++            // better than none at all.
++            Err(e) => {
++                crate::kmsg(&format!("the uevents stay unheard: {e:#}"))?;
++                return Ok(Listener { socket: None, wakeful: Wakeful::new()? });
++            }
+         };
+-        if fd < 0 {
+-            return Err(io::Error::last_os_error()).context("open the uevent socket");
+-        }
+-        let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+-        let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+-        addr.nl_family = libc::AF_NETLINK as libc::sa_family_t;
+-        addr.nl_groups = KERNEL_GROUP;
+-        let len = std::mem::size_of::<libc::sockaddr_nl>() as libc::socklen_t;
+-        if unsafe { libc::bind(fd, (&addr as *const libc::sockaddr_nl).cast(), len) } != 0 {
+-            return Err(io::Error::last_os_error()).context("listen for the kernel's uevents");
+-        }
+         let wakeful = Wakeful::new()?;
+-        wakeful.add(fd)?;
+-        Ok(Listener { socket, wakeful })
++        wakeful.add(socket.as_raw_fd())?;
++        Ok(Listener { socket: Some(socket), wakeful })
+     }
+ 
+     /// Readable while a uevent waits.
+@@ -46,10 +64,11 @@ impl Listener {
+     /// Empty the socket: whether a uevent came, or so many came that the
+     /// socket could not hold them all.
+     pub fn heard(&self) -> Result<bool> {
++        let Some(socket) = &self.socket else { return Ok(false) };
+         let mut buf = [0u8; 8192];
+         let mut any = false;
+         loop {
+-            let n = unsafe { libc::recv(self.socket.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
++            let n = unsafe { libc::recv(socket.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len(), 0) };
+             if n >= 0 {
+                 any = true;
+                 continue;

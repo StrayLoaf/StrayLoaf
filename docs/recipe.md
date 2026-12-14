@@ -28,7 +28,7 @@
 | `libc` | `glibc` 或 `bionic` |
 | `bootloader` | 引导链标识 |
 | `dtb` | 设备树源文件，相对配方目录 |
-| `partitions` | 烧写目标与约束：`bootloader`、`rootfs`、`forbidden` 列表、`super` 容量 |
+| `partitions` | 烧写目标与约束：`bootloader`、`rootfs`、`forbidden` 列表、`super` 容量；其余键写分区容量（如 `recovery: 128M`），供 `avb` 段按分区名取尺寸 |
 | `features` | 硬件特性列表 |
 
 ## inputs

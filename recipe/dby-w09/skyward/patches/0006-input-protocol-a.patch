@@ -1,0 +1,276 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: loa <loa@local>
+Date: Mon, 14 Dec 2026 04:36:45 +0800
+Subject: [PATCH] feat(input): follow a panel that reports protocol A, and read
+ its axis state where the slot query is refused
+
+---
+ crates/skyward/src/input.rs | 199 ++++++++++++++++++++++++++++++++++--
+ 1 file changed, 188 insertions(+), 11 deletions(-)
+
+diff --git a/crates/skyward/src/input.rs b/crates/skyward/src/input.rs
+index 879ca71..ac30293 100644
+--- a/crates/skyward/src/input.rs
++++ b/crates/skyward/src/input.rs
+@@ -63,19 +63,73 @@ fn slot_values(dev: &RawDevice, axis: AbsoluteAxisCode, slots: usize) -> io::Res
+     // _IOC(_IOC_READ, 'E', 0x0a, size)
+     let request = (2u32 << 30) | (((buf.len() * 4) as u32) << 16) | (u32::from(b'E') << 8) | 0x0a;
+     if unsafe { libc::ioctl(dev.as_raw_fd(), request as _, buf.as_mut_ptr()) } < 0 {
+-        return Err(io::Error::last_os_error());
++        let e = io::Error::last_os_error();
++        // This phone's input_mt_wrapper hands a single finger up in the
++        // multitouch protocol without keeping the values the query reads per
++        // slot: it answers EINVAL, and the axis state holds what the slot
++        // does. A panel that keeps them answers the query.
++        if e.raw_os_error() == Some(libc::EINVAL) {
++            return Ok(vec![dev.get_abs_state()?[usize::from(axis.0)].value; slots]);
++        }
++        return Err(e);
+     }
+     Ok(buf.split_off(1))
+ }
+ 
++/// A contact gathered from protocol A events: the values of one finger
++/// between two separators.
++#[derive(Clone, Copy)]
++struct Contact {
++    tracking: i32,
++    x: i32,
++    y: i32,
++    /// Whether any event for this contact came since the last separator.
++    touched: bool,
++}
++
++impl Default for Contact {
++    fn default() -> Self {
++        Contact { tracking: -1, x: 0, y: 0, touched: false }
++    }
++}
++
++/// Which of the two multitouch protocols the panel speaks. They differ in
++/// how contacts are told apart: protocol B names a slot for each contact and
++/// keeps its values there, protocol A sends one contact after another and
++/// separates them with SYN_MT_REPORT. Xiaomi's panel speaks B; this phone's
++/// input_mt_wrapper speaks A, and carries a tracking id with each contact,
++/// which is what tells a finger from the one before it. Both report a lift
++/// differently as well: B sends a tracking id of -1, A sends a report with
++/// no contacts at all.
++#[derive(Clone, Copy, PartialEq, Debug)]
++enum Protocol {
++    A,
++    B,
++}
++
+ /// The direct-touch panel: every finger it follows, each in a slot of its
+-/// own (multitouch protocol B).
++/// own (multitouch protocol B), or the one finger the UI follows of those a
++/// panel reports one after another (protocol A).
+ struct Panel {
+     dev: RawDevice,
+     path: PathBuf,
+     x_range: (i32, i32),
+     y_range: (i32, i32),
+     slots: Slots,
++    protocol: Protocol,
++    /// The contact gathered since the last SYN_MT_REPORT, in protocol A.
++    gathering: Contact,
++    /// The contacts gathered since the last SYN_REPORT, in protocol A.
++    contacts: Vec<Contact>,
++    /// The tracking id of the contact the UI follows, so a second finger
++    /// does not move the pointer under it.
++    following: Option<i32>,
++    /// Where the followed contact is, and whether it is down, in protocol A:
++    /// `slots` keeps both for protocol B.
++    pointer: (i32, i32),
++    down: bool,
++    was_down: bool,
++    moved: bool,
+     /// The kernel dropped events that were not read in time; what arrives
+     /// up to the next report is incomplete.
+     dropped: bool,
+@@ -105,17 +159,58 @@ impl Panel {
+             return Err(io::Error::last_os_error()).context("stamp touch events with the monotonic clock");
+         }
+         set_nonblocking(dev.as_raw_fd()).context("make touch non-blocking")?;
+-        let mut panel = Panel { dev, path, x_range, y_range, slots: Slots::new(slots), dropped: false };
++        // The axis set says which protocol the device speaks: protocol B
++        // registers ABS_MT_SLOT through input_mt_init_slots, protocol A does
++        // not.
++        let protocol = if dev.supported_absolute_axes().is_some_and(|a| a.contains(AbsoluteAxisCode::ABS_MT_SLOT)) {
++            Protocol::B
++        } else {
++            Protocol::A
++        };
++        let mut panel = Panel {
++            dev,
++            path,
++            x_range,
++            y_range,
++            slots: Slots::new(slots),
++            protocol,
++            gathering: Contact::default(),
++            contacts: Vec::new(),
++            following: None,
++            pointer: (0, 0),
++            down: false,
++            was_down: false,
++            moved: false,
++            dropped: false,
++        };
+         // The kernel drops a position equal to the one a slot already holds,
+         // so a touch landing where the last one lifted carries no position;
+         // start from what the panel holds now.
+         panel.resync().context("read the touch state")?;
+-        eprintln!("touch {:?}: x {:?} y {:?}, {slots} slots, slot 0 at {:?}", panel.dev.name().unwrap_or("?"), x_range, y_range, panel.slots.at(0));
++        eprintln!(
++            "touch {:?}: x {:?} y {:?}, {slots} slots, protocol {:?}, slot 0 at {:?}",
++            panel.dev.name().unwrap_or("?"),
++            x_range,
++            y_range,
++            panel.protocol,
++            panel.slots.at(0)
++        );
+         Ok(panel)
+     }
+ 
+-    /// Read the current slot and every slot's finger back from the panel.
++    /// Read the current slot and every slot's finger back from the panel, or
++    /// the followed contact's, in protocol A.
+     fn resync(&mut self) -> io::Result<()> {
++        if self.protocol == Protocol::A {
++            let one = |axis| slot_values(&self.dev, axis, 1).map(|values| values[0]);
++            self.down = one(AbsoluteAxisCode::ABS_MT_TRACKING_ID)? >= 0;
++            self.pointer = (
++                one(AbsoluteAxisCode::ABS_MT_POSITION_X)?,
++                one(AbsoluteAxisCode::ABS_MT_POSITION_Y)?,
++            );
++            self.moved = true;
++            return Ok(());
++        }
+         let count = self.slots.count();
+         let current = self.dev.get_abs_state()?[usize::from(AbsoluteAxisCode::ABS_MT_SLOT.0)].value as usize;
+         let contacts = slot_values(&self.dev, AbsoluteAxisCode::ABS_MT_TRACKING_ID, count)?;
+@@ -135,27 +230,103 @@ impl Panel {
+             match e.destructure() {
+                 // Skip to the next report and read the state back there.
+                 EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => self.dropped = true,
++                EventSummary::Synchronization(_, SynchronizationCode::SYN_MT_REPORT, _) => self.separate(),
+                 EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) => {
+                     if std::mem::take(&mut self.dropped) {
+                         self.resync()?;
+                     }
++                    self.complete();
+                     let time = e.as_ref().time;
+                     let at = time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
+                     let span = |r: (i32, i32)| (r.1 - r.0).max(1) as f32;
+                     let (x_range, y_range) = (self.x_range, self.y_range);
+                     let place = |x: i32, y: i32| ((x - x_range.0) as f32 / span(x_range) * w, (y - y_range.0) as f32 / span(y_range) * h);
+-                    out.extend(self.slots.report(place).into_iter().map(|touch| Event::Touch(touch, at)));
++                    if self.protocol == Protocol::B {
++                        out.extend(self.slots.report(place).into_iter().map(|touch| Event::Touch(touch, at)));
++                    } else {
++                        // Protocol A has no slots to ask: the followed contact
++                        // is the one the UI is told about, by what it was and
++                        // what it is now. It is the first finger.
++                        let finger = 0;
++                        let (x, y) = place(self.pointer.0, self.pointer.1);
++                        let touch = match (self.was_down, self.down) {
++                            (false, true) => Some(Touch::Down(finger, x, y)),
++                            (true, true) if self.moved => Some(Touch::Move(finger, x, y)),
++                            (true, false) => Some(Touch::Up(finger)),
++                            _ => None,
++                        };
++                        if let Some(touch) = touch {
++                            out.push(Event::Touch(touch, at));
++                        }
++                        self.was_down = self.down;
++                        self.moved = false;
++                    }
+                 }
+                 _ if self.dropped => {}
+-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_SLOT, v) => self.slots.select(v as usize),
+-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_TRACKING_ID, v) => self.slots.contact(v),
+-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_X, v) => self.slots.x(v),
+-                EventSummary::AbsoluteAxis(_, AbsoluteAxisCode::ABS_MT_POSITION_Y, v) => self.slots.y(v),
++                EventSummary::AbsoluteAxis(_, code, v) if self.protocol == Protocol::B => match code {
++                    AbsoluteAxisCode::ABS_MT_SLOT => self.slots.select(v as usize),
++                    AbsoluteAxisCode::ABS_MT_TRACKING_ID => self.slots.contact(v),
++                    AbsoluteAxisCode::ABS_MT_POSITION_X => self.slots.x(v),
++                    AbsoluteAxisCode::ABS_MT_POSITION_Y => self.slots.y(v),
++                    _ => {}
++                },
++                EventSummary::AbsoluteAxis(_, code, v) => match code {
++                    AbsoluteAxisCode::ABS_MT_TRACKING_ID => {
++                        self.gathering.tracking = v;
++                        self.gathering.touched = true;
++                    }
++                    AbsoluteAxisCode::ABS_MT_POSITION_X => {
++                        self.gathering.x = v;
++                        self.gathering.touched = true;
++                    }
++                    AbsoluteAxisCode::ABS_MT_POSITION_Y => {
++                        self.gathering.y = v;
++                        self.gathering.touched = true;
++                    }
++                    _ => {}
++                },
+                 _ => {}
+             }
+         }
+         Ok(())
+     }
++
++    /// A contact ended, in protocol A: it joins the report being gathered.
++    fn separate(&mut self) {
++        if self.gathering.touched {
++            self.contacts.push(self.gathering);
++            self.gathering = Contact::default();
++        }
++    }
++
++    /// The report is complete, so the finger the UI follows is known to be
++    /// down or to have lifted, in protocol A. A report with no contacts in
++    /// it is a lift: the kernel sends no tracking id of its own for one.
++    fn complete(&mut self) {
++        if self.protocol != Protocol::A {
++            return;
++        }
++        self.separate();
++        let chosen = match self.following {
++            Some(tracking) => self.contacts.iter().find(|c| c.tracking == tracking).copied(),
++            None => self.contacts.first().copied(),
++        };
++        match chosen {
++            Some(contact) => {
++                self.following = Some(contact.tracking);
++                self.down = true;
++                if (contact.x, contact.y) != self.pointer {
++                    self.pointer = (contact.x, contact.y);
++                    self.moved = true;
++                }
++            }
++            None => {
++                self.following = None;
++                self.down = false;
++            }
++        }
++        self.contacts.clear();
++    }
+ }
+ 
+ /// The touchscreen and the hardware buttons. /dev/input is watched, so a
+@@ -280,7 +451,13 @@ impl Inputs {
+                     eprintln!("input {}: removed", panel.path.display());
+                     // The fingers it followed lift with it.
+                     let at = monotonic_ms();
+-                    out.extend(panel.slots.lift_all().into_iter().map(|touch| Event::Touch(touch, at)));
++                    if panel.protocol == Protocol::A {
++                        if panel.down {
++                            out.push(Event::Touch(Touch::Up(0), at));
++                        }
++                    } else {
++                        out.extend(panel.slots.lift_all().into_iter().map(|touch| Event::Touch(touch, at)));
++                    }
+                     self.seen.remove(&panel.path);
+                     self.panel = None;
+                 }

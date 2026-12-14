@@ -1,0 +1,305 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: loa <loa@local>
+Date: Mon, 14 Dec 2026 04:36:40 +0800
+Subject: [PATCH] feat(linux): read a Linux package and write its command line
+
+---
+ Cargo.toml                          |   1 +
+ crates/skyward-linux/Cargo.toml     |  18 +++
+ crates/skyward-linux/src/lib.rs     |   8 +
+ crates/skyward-linux/src/package.rs | 234 ++++++++++++++++++++++++++++
+ 4 files changed, 261 insertions(+)
+ create mode 100644 crates/skyward-linux/Cargo.toml
+ create mode 100644 crates/skyward-linux/src/lib.rs
+ create mode 100644 crates/skyward-linux/src/package.rs
+
+diff --git a/Cargo.toml b/Cargo.toml
+index 9d47205..c05b728 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -22,6 +22,7 @@ members = [
+     "crates/skyward-sys",
+     "crates/skyward-lp",
+     "crates/skyward-bootimg",
++    "crates/skyward-linux",
+     "crates/skyward-systems",
+     "crates/skyward-system-init",
+ ]
+diff --git a/crates/skyward-linux/Cargo.toml b/crates/skyward-linux/Cargo.toml
+new file mode 100644
+index 0000000..0bbb53e
+--- /dev/null
++++ b/crates/skyward-linux/Cargo.toml
+@@ -0,0 +1,18 @@
++[package]
++name = "skyward-linux"
++version.workspace = true
++edition.workspace = true
++license.workspace = true
++
++[dependencies]
++anyhow = { workspace = true }
++serde = { workspace = true }
++skyward-config = { path = "../skyward-config" }
++toml = { workspace = true }
++zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
++
++[dev-dependencies]
++tempfile = "3.27.0"
++
++[lints]
++workspace = true
+diff --git a/crates/skyward-linux/src/lib.rs b/crates/skyward-linux/src/lib.rs
+new file mode 100644
+index 0000000..0fedbe5
+--- /dev/null
++++ b/crates/skyward-linux/src/lib.rs
+@@ -0,0 +1,8 @@
++//! A Linux system as the recovery installs it: a zip holding `linux.toml`,
++//! the kernel and device tree it boots with, and the initramfs it may carry,
++//! and what the packer reads out of it to make the boot image the phone's
++//! bootloader starts.
++
++pub mod package;
++
++pub use package::{Manifest, Package};
+diff --git a/crates/skyward-linux/src/package.rs b/crates/skyward-linux/src/package.rs
+new file mode 100644
+index 0000000..81dcc86
+--- /dev/null
++++ b/crates/skyward-linux/src/package.rs
+@@ -0,0 +1,234 @@
++//! A Linux system's package: `linux.toml`, the kernel and device tree it
++//! names, and the initramfs it may name, as the packer reads them to make the
++//! boot image the phone's bootloader starts, and as the recovery reads them
++//! again on the phone to say what is installed.
++
++use anyhow::{ensure, Context, Result};
++use serde::Deserialize;
++use skyward_config::Names;
++use std::fs::File;
++use std::io::Read;
++use std::path::Path;
++use zip::ZipArchive;
++
++/// The manifest in a Linux package.
++pub const MANIFEST: &str = "linux.toml";
++
++/// The most bytes the kernel takes a command line of: the field of a boot
++/// image header version 0 to 2, from which the bootloader hands the kernel
++/// the line.
++pub const CMDLINE: usize = 512 + 1024;
++
++#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Manifest {
++    pub system: System,
++    pub boot: Boot,
++}
++
++/// What the system is, as the pages and a request to start it name it.
++#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct System {
++    /// The name a request to start the system uses: lower-case letters,
++    /// digits and `.-_`, at most 32.
++    pub id: String,
++    pub name: Names,
++    pub version: String,
++    /// The kind of system this is; `linux` for these.
++    pub kind: String,
++}
++
++/// What the kernel is started with.
++#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Boot {
++    /// The kernel's file in the package.
++    pub kernel: String,
++    /// The device tree's file in the package.
++    pub dtb: String,
++    /// The initramfs's file in the package; empty where the kernel mounts
++    /// its root by itself.
++    #[serde(default)]
++    pub initramfs: String,
++    pub console: String,
++    pub loglevel: u32,
++    /// Seconds the kernel waits after a panic before it resets the phone.
++    pub panic: u32,
++    /// The root device, as the kernel takes it, such as
++    /// `PARTUUID=bc2bb445-3790-4126-8d1d-60b56aaa53ae`.
++    pub root: String,
++    pub rootfstype: String,
++    /// The swap file to resume from, where the system hibernates.
++    #[serde(default)]
++    pub resume: Option<Resume>,
++    /// The other arguments of the kernel, one line.
++    #[serde(default)]
++    pub extra: String,
++}
++
++/// The swap file the kernel resumes from, on the root device.
++#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
++#[serde(deny_unknown_fields)]
++pub struct Resume {
++    pub partuuid: String,
++    /// The swap file's first byte, in bytes from the start of the device.
++    pub offset: u64,
++}
++
++/// What a package holds, read whole: the images are written to a partition
++/// as the packer makes them, so they are small next to a system's own.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct Package {
++    pub manifest: Manifest,
++    pub kernel: Vec<u8>,
++    pub dtb: Vec<u8>,
++    /// Empty where the package names no initramfs.
++    pub initramfs: Vec<u8>,
++}
++
++impl Package {
++    /// Read the package at `path`.
++    pub fn open(path: &Path) -> Result<Self> {
++        let file = File::open(path).with_context(|| format!("open {}", path.display()))?;
++        let mut zip = ZipArchive::new(file).with_context(|| format!("read {}", path.display()))?;
++        let mut text = String::new();
++        zip.by_name(MANIFEST).with_context(|| format!("{} holds no {MANIFEST}", path.display()))?.read_to_string(&mut text).with_context(|| format!("read {MANIFEST}"))?;
++        let manifest: Manifest = toml::from_str(&text).context("read linux.toml")?;
++        manifest.check()?;
++        let mut take = |name: &str| -> Result<Vec<u8>> {
++            if name.is_empty() {
++                return Ok(Vec::new());
++            }
++            let mut bytes = Vec::new();
++            zip.by_name(name).with_context(|| format!("the package holds no {name}"))?.read_to_end(&mut bytes).with_context(|| format!("read {name}"))?;
++            Ok(bytes)
++        };
++        let kernel = take(&manifest.boot.kernel)?;
++        let dtb = take(&manifest.boot.dtb)?;
++        let initramfs = take(&manifest.boot.initramfs)?;
++        ensure!(!kernel.is_empty(), "the kernel {} is empty", manifest.boot.kernel);
++        ensure!(!dtb.is_empty(), "the device tree {} is empty", manifest.boot.dtb);
++        Ok(Package { manifest, kernel, dtb, initramfs })
++    }
++}
++
++impl Manifest {
++    /// The command line the bootloader hands the kernel.
++    pub fn cmdline(&self) -> Result<String> {
++        let b = &self.boot;
++        let mut parts = vec![format!("console={}", b.console), format!("loglevel={}", b.loglevel), format!("panic={}", b.panic)];
++        if !b.extra.trim().is_empty() {
++            parts.push(b.extra.trim().to_string());
++        }
++        parts.push(format!("root={}", b.root));
++        // The root is mounted writable and its device waited for, as a root
++        // on a card plugged in before the kernel runs needs.
++        parts.push("rw".into());
++        parts.push("rootwait".into());
++        if !b.rootfstype.is_empty() {
++            parts.push(format!("rootfstype={}", b.rootfstype));
++        }
++        if let Some(resume) = &b.resume {
++            parts.push(format!("resume=PARTUUID={}", resume.partuuid));
++            parts.push(format!("resume_offset={}", resume.offset));
++            parts.push("resumewait".into());
++        }
++        let line = parts.join(" ");
++        ensure!(line.len() < CMDLINE, "the command line is {} bytes; the kernel takes {CMDLINE}", line.len());
++        Ok(line)
++    }
++
++    fn check(&self) -> Result<()> {
++        let id_char = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || ".-_".contains(c);
++        ensure!(!self.system.id.is_empty() && self.system.id.len() <= 32 && self.system.id.chars().all(id_char), "the system's id {:?} is not 1 to 32 of a-z, 0-9 and .-_", self.system.id);
++        ensure!(self.system.kind == "linux", "the system is of the kind {:?}, and this is no Linux package", self.system.kind);
++        ensure!(self.system.version.chars().count() <= 32, "the system's version {:?} is longer than 32 characters", self.system.version);
++        for (what, name) in [("kernel", &self.boot.kernel), ("device tree", &self.boot.dtb)] {
++            ensure!(file_name(name).is_some(), "the {what} {:?} is not a file of the package's own", name);
++        }
++        if !self.boot.initramfs.is_empty() {
++            ensure!(file_name(&self.boot.initramfs).is_some(), "the initramfs {:?} is not a file of the package's own", self.boot.initramfs);
++        }
++        ensure!(!self.boot.console.is_empty(), "the package names no console");
++        self.cmdline()?;
++        Ok(())
++    }
++}
++
++/// The name of a file at the package's top level, without a folder before
++/// it or a way out after.
++fn file_name(name: &str) -> Option<&str> {
++    (!name.is_empty() && !name.contains('/') && name != "." && name != "..").then_some(name)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::io::{Cursor, Write};
++    use zip::write::SimpleFileOptions;
++
++    /// A package of `files`, each a name and its bytes.
++    fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
++        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
++        for (name, bytes) in files {
++            out.start_file(*name, SimpleFileOptions::default()).unwrap();
++            out.write_all(bytes).unwrap();
++        }
++        out.finish().unwrap().into_inner()
++    }
++
++    const MANIFEST_TEXT: &str = "\
++[system]
++id = \"linux\"
++name = { hans = \"Linux\", hant = \"Linux\", en = \"Linux\" }
++version = \"7.3.4\"
++kind = \"linux\"
++
++[boot]
++kernel = \"Image\"
++dtb = \"sm8250-huawei-dby-w09.dtb\"
++initramfs = \"\"
++console = \"tty0\"
++loglevel = 7
++panic = 10
++root = \"PARTUUID=bc2bb445-3790-4126-8d1d-60b56aaa53ae\"
++rootfstype = \"f2fs\"
++resume = { partuuid = \"bc2bb445-3790-4126-8d1d-60b56aaa53ae\", offset = 790272 }
++extra = \"clk_ignore_unused pd_ignore_unused\"
++";
++
++    #[test]
++    fn a_whole_package_is_read_for_what_it_holds() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("linux.zip");
++        std::fs::write(&path, zip(&[(MANIFEST, MANIFEST_TEXT.as_bytes()), ("Image", &[1u8; 300]), ("sm8250-huawei-dby-w09.dtb", &[2u8; 1000])])).unwrap();
++        let p = Package::open(&path).unwrap();
++        assert_eq!((p.manifest.system.id.as_str(), p.kernel.len(), p.dtb.len(), p.initramfs.len()), ("linux", 300, 1000, 0));
++    }
++
++    #[test]
++    fn the_command_line_is_the_one_the_running_system_was_given() {
++        let m: Manifest = toml::from_str(MANIFEST_TEXT).unwrap();
++        assert_eq!(
++            m.cmdline().unwrap(),
++            "console=tty0 loglevel=7 panic=10 clk_ignore_unused pd_ignore_unused root=PARTUUID=bc2bb445-3790-4126-8d1d-60b56aaa53ae rw rootwait rootfstype=f2fs resume=PARTUUID=bc2bb445-3790-4126-8d1d-60b56aaa53ae resume_offset=790272 resumewait"
++        );
++    }
++
++    #[test]
++    fn a_package_missing_a_part_or_misnaming_itself_is_refused() {
++        let read = |files: &[(&str, &[u8])]| {
++            let dir = tempfile::tempdir().unwrap();
++            let path = dir.path().join("p.zip");
++            std::fs::write(&path, zip(files)).unwrap();
++            Package::open(&path)
++        };
++        assert!(read(&[(MANIFEST, MANIFEST_TEXT.as_bytes()), ("sm8250-huawei-dby-w09.dtb", &[2u8; 8])]).is_err(), "no kernel");
++        assert!(read(&[(MANIFEST, MANIFEST_TEXT.as_bytes()), ("Image", &[1u8; 8])]).is_err(), "no device tree");
++        let kind = MANIFEST_TEXT.replace("kind = \"linux\"", "kind = \"android\"");
++        assert!(read(&[(MANIFEST, kind.as_bytes()), ("Image", &[1u8; 8]), ("sm8250-huawei-dby-w09.dtb", &[2u8; 8])]).is_err(), "another kind of system");
++        let short = MANIFEST_TEXT.replace("initramfs = \"\"", "initramfs = \"../initramfs.cpio.gz\"");
++        assert!(read(&[(MANIFEST, short.as_bytes()), ("Image", &[1u8; 8]), ("sm8250-huawei-dby-w09.dtb", &[2u8; 8])]).is_err(), "a file outside the package");
++    }
++}

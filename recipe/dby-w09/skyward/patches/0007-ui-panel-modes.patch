@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: loa <loa@local>
+Date: Mon, 14 Dec 2026 04:36:45 +0800
+Subject: [PATCH] feat(ui): run the panel in its preferred mode, at a
+ configured brightness top, and leave it at rest where it cannot come back
+ from off
+
+---
+ crates/skyward-ui/src/surface.rs | 51 +++++++++++++++++++-------
+ crates/skyward/src/ui.rs         | 63 +++++++++++++++++++++++---------
+ 2 files changed, 84 insertions(+), 30 deletions(-)
+
+diff --git a/crates/skyward-ui/src/surface.rs b/crates/skyward-ui/src/surface.rs
+index ab27c29..f435fe7 100644
+--- a/crates/skyward-ui/src/surface.rs
++++ b/crates/skyward-ui/src/surface.rs
+@@ -501,8 +501,9 @@ pub mod kms {
+         spr: Option<(property::Handle, property::Value<'static>)>,
+         /// The panel's connector, with its low-power switch where the
+         /// display driver has one, and the switch's values for running and
+-        /// for resting.
++        /// for resting, and the CRTC the connector names.
+         conn: connector::Handle,
++        crtc_id: property::Handle,
+         lp: Option<(property::Handle, u64, u64)>,
+         power: Power,
+         /// The display came on again in the panel's preferred mode, and the
+@@ -515,7 +516,7 @@ pub mod kms {
+     }
+ 
+     impl KmsSurface {
+-        pub fn open(path: &str) -> Result<Self> {
++        pub fn open(path: &str, fastest: bool) -> Result<Self> {
+             let card = open_card(path)?;
+             let res = card.resource_handles().context("read KMS resources")?;
+ 
+@@ -535,14 +536,19 @@ pub mod kms {
+                 .ok_or_else(|| anyhow!("the panel reports no preferred mode"))?;
+             // The fastest refresh at the preferred size, the first listed among
+             // equals: Android scrolls at it, and the 13 Ultra's touch reports
+-            // come at the same 120 Hz.
+-            let mode = *conn
+-                .modes()
+-                .iter()
+-                .filter(|m| m.size() == preferred.size())
+-                .rev()
+-                .max_by_key(|m| m.vrefresh())
+-                .expect("the preferred mode itself has the preferred size");
++            // come at the same 120 Hz. A panel whose faster mode shows nothing
++            // keeps the mode it prefers.
++            let mode = if fastest {
++                *conn
++                    .modes()
++                    .iter()
++                    .filter(|m| m.size() == preferred.size())
++                    .rev()
++                    .max_by_key(|m| m.vrefresh())
++                    .expect("the preferred mode itself has the preferred size")
++            } else {
++                *preferred
++            };
+             let (w, h) = (mode.size().0 as u32, mode.size().1 as u32);
+ 
+             // The CRTC already driving the panel, or the first one an
+@@ -728,6 +734,7 @@ pub mod kms {
+                 Err(_) => None,
+             };
+             let conn = conn.handle();
++            let crtc_id = conn_props.handle("CRTC_ID")?;
+             let s = KmsSurface {
+                 card,
+                 bufs,
+@@ -741,6 +748,7 @@ pub mod kms {
+                 fastest,
+                 spr,
+                 conn,
++                crtc_id,
+                 lp,
+                 power: Power::On,
+                 slow: false,
+@@ -796,6 +804,13 @@ pub mod kms {
+             self.settle()?;
+             let mut req = atomic::AtomicModeReq::new();
+             req.add_property(self.crtc, self.active, property::Value::Boolean(false));
++            // The bridge chain that powers the panel follows the connector,
++            // not the CRTC: a commit that names only the CRTC stops the
++            // display processor and leaves the panel running. Naming the
++            // connector, with the CRTC it already has, puts it in the commit,
++            // so the panel goes through its own off -- the disable the touch
++            // controller following the panel suspends with.
++            req.add_property(self.conn, self.crtc_id, property::Value::CRTC(Some(self.crtc)));
+             // Qualcomm's display driver sends no event for a commit that
+             // turns its CRTC off, so this one is made to return once it is
+             // done.
+@@ -824,12 +839,16 @@ pub mod kms {
+         /// switches do.
+         fn to_fastest(&self) -> Result<()> {
+             let Some(fastest) = self.fastest else { return Ok(()) };
++            self.switch_mode(fastest).context("switch the panel to its fastest refresh")
++        }
++
++        fn switch_mode(&self, mode: property::Value<'static>) -> Result<()> {
+             let mut req = atomic::AtomicModeReq::new();
+-            req.add_property(self.crtc, self.mode_id, fastest);
++            req.add_property(self.crtc, self.mode_id, mode);
+             if let Some((id, setup)) = self.spr {
+                 req.add_property(self.crtc, id, setup);
+             }
+-            commit(&self.card, req, AtomicCommitFlags::ALLOW_MODESET).context("switch the panel to its fastest refresh")
++            commit(&self.card, req, AtomicCommitFlags::ALLOW_MODESET)
+         }
+     }
+ 
+@@ -881,9 +900,15 @@ pub mod kms {
+                 req.add_property(plane, fb_prop, property::Value::Framebuffer(Some(buf.fb)));
+             }
+             let mut flags = AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT;
++            // A commit that turns the panel on or off names the connector: the
++            // bridge chain powering the panel is walked for the connectors in
++            // the commit, and the panel is put up from its own commands only
++            // there. A plain flip leaves the connector out.
+             if self.power != Power::On {
++                req.add_property(self.conn, self.crtc_id, property::Value::CRTC(Some(self.crtc)));
+                 // The panel runs again, and coming on from off it would
+-                // otherwise rest again as it last did.
++                // otherwise rest again as it last did, and the touch
++                // controller following it resumes with it.
+                 if let Some((id, run, _)) = self.lp {
+                     req.add_property(self.conn, id, property::Value::UnsignedRange(run));
+                 }
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+index de19627..1fa2f86 100644
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -93,7 +93,10 @@ struct Backlight {
+ }
+ 
+ impl Backlight {
+-    fn open() -> Result<Self> {
++    /// Open the backlight: the panel's device node, and the raw level its
++    /// slider tops out at. A phone whose panel gives no normal maximum in the
++    /// device tree names the level in its configuration instead.
++    fn open(configured: Option<u32>) -> Result<Self> {
+         let mut dirs: Vec<PathBuf> = fs::read_dir("/sys/class/backlight")
+             .context("read /sys/class/backlight")?
+             .map(|e| e.map(|e| e.path()))
+@@ -113,7 +116,14 @@ impl Backlight {
+                 .parse()
+                 .with_context(|| format!("parse {name}"))
+         };
+-        let top = normal_max(read("max_brightness")?)?;
++        let max = read("max_brightness")?;
++        let top = match configured {
++            Some(top) => {
++                ensure!(top > 0 && top <= max, "the configuration's backlight maximum {top} is out of the panel's {max}");
++                top
++            }
++            None => normal_max(max)?,
++        };
+         let level = read("brightness")?;
+         Ok(Backlight { path: dir.join("brightness"), top, level })
+     }
+@@ -180,6 +190,17 @@ fn normal_max(max: u32) -> Result<u32> {
+     Ok((f64::from(max) * f64::from(normal) / f64::from(full)).round() as u32)
+ }
+ 
++/// Milliseconds since the phone started, the clock the boot's own steps are
++/// timed by: a touch daemon's handshake, for one. /proc/uptime would say the
++/// same, but the recovery's domain may not read it, so the kernel is asked
++/// through the clock instead.
++fn uptime_ms() -> Result<u64> {
++    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
++    let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
++    ensure!(rc == 0, "read the boot clock: {}", std::io::Error::last_os_error());
++    Ok(ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000)
++}
++
+ /// Leave recovery for the chosen target.
+ fn power(target: Target) -> Result<()> {
+     skyward_sys::power(match target {
+@@ -1425,19 +1446,20 @@ impl<'a> Pages<'a> {
+             skyward_info::DeviceInfo::of_config(cfg, battery)
+         });
+         let fonts = Fonts::load(font, 0, mono)?;
+-        let mut surface = KmsSurface::open("/dev/dri/card0")?;
+-        let (w, h) = surface.size();
+-        // A touch controller that follows the panel wakes as the panel goes
+-        // from rest to running, and at no other time. The recovery service
+-        // running again finds it as the earlier run left it, at rest where the
+-        // panel rested then, so the panel is put to rest and woken with a dark
+-        // frame, as every later wake wakes it, before the touchscreen is taken
+-        // in and told its settings: a controller at rest answers none of them.
+-        if skyward_sys::runs_again() {
+-            surface.rest()?;
+-            surface.present(&Canvas::new(w, h))?;
+-            surface.settle()?;
++        // The panel is left as the bootloader lit it until the phone's touch
++        // daemon has finished its handshake with the touch controller: a
++        // commit landing in that window makes the daemon give the controller
++        // up for the rest of the boot. The splash covers the wait.
++        if let Some(after) = cfg.display.first_commit_after_ms {
++            let waited = uptime_ms()?;
++            if waited < after {
++                std::thread::sleep(std::time::Duration::from_millis(after - waited));
++            }
+         }
++        let surface = KmsSurface::open("/dev/dri/card0", cfg.display.refresh == skyward_config::Refresh::Fastest)?;
++        let (w, h) = surface.size();
++        // Opening the panel sets its mode and brings it on in one commit, and
++        // the first frame the pages draw goes out from there.
+         eprintln!("display {}", surface.describe());
+         let inputs = Inputs::open(w, h, cfg.touch.writes.clone())?;
+         let started = Instant::now();
+@@ -1450,7 +1472,7 @@ impl<'a> Pages<'a> {
+                 None
+             }
+         };
+-        let backlight = match Backlight::open() {
++        let backlight = match Backlight::open(cfg.display.backlight_max) {
+             Ok(backlight) => Some(backlight),
+             Err(e) => {
+                 skyward_sys::kmsg(&format!("the backlight did not open, and the panel stays as bright as it is: {e:#}"))?;
+@@ -1995,9 +2017,16 @@ impl<'a> Pages<'a> {
+             // controller following it stops drawing power.
+             self.surface.rest()?;
+             self.rested_at = Some(Instant::now());
+-        } else if self.rested_at.is_some_and(|at| at.elapsed() >= REST) {
++        } else if let Some(at) = self.rested_at
++            && self.cfg.display.panel_turns_off
++            && at.elapsed() >= REST
++        {
+             // Rested long enough, the display goes off: the panel and the
+-            // display processor feeding it stop drawing power.
++            // display processor feeding it stop drawing power. A panel whose
++            // touch controller stops delivering frames once its rails have
++            // been cut stays at rest instead, as the device configuration
++            // says; the phone then does not let itself sleep either, since
++            // that waits for the display to be off.
+             self.surface.turn_off()?;
+             self.rested_at = None;
+         }

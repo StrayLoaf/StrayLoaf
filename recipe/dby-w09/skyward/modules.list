@@ -1,0 +1,66 @@
+# recovery 链用的内核模块清单，由配方的 ramdisk.modules.list 引用。
+#
+# 内核换成 aosp16 自编的 ACK 6.18 之后，原厂 recovery 链里内建在厂商内核里的驱动要随
+# 首段 ramdisk 走：原厂 recovery 的 init 自带 libmodprobe，恢复模式读 /lib/modules 的
+# modules.load.recovery，解包三份分区归档得到的同一棵 initramfs 里放什么就加载什么。
+#
+# 每行一个模块名，用构建产物名并去掉 .ko 后缀。依赖由 mix 阶段按 aosp16 的 modules.dep
+# 补齐，不在本清单里重复列举。清单只收开机到 Skyward 出画面所需的驱动：存储、显示、
+# 触摸、按键、USB 外设；音频、无线、视频编解码、传感器一概不收——recovery 用不到，
+# 少一份模块就少一份内存占用与 probe 时间。
+
+# 引脚、PMIC 与电源域。PDC 给 tlmm 当 wakeup-parent，pinctrl 因此排在它后面；
+# SPMI arbiter 建出 PMIC 总线，电源键与稳压器都挂在那之后。
+qcom-pdc
+nvmem_qfprom
+pinctrl-msm
+pinctrl-sm8250
+spmi-pmic-arb
+qcom-spmi-pmic
+pinctrl-spmi-gpio
+pinctrl-spmi-mpp
+qcom_spmi-regulator
+qcom-pon
+
+# 时钟、互连与 SMEM。RPMH 一侧（cmd-db、rpmhpd、regulator）在板级片段里写成内建，
+# 这里只剩 SMD 一侧与各 provider：UFS、显示与 CPU 调频都等 gcc 的时钟与电源域。
+smd-rpm
+qcom-ipcc
+qcom_hwspinlock
+icc-rpmh
+qnoc-sm8250
+icc-osm-l3
+clk-qcom
+clk-rpmh
+gcc-sm8250
+qcom-cpufreq-hw
+
+# 存储：UFS 控制器与 QMP PHY。原厂 recovery 会按 fstab.qcom 找 metadata 与 userdata，
+# 缺这两份时那些挂载失败，Skyward 自己的读写也不通。
+phy-qcom-qmp-ufs
+ufs-qcom
+
+# 总线：触摸在 SPI 上，背光与电源管理在 I2C 上。
+i2c-qcom-geni
+spi-geni-qcom
+
+# 输入与电源事件：电源键与音量键经 PMIC 的 pwrkey 节点出现，配对面板的触摸控制器
+# 通过 SPI 跟随面板使能，因此只能作模块。
+pm8941-pwrkey
+novatek-n9z
+
+# 背光：RT8555 恒流升压，亮度经 10 位 I2C 寄存器控制。
+rt8555
+
+# 显示：dispcc 与 gpucc 提供 DSI 与 GPU 的时钟与电源域，refgen 是 DSI PHY 的参考电压。
+# msm 的每个 component（DPU、两路 DSI、两路 PHY、面板、adreno）都要就位整张 DRM 卡才
+# 建立起来，因此面板与 GPU 一侧的驱动也在这里。
+dispcc-sm8250
+gpucc-sm8250
+qcom-refgen-regulator
+msm
+panel-novatek-nt36523
+
+# USB：dwc3 核心与 qcom glue 由 GKI 内建，usb_1_hsphy 是独立驱动，缺它时 dwc3 停在
+# probe 之前，adbd 拿不到 UDC。
+phy-qcom-snps-femto-v2
