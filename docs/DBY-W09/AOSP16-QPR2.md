@@ -34,14 +34,18 @@ vendor 侧的 HAL 有两类来源：来自模拟器镜像的参考实现，与�
 
 | 单元 | 来源 | 说明 |
 |:--|:--|:--|
-| KeyMint、audio、power、Wi-Fi、蓝牙、图形栈 | 导入 | 来自 Android 36 模拟器镜像的 vendor 分区，落在 `pantry/dby-w09/hal/` 下 |
-| lights、vibrator、health、displayquality、sensors | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/` |
+| KeyMint、power、Wi-Fi、蓝牙、图形栈 | 导入 | 来自 Android 36 模拟器镜像的 vendor 分区，落在 `pantry/dby-w09/hal/` 下 |
+| lights、vibrator、usb、sensors、audio | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/`；audio 为 AOSP AIDL 参考实现的设备化复刻 |
 | media（Venus 的 Codec2 组件，`c2.v4l2.*`） | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/video/`，来自 AOSP `external/v4l2_codec2`；阶段目录落在 `vendor/strayloaf/dby-w09/hals/video`，因为 `libchrome` 的 visibility 只对 `//vendor` 开放 |
 | display-overlay、device-overlay | 自编 | 框架配置覆盖包，源码在 `recipe/dby-w09/aosp16/shared/overlays/` |
 
 参考实现按清单从 `pantry/dby-w09/hal/` 导入，与编译无关。自编单元有两条途径，由 `--hal`
 选择，`fetch` 与 `bake` 都接受这个选项；配方为每个单元同时声明 `build.soong`（覆盖包为
-`build.apk`）与 `prebuilt`。
+`build.apk`）与 `prebuilt`，缺省途径是现场编译，`--hal prebuilt` 时改为导入
+`pantry/dby-w09/hal/` 下的预制产物。audio 的预制件还要求 vendor 变体库按 NEEDED 闭包
+补齐。
+
+health 用清单里的参考实现（`IHealth/default`），本配方没有 display quality 桩。
 
 ### 途径一：在 AOSP 树里编译
 
@@ -60,8 +64,8 @@ gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
 ### 途径二：使用预制 HAL
 
 `--hal prebuilt` 时上述单元改用现成目录，源码树与 prepare 阶段一并略过。预制目录位于
-`pantry/dby-w09/hal/` 下，按单元用 `lights-hal`、`vibrator-hal`、`health-hal`、
-`displayquality-hal`、`sensors-hal`、`display-overlay` 与 `device-overlay`：
+`pantry/dby-w09/hal/` 下，按单元用 `audio-hal`、`media-c2`、`lights-hal`、`vibrator-hal`、
+`usb-hal`、`sensors-hal`、`display-overlay` 与 `device-overlay`：
 
 ```bash
 gloves bake dby-w09/aosp16 --hal prebuilt --answer 'bd-address=02 00 00 00 00 01'

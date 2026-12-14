@@ -699,38 +699,6 @@
 ; setupwizard 反复重启，界面出不来。
 (allow appdomain sysfs_gpu (dir (search open read getattr)))
 
-; [OEM:OneUI] display quality 桩。Samsung 的 SystemServer 在
-; ActivityManagerService.systemReady() 里构造 SemDisplayQualityManagerService，它的
-; 构造函数在 main 线程上不带超时地等
-; vendor.samsung.hardware.displayquality.ISehDisplayQuality/default；服务缺席时
-; Watchdog 每 68 秒杀一次 system_server。域与服务类型都是本仓自建，平台策略里没有
-; 对应的 hal_* 属性，因此注册与查找两条规则按名字直写。
-;
-; 进程以 system 身份运行，与 health 那条一样从 init 过渡；服务名的标签在
-; vendor_service_contexts 里映射。
-(type hal_samsung_displayquality_default)
-(typeattributeset domain (hal_samsung_displayquality_default))
-(typeattributeset halserverdomain (hal_samsung_displayquality_default))
-(roletype object_r hal_samsung_displayquality_default)
-(type hal_samsung_displayquality_default_exec)
-(typeattributeset file_type (hal_samsung_displayquality_default_exec))
-(typeattributeset exec_type (hal_samsung_displayquality_default_exec))
-(typeattributeset vendor_file_type (hal_samsung_displayquality_default_exec))
-(roletype object_r hal_samsung_displayquality_default_exec)
-(typetransition init hal_samsung_displayquality_default_exec process hal_samsung_displayquality_default)
-(allow init hal_samsung_displayquality_default_exec (file (read getattr map execute open)))
-(allow hal_samsung_displayquality_default hal_samsung_displayquality_default_exec (file (read getattr map execute open entrypoint)))
-(allow init hal_samsung_displayquality_default (process (transition siginh rlimitinh)))
-(dontaudit init hal_samsung_displayquality_default (process (noatsecure)))
-(type hal_samsung_displayquality_service)
-(roletype object_r hal_samsung_displayquality_service)
-(allow hal_samsung_displayquality_default hal_samsung_displayquality_service (service_manager (add)))
-; servicemanager 的 binder 要求 call 与 transfer 两条：addService 是一次跨域
-; binder 传递，缺 transfer 时注册返回 -129，进程按 CHECK 失败 abort 并被 init 重启。
-(allow hal_samsung_displayquality_default servicemanager (binder (call transfer)))
-(allow system_server hal_samsung_displayquality_service (service_manager (find)))
-(allow system_server hal_samsung_displayquality_default (binder (call)))
-
 ; 多色通知灯：PM8150L 的两路 LPG。平台 private/hal_light.te 已把 sysfs_leds 的
 ; 读写与目录检索授给 hal_light 属性（预编译的 plat_sepolicy.cil 里是三条 allow），
 ; 这里只补域与 exec 类型、init 的过渡，以及让本域进入 hal_light 属性。

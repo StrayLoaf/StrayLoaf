@@ -10,6 +10,3 @@
 # gralloc-mapper is missing。平台策略已按 hal_graphics_mapper_service 给
 # hal_graphics_allocator_client（含 surfaceflinger 与 system_server）find 许可。
 mapper/minigbm u:object_r:hal_graphics_mapper_service:s0
-# [OEM:OneUI] display quality 桩。类型在 vendor_sepolicy.cil 里声明，system_server
-# 用 find 许可去拿这个服务名。
-vendor.samsung.hardware.displayquality.ISehDisplayQuality/default u:object_r:hal_samsung_displayquality_service:s0

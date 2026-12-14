@@ -46,11 +46,8 @@ lib64/libutils.so	same_process_hal_file
 # 实例时 system_server 在 onStart 抛 NoSuchElementException，每轮启动都自杀。
 # storage 是同一组参考实现的另一支，vold 用它读存储健康信息。
 #
-# [OEM:OneUI] OneUI 的 system 还要求 IHealth 带一个 ISehHealth binder 扩展，缺它时
-# BatteryService 直接 NPE（栈见 health-seh 的源码文件头）。因此这里的可执行文件
-# 换成自编的覆盖版（``health-root`` 根），rc 与 VINTF 片段仍是模拟器那一份；它依赖
-# 的 AIDL 共享库在下面一行。覆盖版对不认扩展的 system 无害（AOSP 的 BatteryService
-# 不调 getExtension），所以不按 GSI 档案开关。
+# 可执行文件不写第三列：按 roots 的顺序解析，取第一个命中的产物根。参考实现放在
+# hal-root 里。
 bin/hw/android.hardware.health-service.example	hal_health_default_exec
 bin/hw/android.hardware.health.storage-service.default	hal_health_storage_default_exec
 etc/init/android.hardware.health-service.example.rc	vendor_configs_file
@@ -68,10 +65,6 @@ lib64/libpng.so	vendor_file
 #   dlopen failed: library "libz.so" not found
 # 每个 app 的 RenderThread 跟着 abort 成 EGL_NOT_INITIALIZED。
 lib64/libz.so	same_process_hal_file
-# [OEM:OneUI] display quality 桩，由 ``displayquality-root`` 根提供。OneUI 的
-# system_server 在 systemReady() 里不带超时地等这个服务，缺席时每 68 秒被 Watchdog
-# 杀一次，见 displayquality-se 源码的文件头。
-bin/hw/android.hardware.displayquality.seh-service	hal_samsung_displayquality_default_exec	displayquality-root
 # audio：模拟器 vendor 分区里的 HIDL 参考实现。本机没有 audio HAL 时，
 # AudioFlinger::onFirstRef() 对 DevicesFactoryHalInterface::create() 返回的
 # 空指针解引用，audioserver 每 5 秒 SIGSEGV，system_server 的 AudioService 跟着

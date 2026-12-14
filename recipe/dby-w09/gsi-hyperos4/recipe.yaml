@@ -154,29 +154,6 @@ inputs:
                to: bin/hw/android.hardware.vibrator-service.dby}
             - {name: android.hardware.vibrator-V4-ndk,
                to: lib64/android.hardware.vibrator-V4-ndk.so}
-    health:
-      version: dby-w09
-      source: local
-      path: recipe/dby-w09/aosp16/shared/hals/health-seh
-      prebuilt: "pantry:hal/health-hal"
-      build:
-        soong:
-          stage: device/strayloaf/dby-w09/hals/health
-          # 沿用上游 example 的安装路径：vendor 镜像里那条 rc 与 VINTF 片段都指向它
-          modules:
-            - {name: android.hardware.health-service.seh,
-               to: bin/hw/android.hardware.health-service.example}
-    displayquality:
-      version: dby-w09
-      source: local
-      path: recipe/dby-w09/aosp16/shared/hals/displayquality-se
-      prebuilt: "pantry:hal/displayquality-hal"
-      build:
-        soong:
-          stage: device/strayloaf/dby-w09/hals/displayquality
-          modules:
-            - {name: android.hardware.displayquality.seh-service,
-               to: bin/hw/android.hardware.displayquality.seh-service}
     sensors:
       version: dby-w09
       source: local
@@ -489,8 +466,6 @@ vendor:
     graphics-turnip: "pantry:hal/turnip"
     sensors-root: "@artifacts/sensors"
     bluetooth-root: "pantry:hal/bluetooth-hal"
-    health-root: "@artifacts/health"
-    displayquality-root: "@artifacts/displayquality"
     display-overlay: "@artifacts/display-overlay"
     device-overlay: "@artifacts/device-overlay"
     lights-root: "@artifacts/lights"
@@ -498,7 +473,7 @@ vendor:
     audio-root: "@artifacts/audio"
   lists:
     - list: ../aosp16/shared/lists/vendor-hal.list
-      roots: [health-root, displayquality-root, hal-root, sensors-root, display-overlay,
+      roots: [hal-root, sensors-root, display-overlay,
               device-overlay, bluetooth-root, audio-root, lights-root, vibrator-root]
     - {list: ../aosp16/shared/lists/vendor-system.list, roots: [vendor-system]}
     - {list: ../aosp16/shared/lists/graphics-hal.list, roots: [graphics-root, graphics-turnip]}
@@ -521,7 +496,6 @@ vendor:
     # 崩溃证据采集：system_server 起不来而 adb 未通时，靠它把 logd 的 crash 缓冲
     # 转进内核日志
     - {from: ../aosp16/shared/vendor/crashdump.sh, to: etc/dby-crashdump.sh, label: vendor_configs_file}
-    - {from: ../aosp16/shared/vendor/displayquality.rc, to: etc/init/displayquality-se.rc, label: vendor_configs_file}
     # ueventd 的 vendor 侧规则：内核给 /dev/fastrpc-* 的默认属主是 root:root 0600，
     # 而 hexagonrpcd 以 system 身份运行，这里改成 system:system 0660
     - {from: ../aosp16/shared/vendor/ueventd.rc, to: etc/ueventd.rc, label: vendor_configs_file}
