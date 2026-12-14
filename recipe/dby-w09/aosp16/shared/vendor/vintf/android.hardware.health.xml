@@ -1,0 +1,12 @@
+<!--
+    健康 HAL 的 VINTF 声明。接口为 android.hardware.health V4，实例名 default，
+    与平台 service_contexts 里的 android.hardware.health.IHealth/default 对应。
+    内容与 AOSP 参考实现的 android.hardware.health-service.example.xml 一致。
+-->
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.health</name>
+        <version>4</version>
+        <fqname>IHealth/default</fqname>
+    </hal>
+</manifest>

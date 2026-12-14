@@ -1,0 +1,9 @@
+# PM8150B 的电池与充电器健康 HAL。服务名沿用 AOSP 参考实现的 vendor.health-default，
+# 框架按 IHealth/default 查找，这个名字只用于 init 的进程管理与日志。
+#
+# 不声明 charger 类：本配方不安装参考实现的可执行文件，Android 侧的 charger 模式
+# 没有界面可画；关机时接入电源由 bootloader 与内核完成充电。
+service vendor.health-default /vendor/bin/hw/android.hardware.health-service.dby
+    class hal
+    user system
+    group system

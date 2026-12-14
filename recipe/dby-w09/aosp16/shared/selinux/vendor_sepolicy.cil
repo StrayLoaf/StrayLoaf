@@ -156,19 +156,20 @@
 (allow hal_audio_default speaker_amp_i2c_device (chr_file (open read write getattr ioctl map)))
 
 ; health：BatteryService 用 IHealth/default，缺实例时 system_server 在 onStart 阶段
-; 抛异常并自杀。参考实现的域与规则来自同一代模拟器 vendor 分区的 vendor_sepolicy.cil，
-; 去掉版本后缀。平台策略已给出 hal_health_server 的 service_manager 注册、
-; hal_health_client 成员（system_server、audioserver、vold 一类）的查找，以及对 kmsg、
-; wakealarm、sysfs_batteryinfo 的许可；这里补域与属性归属、init 的过渡，以及
-; 参考实现额外读取通用 sysfs 的那条。
+; 抛异常并自杀。域与属性归属按平台策略要求的形状声明：平台已经给出
+; hal_health_server 的 service_manager 注册、hal_health_client 成员的查找，以及对
+; kmsg、wakealarm、sysfs_batteryinfo 与 uevent 套接字的许可；这里补域与 exec 类型、
+; init 的过渡，以及读取通用 sysfs 的那条。
 ;
-; hal_health_default 在模拟器策略里带 bpfdomain 属性，健康循环用 eBPF 过滤 uevent。
+; pm8150b_battery 的节点留在通用的 sysfs 类型上，没有改标成 sysfs_batteryinfo，
+; 健康 HAL 读这几个文件走下面那条 sysfs 许可。uevent 由平台给 hal_health_server
+; 的 netlink_kobject_uevent_socket 许可覆盖；本实现在用户态按 SUBSYSTEM 判断，
+; 不用 eBPF 过滤内核侧的事件，因此不带 bpfdomain 属性。
 (type hal_health_default)
 (typeattributeset domain (hal_health_default))
 (typeattributeset halserverdomain (hal_health_default))
 (typeattributeset hal_health (hal_health_default))
 (typeattributeset hal_health_server (hal_health_default))
-(typeattributeset bpfdomain (hal_health_default))
 (roletype object_r hal_health_default)
 (type hal_health_default_exec)
 (typeattributeset file_type (hal_health_default_exec))
@@ -181,12 +182,6 @@
 (allow init hal_health_default (process (transition siginh rlimitinh)))
 (dontaudit init hal_health_default (process (noatsecure)))
 (allow hal_health_default sysfs (file (read getattr open)))
-
-; 同一份 rc 里还有离线充电进程，seclabel 直接写 charger_vendor，不经过 type transition。
-; 这里只补 charger_vendor 执行入口与 init 的进程过渡许可。
-(allow charger_vendor hal_health_default_exec (file (read getattr map execute open entrypoint)))
-(allow init charger_vendor (process (transition siginh rlimitinh)))
-(dontaudit init charger_vendor (process (noatsecure)))
 
 ; storage 服务。平台策略已按 hal_health_storage_server 给出 IStorage 的注册与
 ; hal_health_storage_client 的查找，缺的同样只是域、exec 类型与 init 的过渡。
@@ -206,6 +201,11 @@
 (allow hal_health_storage_default hal_health_storage_default_exec (file (read getattr map execute open entrypoint)))
 (allow init hal_health_storage_default (process (transition siginh rlimitinh)))
 (dontaudit init hal_health_storage_default (process (noatsecure)))
+; 手动回收要写 UFS 主机的 manual_gc、读同一主机的 attributes/wb_avail_buf，
+; 两个节点都在通用 sysfs 类型下。平台只给了读 fstab 的许可（read_fstab），
+; 这两条在这里补。
+(allow hal_health_storage_default sysfs (dir (search)))
+(allow hal_health_storage_default sysfs (file (read open write getattr)))
 
 ; 匿名共享内存的开关。use_memfd_prop 在平台策略里是 system_public_prop，只给 coredomain
 ; 写；而 build.prop 里的属性统一由 init 在 vendor_init 域里落盘，这条跨了 system/vendor 的

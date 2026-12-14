@@ -20,7 +20,7 @@ GSI 构建号：`CP11.251209.009.A1`
 | 蓝牙 | 可用 | QCA6391，磁吸键盘与触控笔 |
 | 传感器 | 可用 | 加速度计与环境光，SDSP 经 hexagonrpcd |
 | 定位（GNSS） | 计划中 | 板载 Airoha AG3335，经 QUPv3 SE0 四线 UART 连接；原厂由 HIDL 2.0 HAL 与 anld 守护进程驱动。内核侧的电源与唤醒控制、SE0 串口已接入并上机验证（0033 补丁，`/dev/ttyHS1`、`/dev/airoha_gps`），探针判定芯片需要主机下发固件 |
-| 电池与充电状态 | 可用 | Health HAL |
+| 电池与充电状态 | 可用 | 本项目自编的 Health HAL 与存储支，插拔由 SMB5 的输入中断通知，另每 60 秒一份心跳；见 `shared/hals/health/README.md` |
 | 指示灯与震动 | 可用 | PM8150L 多色 LED 与 ERM 马达 |
 | 摄像头 | 计划中 | vendor 侧没有相机 HAL |
 | 视频硬件解码 | 部分可用 | `MediaCodec` 一侧（`c2.v4l2.*`）已能出帧并正常收尾（`LAST` 到达），输出块回收仍在处理；直接操作 `/dev/video1` 的 H.264、HEVC、VP9 解码可用 |
@@ -35,7 +35,7 @@ vendor 侧的 HAL 有两类来源：来自模拟器镜像的参考实现，与�
 | 单元 | 来源 | 说明 |
 |:--|:--|:--|
 | KeyMint、power、Wi-Fi、蓝牙、图形栈 | 导入 | 来自 Android 36 模拟器镜像的 vendor 分区，落在 `pantry/dby-w09/hal/` 下 |
-| lights、vibrator、usb、sensors、audio | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/`；audio 为 AOSP AIDL 参考实现的设备化复刻 |
+| lights、vibrator、usb、health、sensors、audio | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/`；audio 为 AOSP AIDL 参考实现的设备化复刻，health 为本项目按 PM8150B 的节点重写的实现 |
 | media（Venus 的 Codec2 组件，`c2.v4l2.*`） | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/video/`，来自 AOSP `external/v4l2_codec2`；阶段目录落在 `vendor/strayloaf/dby-w09/hals/video`，因为 `libchrome` 的 visibility 只对 `//vendor` 开放 |
 | display-overlay、device-overlay | 自编 | 框架配置覆盖包，源码在 `recipe/dby-w09/aosp16/shared/overlays/` |
 
@@ -45,7 +45,11 @@ vendor 侧的 HAL 有两类来源：来自模拟器镜像的参考实现，与�
 `pantry/dby-w09/hal/` 下的预制产物。audio 的预制件还要求 vendor 变体库按 NEEDED 闭包
 补齐。
 
-health 用清单里的参考实现（`IHealth/default`），本配方没有 display quality 桩。
+health 由本项目自编（`IHealth/default`，AIDL V4；存储支 `IStorage/default`）：直接读
+`pm8150b_battery` 导出的 sysfs 节点，插拔由内核的 SPMI 中断推 uevent 后立即重读，另外
+每 60 秒一份心跳。字段映射与不支持项列在
+`recipe/dby-w09/aosp16/shared/hals/health/README.md`。参考实现的二进制不再进镜像。
+本配方没有 display quality 桩。
 
 ### 途径一：在 AOSP 树里编译
 
@@ -65,7 +69,7 @@ gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
 
 `--hal prebuilt` 时上述单元改用现成目录，源码树与 prepare 阶段一并略过。预制目录位于
 `pantry/dby-w09/hal/` 下，按单元用 `audio-hal`、`media-c2`、`lights-hal`、`vibrator-hal`、
-`usb-hal`、`sensors-hal`、`display-overlay` 与 `device-overlay`：
+`usb-hal`、`health-hal`、`sensors-hal`、`display-overlay` 与 `device-overlay`：
 
 ```bash
 gloves bake dby-w09/aosp16 --hal prebuilt --answer 'bd-address=02 00 00 00 00 01'

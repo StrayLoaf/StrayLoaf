@@ -183,3 +183,10 @@
 # （无 DEVTMPFS、late_initcall 早于 UFS probe），这条线程是读回内核日志的唯一通道。
 # 回读用 `edl r reserved3`，按头里的长度截出正文。
 0039-init-add-rawdump-log.patch    # kind: diag
+
+# 输入侧的两个 SPMI 中断：USBIN 与 DCIN 的插件状态变化时发 power_supply 的
+# uevent，健康 HAL 收到后立即重读。此前驱动只在看门狗周期里碰寄存器，插拔
+# 只能等用户态轮询；中断号由设备树按 SPMI 外围中断给出（0x2 0x13 0x4 与
+# 0x2 0x14 0x4，与 INT_RT_STS 的位号一致）。属性值仍由 get_property 现算，
+# 中断不保存状态，因此中断缺失或丢失只会退化回用户态的 60 秒心跳。
+0040-power-supply-pm8150b-request-input-irqs.patch    # kind: driver-patch+dt

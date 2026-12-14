@@ -1,6 +1,6 @@
 # DBY-W09 的 vendor HAL 单元
 
-更新时间：2026-12-13 09:11 +08:00
+更新时间：2026-12-14 17:28 +08:00
 
 本目录是 `dby-w09` 上所有 Android 16 system 共用的自编 HAL 兼容层。这里的实现由硬件决定，
 更换 system 时保持不变。每个单元的实现、接口版本与已知限制写在该单元自己的 README 里；
@@ -13,7 +13,7 @@
 |:--|:--|:--|
 | `audio/` | AOSP `hardware/interfaces/audio/aidl/default`，`android-16.0.0_r4` | 上游 `Apache-2.0`，见各文件头 |
 | `video/` | AOSP `external/v4l2_codec2`，`android-16.0.0_r4`（提交 `64b2515`） | 上游 BSD 式许可证，见该目录 `NOTICE` 与 `MODULE_LICENSE_BSD` |
-| `lights/`、`vibrator/`、`usb/`、`ssc/hal` 与 `ssc/src`、`wifi/` | 本项目编写 | `GPL-3.0-or-later` |
+| `lights/`、`vibrator/`、`usb/`、`health/`、`ssc/hal` 与 `ssc/src`、`wifi/` | 本项目编写 | `GPL-3.0-or-later` |
 | `qtee/` | 本项目编写，静态链接的 TEE 客户端库与探针 | `GPL-2.0-only` |
 | `ssc/third_party/protobuf-c` | protobuf-c | `BSD-2-Clause`，全文在该目录 `LICENSE` |
 
@@ -29,6 +29,7 @@
 | [`lights/`](lights/README.md) | 多色通知灯，三盏逻辑灯合成一路 sysfs 写入 |
 | [`vibrator/`](vibrator/README.md) | ERM 转子马达，经 evdev 的力反馈接口通断 |
 | [`usb/`](usb/README.md) | 端口 HAL 与 gadget HAL，两个独立进程 |
+| [`health/`](health/README.md) | 健康 HAL 与存储支，按 uevent 取电池状态，UFS 手动回收 |
 | [`ssc/`](ssc/README.md) | SSC 客户端与 sensors HAL，含 protobuf-c 运行时 |
 | [`audio/`](audio/README.md) | core 与 effect 两个可执行文件，ALSA 后端与 TFA9874 功放 |
 | [`video/`](video/PORTING.md) | Venus 的 Codec2 组件，设备化说明在这里；目录里的 `README.md` 是上游原文 |
@@ -45,7 +46,7 @@
 | 注册入口 | 单元根的 `main.cpp`；`usb/` 另有 `gadget_main.cpp`，`audio/` 另有 `EffectMain.cpp`，`video/` 是 `service/service.cpp` |
 | 说明 | 单元根的 `README.md`；`video/` 的 `README.md` 保持上游原文，设备化内容写在 `PORTING.md` |
 | 接口版本 | VINTF 片段 `../vendor/vintf/<HAL 名>.xml` 的 `<version>`，与 `Android.bp` 链接的 `<HAL 名>-V<N>-ndk` 库用同一个版本号；`video/` 的声明是 HIDL 形态，写在 `../vendor/vintf/android.hardware.media.c2.xml` |
-| rc | `../vendor/` 下按单元一份，例如 `lights.rc`、`vibrator.rc`、`audio.rc` 与 `audio-effect.rc`、`sensors.rc`、`usb-port.rc` 与 `usb-gadget-hal.rc`；`video/` 的在单元内的 `service/dby-codec2.rc` |
+| rc | `../vendor/` 下按单元一份，例如 `lights.rc`、`vibrator.rc`、`audio.rc` 与 `audio-effect.rc`、`sensors.rc`、`usb-port.rc` 与 `usb-gadget-hal.rc`、`health.rc` 与 `health-storage.rc`；`video/` 的在单元内的 `service/dby-codec2.rc` |
 | SELinux | `../selinux/vendor_sepolicy.cil` 声明域与 exec 类型，`vendor_file_contexts` 与 `vendor_service_contexts` 登记路径与服务名 |
 | 清单 | `../lists/vendor-hal.list` 的对应段：镜像内路径、标签与产物根名 |
 | 产物根 | 配方的 `vendor.roots` 里一个 `@artifacts/<角色>`，清单第三列按名字引用 |
@@ -68,6 +69,8 @@
 | `vibrator/` | `android.hardware.vibrator` V3，`IVibrator/default` 与 `IVibratorManager/default` | 1 至 3 | 1 至 4 |
 | `usb/` | `android.hardware.usb` V3，`IUsb/default` | 1 至 3 | 1 至 3 |
 | `usb/` | `android.hardware.usb.gadget` V1，`IUsbGadget/default` | 条目不带版本 | 条目不带版本 |
+| `health/` | `android.hardware.health` V4，`IHealth/default` | 3 至 4 | 3 至 4 |
+| `health/` | `android.hardware.health.storage` V1，`IStorage/default` | 1 | 1 |
 | `ssc/` | `android.hardware.sensors` V3，`ISensors/default` | 2 至 3 | 2 至 3 |
 | `audio/` | `android.hardware.audio.core` V3，`IModule/default` 与 `IConfig/default` | 1 至 3 | 1 至 4 |
 | `audio/` | `android.hardware.audio.effect` V3，`IFactory/default` | 1 至 3 | 1 至 3 |
@@ -77,6 +80,9 @@
 
 `android.hardware.light` 在两份矩阵里都是固定版本 2。`usb.gadget` 的矩阵条目不带
 `<version>`，任意版本的实例都接受。
+
+`health/` 的两条声明里，`IHealth` 用 V4：V4 相对 V3 只多了 `hingeInfos` 与
+`getHingeInfo()`，本机不是折叠设备，按 V4 声明与矩阵上限一致；`IStorage` 只有 V1。
 
 `vibrator/` 采用 V3：V4 相对 V3 只给回调参数加了 `@nullable` 标注，方法集与事务号相同，
 Android 16 的矩阵只声明到 3，V3 同时落在两个代次的范围内。各入口的行为见

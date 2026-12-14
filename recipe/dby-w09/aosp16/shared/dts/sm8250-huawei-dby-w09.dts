@@ -1516,6 +1516,15 @@
 		battery@1000 {
 			compatible = "qcom,pm8150b-battery";
 			reg = <0x1000>;
+			/*
+			 * SMB5 的输入侧中断：USBIN 与 DCIN 的插件状态变化。SPMI
+			 * 中断的四个单元依次是 sid、外围、外围内位号与触发方式，
+			 * 位号与 INT_RT_STS 的第 4 位对应；驱动按 interrupt-names
+			 * 取用，插入与拔出时发 power_supply 的 uevent。
+			 */
+			interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
+				     <0x2 0x14 0x4 IRQ_TYPE_EDGE_BOTH>;
+			interrupt-names = "usbin-plugin", "dc-in";
 			io-channels = <&pm8150b_adc ADC5_VBAT_SNS>,
 				      <&pm8150b_adc ADC5_BAT_THERM_30K_PU>;
 			io-channel-names = "vbat", "batt_therm";

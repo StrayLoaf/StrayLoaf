@@ -6,10 +6,10 @@
 # /vendor/etc）由平台策略的通用规则覆盖。
 /(vendor|system/vendor)/bin/hw/android\.hardware\.security\.keymint-service	u:object_r:hal_keymint_default_exec:s0
 
-# health 参考实现的两个服务。exec 类型需与服务域的名字对应，否则 init 执行时
-# 落到 vendor_file，服务进程仍在 init 域里，registerService 会被 servicemanager 拒绝。
-/(vendor|system/vendor)/bin/hw/android\.hardware\.health-service\.example	u:object_r:hal_health_default_exec:s0
-/(vendor|system/vendor)/bin/hw/android\.hardware\.health\.storage-service\.default	u:object_r:hal_health_storage_default_exec:s0
+# health 的两个服务。exec 类型需与服务域的名字对应，否则 init 执行时落到
+# vendor_file，服务进程仍在 init 域里，registerService 会被 servicemanager 拒绝。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.health-service\.dby	u:object_r:hal_health_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.health\.storage-service\.dby	u:object_r:hal_health_storage_default_exec:s0
 
 # audio 参考实现。AIDL 与 HIDL 两条路线共用同一个 exec 类型。
 # AIDL 那份（.dby）是 vendor/audio-hal 的设备化复刻；HIDL 那份（模拟器 vendor
