@@ -1,45 +1,56 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 多色通知灯的 lights HAL 实现。
+// 多色通知灯的 lights HAL（android.hardware.light.ILights/default）。
 //
 // 硬件是 PM8150L 的三路 LPG，板级设备树只启用红、绿两颗，由 leds-qcom-lpg 注册成
 // /sys/class/leds/multicolor:status 这一颗多色灯。框架的 lights AIDL 以逻辑灯为单位
-// （电池、通知、注意），逻辑灯与物理灯是多对一，因此这里维护三份请求并按优先级合成，
-// 每次变化只写一次 sysfs。
+// （电池、通知、注意），逻辑灯与物理灯是多对一，因此这里维护三份请求，按优先级合成
+// 后一次写入 sysfs。
 #pragma once
 
 #include <aidl/android/hardware/light/BnLights.h>
 
+#include <array>
 #include <mutex>
+#include <optional>
 #include <string>
-#include <vector>
+#include <string_view>
 
 namespace aidl::android::hardware::light {
 
-class Lights : public BnLights {
-  public:
-    // 扫描 /sys/class/leds 找多色灯并读回 max_brightness。找不到时返回空指针，
-    // 由 main 决定终止，避免服务起来后所有写入都失败却没人发现。
-    static std::shared_ptr<Lights> create();
+// 一颗 sysfs 多色灯。属性都在 /sys/class/leds/<名字>/ 下，写入失败只记日志：
+// 灯是尽力而为的设备，某次写入失败由下一次状态变化重写全部属性即可。
+struct LedDevice {
+    std::string dir;
+    int maxBrightness = 0;
 
-    ndk::ScopedAStatus getLights(std::vector<HwLight>* _aidl_return) override;
+    // 写入一项属性。失败只记日志，服务的返回状态不受影响。
+    void write(std::string_view name, std::string_view value) const;
+};
+
+// 按 multi_index 查找红绿两路都在的多色灯。优先 multicolor:status，其次 rgb:status，
+// 后者是设备树换成 LED_COLOR_ID_RGB 时驱动给出的名字。找不到时返回 std::nullopt，
+// 由调用方决定是否终止。
+std::optional<LedDevice> findMulticolorLed();
+
+class Lights final : public BnLights {
+  public:
+    // 公开只因 ndk::SharedRefBase::make<>() 要在自己的上下文里构造，外部入口是工厂
+    // 函数 findMulticolorLed() 与本构造函数。
+    Lights(LedDevice device, std::array<HwLightState, 3> initial);
+
+    ndk::ScopedAStatus getLights(std::vector<HwLight>* out) override;
     ndk::ScopedAStatus setLightState(int32_t id, const HwLightState& state) override;
 
-    // 公开只因为 ndk::SharedRefBase::make<>() 要在自己的上下文里构造；外部入口
-    // 仍是 create()，由它先扫描硬件再决定是否建对象。
-    Lights(std::string led_dir, int max_brightness);
-
   private:
-    // 索引即 id：0 电池、1 通知、2 注意。顺序也决定了 getLights 的枚举结果。
-    static constexpr int kLightCount = 3;
+    // 索引即 id：0 电池、1 通知、2 注意，与 getLights 的枚举顺序一致。
+    static constexpr size_t kLightCount = 3;
 
-    // 调用方持有 mMutex。按通知、注意、电池的优先级合成最终状态并写 sysfs。
+    // 调用方持有 mMutex。按固定优先级合成最终颜色并写入 sysfs。
     void applyLocked();
-    void writeAttr(const char* name, const std::string& value) const;
 
-    const std::string mLedDir;
-    const int mMaxBrightness;
+    const LedDevice mDevice;
     std::mutex mMutex;
-    HwLightState mStates[kLightCount];
+    std::array<HwLightState, kLightCount> mStates;
 };
 
 }  // namespace aidl::android::hardware::light
