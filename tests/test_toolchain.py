@@ -116,6 +116,27 @@ def test_只有_mix_阶段才查交叉编译器(tmp_path: Path) -> None:
     assert not any(name.endswith("gcc") for name in names(recipe, ("prepare",)))
 
 
+def test_Rust_与_NDK_声明带入_cargo(tmp_path: Path) -> None:
+    """Rust 原料经 cargo 与 cargo-ndk 编：声明了才查，不拖累不编 Rust 的配方。"""
+    ingredient = """    tool:
+      version: "1.0"
+      build:
+        script: tools/host/build.sh
+        outputs:
+          - {from: out, to: out}
+"""
+    plain = make_recipe(tmp_path, slices=FIT_SLICE, ingredient=ingredient)
+    assert not {"cargo", "cargo-ndk"} & names(plain, ("prepare", "mix"))
+
+    rust = make_recipe(
+        tmp_path,
+        slices=FIT_SLICE,
+        ingredient=ingredient,
+        extra='  toolchain:\n    rust: "1.100.0"\n    ndk: true\n',
+    )
+    assert {"rustc", "cargo", "cargo-ndk"} <= names(rust, ("prepare", "mix"))
+
+
 def test_缺件一次列全(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     recipe = make_recipe(tmp_path, slices=CHOICE_SLICE, extra=CHOICE_ROOTFS)
     monkeypatch.setitem(

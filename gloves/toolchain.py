@@ -33,6 +33,8 @@ TOOLS: dict[str, Tool] = {
     "make": Tool("make", "编译 ingredient", "base-devel"),
     "clang": Tool("clang", "以 LLVM=1 编译内核", "clang 或 AOSP 预编译工具链"),
     "rustc": Tool("rustc", "编译内核的 Rust 部分", "rustup 中的对应 Rust 工具链"),
+    "cargo": Tool("cargo", "编译以脚本构建的 Rust 原料", "rustup 中的对应 Rust 工具链"),
+    "cargo-ndk": Tool("cargo-ndk", "为 Android 目标选 NDK 工具链", "cargo-ndk"),
     "depmod": Tool("depmod", "生成模块依赖索引", "kmod"),
     "cpio": Tool("cpio", "把 ramdisk 根打成 cpio 归档", "cpio"),
     "gzip": Tool("gzip", "压缩 ramdisk 与 ITS 部件", "gzip"),
@@ -135,7 +137,10 @@ def required(recipe: Recipe, stages: tuple[str, ...], pinned: dict | None = None
         if toolchain_spec.get("llvm"):
             names.append("clang")
         if toolchain_spec.get("rust"):
-            names.append("rustc")
+            names += ["rustc", "cargo"]
+        # 为 Android 目标编的原料经 cargo-ndk 选 NDK 里的工具链，NDK 本身由环境给出
+        if toolchain_spec.get("ndk"):
+            names.append("cargo-ndk")
     if _rootfs_declared(recipe) and set(stages) & set(BUILD_STAGES):
         names += list(SANDBOX)
         names += list(ROOTFS)

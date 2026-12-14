@@ -34,7 +34,9 @@
 ## inputs
 
 `inputs.ingredient` 声明要哪些原料，键名即角色；`inputs.material` 声明设备材料所在的目录；
-`inputs.toolchain` 声明编译器。
+`inputs.toolchain` 声明编译器，字段为 `cross`（交叉编译器前缀）、`llvm`（AOSP 预编译包的
+版本）、`rust`（rustup 里的 toolchain 名，同时把 `cargo` 计入宿主依赖）与 `ndk`（为 Android
+目标编译时置真，把 `cargo-ndk` 计入宿主依赖；NDK 本身由 `ANDROID_NDK_HOME` 给出）。
 
 每条原料的字段：
 
