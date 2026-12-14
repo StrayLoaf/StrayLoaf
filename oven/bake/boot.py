@@ -33,6 +33,16 @@ BOOT_TEXT = (
     ("os_patch_level", "--os_patch_level"),
     ("pagesize", "--pagesize"),
 )
+# android-boot 的地址字段：与 mkbootimg 的同名选项一一对应。原厂 recovery 链的头部把 base
+# 写成 0、其余地址写成绝对偏移，ABL 按这一组值装载，因此允许配方显式给出
+BOOT_ADDRESSES = (
+    ("base", "--base"),
+    ("kernel_offset", "--kernel_offset"),
+    ("ramdisk_offset", "--ramdisk_offset"),
+    ("second_offset", "--second_offset"),
+    ("tags_offset", "--tags_offset"),
+    ("dtb_offset", "--dtb_offset"),
+)
 # vendor_boot 自己的文本字段。kernel、ramdisk 与 dtb 单独处理：dtb 是列表，需要拼接
 VENDOR_BOOT_TEXT = (
     ("vendor_cmdline", "--vendor_cmdline"),
@@ -148,9 +158,10 @@ def android_boot(
     spec: dict,
     payload: Path,
     built: dict[str, Path],
+    stage_dir: Path,
     ui: Ui,
 ) -> None:
-    """按字段拼出 mkbootimg 命令行；header_version 由配方声明。"""
+    """按字段拼出 mkbootimg 命令行；header_version 与地址字段由配方声明。"""
     argv = [
         "mkbootimg",
         "--header_version",
@@ -159,13 +170,12 @@ def android_boot(
         str(payload),
     ]
     for key, flag in BOOT_FILES:
+        # ramdisk 要归档：目录来源写进 ramdisk 段再引用，交由 _boot_part 统一报出
         if spec.get(key):
-            path = (
-                _boot_ramdisk(layout, recipe, spec, built)
-                if key == "ramdisk"
-                else source_mod.source_path(layout, recipe, spec, key, built=built)
-            )
-            argv += [flag, str(path)]
+            argv += [flag, str(_boot_part(layout, recipe, spec, key, built, stage_dir, ui))]
+    for key, flag in BOOT_ADDRESSES:
+        if spec.get(key) is not None:
+            argv += [flag, str(spec[key])]
     for key, flag in BOOT_TEXT:
         if key == "cmdline" and spec.get("cmdline_files"):
             # cmdline_files 优先：多个文件按声明顺序拼成一条内核命令行
@@ -335,6 +345,39 @@ def edk2(
         f"slice {name} 的内核段 {kernel.stat().st_size} 字节，"
         f"设备树 {dtb.stat().st_size} 字节{placement}"
     )
+
+
+def _boot_part(
+    layout: Layout,
+    recipe: Recipe,
+    spec: dict,
+    key: str,
+    built: dict[str, Path] | None,
+    stage_dir: Path,
+    ui: Ui,
+) -> Path:
+    """引导镜像的一段：路径字符串，或 ``{from, gzip, level}`` 映射。
+
+    gzip 用于内核：ABL 解压内核段，原厂 recovery 链里的那一份就是 gzip 流。压缩在阶段
+    目录里做，时间戳归零，级别可写（缺省 9，内核只编一次，体积优先）。
+    """
+    name = str(spec.get("name"))
+    declared = spec.get(key)
+    origin = declared.get("from") if isinstance(declared, dict) else declared
+    source = source_mod.source_path(layout, recipe, {"name": name, key: origin}, key, built=built)
+    if key == "ramdisk" and source.is_dir():
+        raise RecipeError(
+            f"slice {name} 的 ramdisk 需要归档，目录来源请写进 ramdisk 段，"
+            "再以 @ramdisk:<形态> 引用"
+        )
+    if not isinstance(declared, dict) or not declared.get("gzip"):
+        return source
+    target = stage_dir / "boot" / f"{name}.{key}.gz"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    level = int(declared.get("level", 9))
+    target.write_bytes(gzip.compress(source.read_bytes(), compresslevel=level, mtime=0))
+    ui.debug(f"boot: {key} 已按级别 {level} 压缩为 {target.name}")
+    return target
 
 
 def _boot_ramdisk(

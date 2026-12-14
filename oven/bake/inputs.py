@@ -82,11 +82,22 @@ def collect(layout: Layout, recipe: Recipe, mix_crumb: dict, answers: dict, ui: 
                 )
         elif fmt == "android-boot":
             for key, _flag in boot.BOOT_FILES:
-                declared = str(spec.get(key, ""))
-                if declared and source_mod.is_ramdisk_ref(declared):
+                declared = spec.get(key)
+                if isinstance(declared, dict):
+                    # 部件写成 {from, gzip} 时来源在 from 里，压缩不影响输入指纹
+                    declared = declared.get("from")
+                if declared and source_mod.is_ramdisk_ref(str(declared)):
                     continue
-                if spec.get(key):
-                    inputs.append(file_input(layout, recipe, spec, f"{key}/{name}", key))
+                if declared:
+                    inputs.append(
+                        file_input(
+                            layout,
+                            recipe,
+                            {"name": name, key: str(declared)},
+                            f"{key}/{name}",
+                            key,
+                        )
+                    )
         elif fmt == "vendor_boot":
             declared = str(spec.get("ramdisk", ""))
             if declared and not source_mod.is_ramdisk_ref(declared):

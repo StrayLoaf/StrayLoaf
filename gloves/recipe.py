@@ -321,6 +321,8 @@ def validate_slices(recipe: Recipe) -> None:
             raise RecipeError(f"slice {name} 的引导镜像格式需要 header_version")
         if "android-boot" in possible and not spec.get("kernel"):
             raise RecipeError(f"slice {name} 的 android-boot 格式需要 kernel")
+        if "android-boot" in possible:
+            _validate_android_boot(name, spec)
         if "edk2" in possible:
             _validate_edk2(name, spec)
         # dtbo 与 vendor_boot 都按声明顺序写入一串 dtb，列表为空说明只写了名字
@@ -343,6 +345,44 @@ def validate_slices(recipe: Recipe) -> None:
             raise RecipeError(
                 f"slice {name} 的 label 超过 {MAX_LABEL} 字节（文件系统卷标上限）: {label}"
             )
+
+
+def _validate_android_boot(name: str, spec: dict) -> None:
+    """android-boot 的部件与地址字段。
+
+    kernel 可写 ``{from, gzip, level}``：ABL 解压内核，原厂 recovery 链的内核就是 gzip 流。
+    地址字段交给 mkbootimg 的同名选项，写法须为整数，十六进制前缀照写。
+    """
+    kernel = spec.get("kernel")
+    if isinstance(kernel, dict):
+        if not kernel.get("from"):
+            raise RecipeError(f"slice {name} 的 kernel 映射缺少 from")
+        level = kernel.get("level")
+        if level is not None:
+            try:
+                value = int(str(level))
+            except ValueError as exc:
+                raise RecipeError(f"slice {name} 的 kernel.level 须为整数: {level!r}") from exc
+            if not 0 <= value <= 9:
+                raise RecipeError(f"slice {name} 的 kernel.level 须在 0 到 9 之间: {level!r}")
+    header = str(spec.get("header_version"))
+    for key in (
+        "base",
+        "kernel_offset",
+        "ramdisk_offset",
+        "second_offset",
+        "tags_offset",
+        "dtb_offset",
+    ):
+        value = spec.get(key)
+        if value is None:
+            continue
+        try:
+            int(str(value), 0)
+        except ValueError as exc:
+            raise RecipeError(f"slice {name} 的 {key} 须为整数: {value!r}") from exc
+    if spec.get("dtb_offset") is not None and header in {"0", "1"}:
+        raise RecipeError(f"slice {name} 的 dtb_offset 只适用于头版本 2 及以上: {header}")
 
 
 def _validate_labels(name: str, spec: dict, possible: set[str]) -> None:

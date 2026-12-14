@@ -161,7 +161,8 @@ inputs:
 | `chain` | `vbmeta` 收录哪些切片的描述符 |
 | `file_contexts`、`labels`、`mount` | 带 SELinux 标签的 ext4 |
 | `its`、`data` | `fit` 的模板与 incbin 部件 |
-| `kernel`、`ramdisk`、`dtb`、`cmdline_files`、`os_version`、`page_size` | 引导类切片 |
+| `kernel`、`ramdisk`、`dtb`、`cmdline`、`cmdline_files`、`os_version`、`os_patch_level`、`pagesize`、`header_version` | 引导类切片（`android-boot` 与 `vendor_boot`） |
+| `base`、`kernel_offset`、`ramdisk_offset`、`second_offset`、`tags_offset`、`dtb_offset` | `android-boot` 的头部地址，逐项交给 mkbootimg 的同名选项，写法与 `0x8000` 一致；`dtb_offset` 只用于头版本 2 及以上 |
 | `fd`、`bootshim`、`dtb`、`cmdline`、`pagesize`、`header_version` | `edk2` 切片：固件卷、跳板、设备树、命令行与设备树的摆法（`1` 接在 gzip 流之后，`2` 进独立 dtb 段，缺省 1） |
 | `members` | `super` 的子分区表 |
 
@@ -174,6 +175,13 @@ inputs:
 `super` 成员每项给出 `partition`、`group`、`source`，可选 `size`、`margin`、`readonly`。
 `readonly` 缺省为 `true`；开发期写 `false` 时设备上的 dm 设备可写，配合手动 remount 推送
 文件，发布载荷前恢复缺省值。
+
+`android-boot` 切片交给 `mkbootimg`：`kernel`、`ramdisk`、`second`、`dtb` 各占一段，`cmdline`
+与 `cmdline_files` 二选一写进头部，`header_version` 决定头部形态。段可以写成
+`{from, gzip, level}` 映射：`gzip: true` 时先在阶段目录里以固定时间戳压缩再写进头部，级别
+缺省 9。ABL 解压内核段，原厂 recovery 链的内核就是一份 gzip 流，因此换内核时照这个形态写。
+头部地址缺省跟随 mkbootimg 的缺省基址；厂商镜像把 `base` 写成 0、各段写成绝对偏移时，按
+原值写进配方就能得到同一组地址。
 
 `source` 的显式引用有四种：`@rootfs` 指 mix 组装的根文件系统，`@ramdisk@`（可写
 `@ramdisk:lz4`）指 bake 合成的归档，`@ingredient:<角色>[/<成员>]` 指原料目录，
