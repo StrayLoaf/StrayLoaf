@@ -1,0 +1,54 @@
+f2fs 驱动改由 EfiFs 源码编译
+
+固件卷里的 f2fs 驱动原本是 edk2-msm 附带的二进制
+`Platform/EFI_Binaries/Drivers/fsdrivers/f2fs_aa64.efi`，版本字符串是
+"EfiFs F2FS driver v1.9 (GRUB 2.0)"。Arch Linux 建出来的 f2fs 带新版超级块特性，
+这份 2016 年的解析器挂不上：块设备与 GPT 分区都在，却始终没有文件系统卷，SimpleInit
+因此读不到 SD 卡 rootfs 上的 /boot。
+
+改为在构建期编译 EfiFs（github.com/pbatard/EfiFs，GPL-3.0）：它把 GRUB 的 f2fs 实现
+包成 UEFI driver，随 GRUB 2.12 一起更新。源码由配方的 efifs 原料提供，构建脚本把它
+铺成 edk2 源码树里的 `EfiFsPkg/`，本补丁把 `EfiFsPkg/EfiFsPkg/F2fs.inf` 接进 DSC 与
+FDF，替换掉那条引用厂商二进制的 FILE 条目。原条目的 FILE_GUID 与 INF 里一致，其它
+引用处不受影响。
+
+目录名必须是 `EfiFsPkg`：EfiFsPkg.dec 的 [Includes] 写的是 `grub/include` 这类相对
+自身目录的路径，铺到别的名字下头文件就找不到。
+
+DSC 里这份 INF 带一段模块级编译选项：EDK2 的 Base.h 与 GRUB 的 misc.h 各自定义
+ARRAY_SIZE，两者写法不同，CLANG38 的 -Werror 下报宏重定义。两份定义在本模块的用法里
+等价，关掉这一条警告即可。
+
+--- a/Platform/Huawei/sm8250/dby-w09.dsc
++++ b/Platform/Huawei/sm8250/dby-w09.dsc
+@@ -77,3 +77,13 @@
+   # 串口通道门控：DXE 派发时把 SerialShell 插到 BootOrder 第一位；主机打开串口
+   # 时应用接管控制台，否则应用立即返回、SimpleInit 照常启动
+   Platform/Huawei/sm8250/Drivers/ChannelBootDxe/ChannelBootDxe.inf
++
++  # f2fs 由源码编译：EfiFs 把 GRUB 的 f2fs 实现包成 UEFI driver，源码由 efifs 原料提供，
++  # 与本平台同一套 BaseTools 编译；厂商那份 f2fs_aa64.efi 是 GRUB 2.0 时代的构建，认不出
++  # 新版 f2fs 的超级块。SimpleInit 读 SD 卡上 Arch rootfs 的 /boot 靠它
++  EfiFsPkg/EfiFsPkg/F2fs.inf {
++    <BuildOptions>
++      # EDK2 的 Base.h 与 GRUB 的 misc.h 各自定义 ARRAY_SIZE，写法不同，CLANG38 的
++      # -Werror 下报宏重定义；两份定义在本模块的用法里等价，关掉这一条
++      GCC:*_*_AARCH64_CC_FLAGS = -Wno-macro-redefined
++  }
+--- a/Platform/Huawei/sm8250/dby-w09.fdf.inc
++++ b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+@@ -44,10 +44,10 @@
+   SECTION UI = "Ext2Dxe"
+ }
+ 
+-FILE DRIVER = 3D1F4906-3509-4DD4-8850-70033DE336E4 {
+-  SECTION PE32 = Platform/EFI_Binaries/Drivers/fsdrivers/f2fs_aa64.efi
+-  SECTION UI = "F2fsDxe"
+-}
++// f2fs 由源码编译：EfiFs 把 GRUB 的 f2fs 实现包成 UEFI driver，源码由 efifs 原料提供、
++// 与本平台同一套 BaseTools 编译；厂商那份 f2fs_aa64.efi 是 GRUB 2.0 时代的构建，认不出
++// 新版 f2fs 的超级块
++INF EfiFsPkg/EfiFsPkg/F2fs.inf
+ 
+ FILE DRIVER = 2920E524-AD21-499E-9F4A-466BFDC3BFFB {
+   SECTION PE32 = Platform/EFI_Binaries/Drivers/fsdrivers/exfat_aa64.efi

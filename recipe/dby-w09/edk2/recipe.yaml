@@ -20,6 +20,17 @@ inputs:
   toolchain:
     cross: aarch64-linux-gnu-
   ingredient:
+    # EfiFs 的 f2fs 驱动：GRUB 的文件系统代码加 EfiFs 的 UEFI glue，由下个单元的
+    # edk2 构建一起编译（补丁 0036 把它接进 DSC 与 FDF）。本角色只供源码，没有
+    # build 段；grub 与 gnu-efi 是它的子模组，F2fs.inf 要用 grub 的 f2fs 与 fshelp。
+    # 补丁让驱动源码接受 CLANG38 编译：源码的版本门槛把 clang 报出的 4.2 当成过旧的 GCC
+    efifs:
+      version: v1.13
+      source: git
+      url: https://github.com/pbatard/EfiFs.git
+      ref: 0f1b63b92f61f23fe17697d24df7164f1d13fa1f
+      submodules: true
+      patches: efifs-patches/*.patch
     edk2:
       version: e1952621f419
       source: git

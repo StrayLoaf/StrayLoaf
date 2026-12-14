@@ -20,6 +20,15 @@ inputs:
   toolchain:
     cross: aarch64-linux-gnu-
   ingredient:
+    # f2fs 驱动与 edk2 配方共用：随源码附带的补丁、构建步骤与版本都一样，两份配方
+    # 烤的是同一套固件，补丁 0036 把这份 INF 接进 DSC 与 FDF
+    efifs:
+      version: v1.13
+      source: git
+      url: https://github.com/pbatard/EfiFs.git
+      ref: 0f1b63b92f61f23fe17697d24df7164f1d13fa1f
+      submodules: true
+      patches: ../edk2/efifs-patches/*.patch
     edk2:
       version: e1952621f419
       source: git
