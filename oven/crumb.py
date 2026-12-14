@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -17,17 +18,20 @@ from pathlib import Path
 from gloves import __version__
 from gloves import meter as meter_mod
 from gloves.digest import sha256_bytes, sha256_file, tree_digest
-from gloves.errors import GlovesError
+from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
+from gloves.recipe import Recipe
 
 CRUMB_NAME = "crumb.json"
+# 跨配方产物引用：``@artifacts:<设备>/<系统>@``，与 ``@artifacts@`` 区分开
+EXTERNAL_ARTIFACTS = re.compile(r"@artifacts:([^@\s]+)@")
 STAGES = ("prepare", "mix", "bake", "pack")
 SCHEMA = 1
 # 工具快照对源码树算内容指纹，改了实现而未升版本号时复用判定同样察觉
 SOURCE_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_PACKAGES = ("gloves", "oven")
 SOURCE_SUFFIXES = frozenset({".py", ".sh"})
-# 只做度量的模块不进源码指纹：调整采样口径与加一个计数器不该让内核重编一遍。
+# 只做度量的模块不进源码指纹：调整采样项与新增计数器不该让内核重编一遍。
 # 排除的条件是它的内容影响不到 payload 的字节，meter.py 改完之后 crumb 里的数字照旧重新采集。
 SOURCE_EXCLUDES = frozenset({"gloves/meter.py"})
 # 可复现构建的时间戳：FIT 的 timestamp、mkfs 的 superblock 时间与归档的 --mtime 都用它。
@@ -38,6 +42,27 @@ REPRO_EPOCH = 0
 def stage_dir(layout: Layout, recipe: str, stage: str) -> Path:
     """阶段目录：``out/oven/<配方全名>/<阶段>``。"""
     return layout.oven / recipe / stage
+
+
+def external_artifacts(layout: Layout, recipe: Recipe, text: str) -> str:
+    """展开 ``@artifacts:<设备>/<系统>@``：另一份配方 mix 阶段的产物目录。
+
+    复用跨配方的对象是产物而不是源码：产物由那份配方自己的阶段 crumb 判定复用，这里只
+    按名字取路径。被引用的配方须写进本配方的 ``depends``，归属只在一处声明。
+    """
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1)
+        if name not in recipe.depends:
+            raise RecipeError(
+                f"跨配方产物 {name} 未写进 depends（当前为 {'、'.join(recipe.depends) or '空'}）"
+            )
+        directory = stage_dir(layout, name, "mix") / "artifacts"
+        if not directory.is_dir():
+            raise GlovesError(f"跨配方产物缺失: {directory}，先执行 gloves bake {name} --stage mix")
+        return str(directory)
+
+    return EXTERNAL_ARTIFACTS.sub(replace, text)
 
 
 def read_crumb(path: Path) -> dict | None:

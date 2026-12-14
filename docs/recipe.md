@@ -183,10 +183,12 @@ inputs:
 头部地址缺省跟随 mkbootimg 的缺省基址；厂商镜像把 `base` 写成 0、各段写成绝对偏移时，按
 原值写进配方就能得到同一组地址。
 
-`source` 的显式引用有四种：`@rootfs` 指 mix 组装的根文件系统，`@ramdisk@`（可写
+`source` 的显式引用有五种：`@rootfs` 指 mix 组装的根文件系统，`@ramdisk@`（可写
 `@ramdisk:lz4`）指 bake 合成的归档，`@ingredient:<角色>[/<成员>]` 指原料目录，
-`@slice:<名>` 指前面已产出的 payload。材料前缀 `file:`、`archive:`、`partition:`、`ota:`、
-`edl:`、`host:` 按 pantry 的定位规则查找，其余写法按配方目录解析。
+`@slice:<名>` 指前面已产出的 payload，`@artifacts:<设备>/<系统>@` 指另一份配方 mix 阶段的
+产物目录。最后一种让一份载荷复用另一份配方编出来的内核一类产物，被引用的配方须写进
+`depends`，归属只在一处声明；产物缺失时报出对方该先执行哪一段。材料前缀 `file:`、`archive:`、
+`partition:`、`ota:`、`edl:`、`host:` 按 pantry 的定位规则查找，其余写法按配方目录解析。
 
 `vfat` 与 `ext4`、`f2fs` 一样以目录为来源，`source` 也可以写 `file:` 或 `dir:` 指向
 pantry 里的整棵树。镜像用 `mkfs.vfat` 建、用 `mcopy` 灌入：卷 ID 与保留字段由

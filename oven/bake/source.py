@@ -18,7 +18,8 @@ from oven import ramdisk as ramdisk_mod
 
 
 def expand(layout: Layout, recipe: Recipe, text: str) -> str:
-    """展开打包期的占位符：产物目录、阶段目录与设备标识。"""
+    """展开打包期的占位符：产物目录、阶段目录、跨配方产物与设备标识。"""
+    text = crumb_mod.external_artifacts(layout, recipe, text)
     mix = crumb_mod.stage_dir(layout, recipe.name, "mix")
     prepare = crumb_mod.stage_dir(layout, recipe.name, "prepare")
     return (
@@ -106,6 +107,9 @@ def source_path(
         path = base / member if member else base
     elif text.startswith("file:"):
         path = material_path(layout, recipe, text[len("file:") :])
+    elif text.startswith("/"):
+        # 跨配方产物标记展开成绝对路径，直接使用
+        path = Path(text)
     elif text.startswith("@"):
         raise NotAvailable(f"slice {name} 的 {key} {declared!r} 尚未接入")
     else:
