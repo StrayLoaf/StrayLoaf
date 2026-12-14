@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """make-gpt.py 的用例：esp 改名扩容换类型之后，LUN 0 尾部的接续关系仍成立。
 
-用例读取本机从设备读出的 ``dump/gpt-current``，缺失时跳过并说明理由。基线的两份表先在
+用例读取本机从设备读出的 ``dump/gpt-current``，缺失时跳过并说明理由。改动前的两份表先在
 用例里核对 CRC，再看生成结果的条目、属性与唯一 GUID 的延续。
 """
 
@@ -114,7 +114,7 @@ def test_tail_chain_is_contiguous(generated: dict[str, bytes]) -> None:
         assert last >= first
         cursor = last + 1
     assert bounds(new["userdata"])[1] == last_usable
-    # super 及其之前的分区一个字节都不动
+    # super 及其之前的分区字节保持原样
     old = entries(generated["base"], generated["base"][SECTOR : 2 * SECTOR])
     moved = {"staging", "recovery_vbmeta", "recovery", "recovery_ramdisk"}
     moved |= {"recovery_vendor", "ramdisk", "userdata"}

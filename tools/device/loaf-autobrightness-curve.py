@@ -49,7 +49,7 @@ def find_output(document):
 
 
 def write_atomic(path, document):
-    """先写同目录临时文件再 rename，避免 KWin 读到半截 JSON。"""
+    """先写同目录临时文件再 rename，避免 KWin 读取到不完整的 JSON。"""
     st = path.stat()
     tmp = path.with_name(path.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, st.st_mode & 0o777)

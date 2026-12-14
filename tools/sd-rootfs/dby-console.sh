@@ -7,7 +7,7 @@
 g=/sys/kernel/config/usb_gadget/dby
 
 # configfs 属性文件的 stat 尺寸恒为 PAGE_SIZE，[ -s ] 始终成立，
-# 判断是否已绑定 UDC 必须读取文件内容。
+# UDC 绑定状态只能读取文件内容判定。
 udc_bound() {
 	[ -n "$(cat "$g/UDC" 2>/dev/null)" ]
 }
@@ -41,10 +41,10 @@ setup_gadget() {
 	link_function ecm.usb0
 
 	# configfs 只允许在绑定 UDC 之前修改配置，因此函数全部就绪后才绑定。
-	# 绑定失败必须显式退出：ttyGS0 在函数加入配置时就已存在，
+	# 绑定失败时显式退出：ttyGS0 在函数加入配置时就已存在，
 	# 继续执行会让服务看似正常但主机完全枚举不到设备。
 	if ! udc_bound; then
-		# 取 sysfs 目录中的第一个 UDC；glob 避免解析 ls 输出
+		# 读取 sysfs 目录中的第一个 UDC；glob 避免解析 ls 输出
 		udc=
 		for entry in /sys/class/udc/*; do
 			[ -e "$entry" ] || continue
@@ -72,7 +72,7 @@ while [ ! -c /dev/ttyGS0 ] && [ "$i" -lt 40 ]; do
 done
 [ -c /dev/ttyGS0 ] || exit 1
 
-# 主机反复开关端口时不要挂断设备端 tty
+# 主机反复开关端口时保持设备端 tty 打开（-hupcl）
 stty -hupcl -echo < /dev/ttyGS0 2>/dev/null
 
 # 非交互命令循环：保证主机侧 tools/host/usb-console.py 可用

@@ -4,7 +4,7 @@
 # U-Boot 的 fastboot 后端只能写 scsi 0 上的分区，且主机端 fastboot boot
 # 会把非 Android 镜像重新封装，因此改用：写入暂存分区 -> 读回内存 -> bootm。
 #
-# 暂存分区必须选 HarmonyOS 不挂载、也不参与 AVB 校验的分区。
+# 暂存分区选用 HarmonyOS 不挂载、也不参与 AVB 校验的分区。
 # 早期版本使用 cache，FIT 覆盖其 ext4 超级块后，鸿蒙 fs_mgr_mount_all 因
 # 挂载 /cache 失败返回 FS_MGR_MNTALL_FAIL，init 跳过 FscryptInstallKeyring，
 # 随后 enablefilecrypto 找不到 fscrypt keyring，系统反复重启。
@@ -46,11 +46,11 @@ cache | log)
 	;;
 esac
 
-# U-Boot 的 bootm 不读取 FIT 配置里的 bootargs，必须提前写入环境变量。
+# U-Boot 的 bootm 不读取 FIT 配置里的 bootargs，因此提前写入环境变量。
 # console=tty0 让 fbcon 绘制内核日志；
 # root=PARTUUID 指向 SD 卡上的 f2fs 根文件系统，缺少该参数时内核找不到根并 panic；
-# clk_ignore_unused / pd_ignore_unused 保住引导阶段点亮的显示时钟与电源域；
-# 注意：iommu.passthrough=1 会导致本机启动卡死，暂不加入。
+# clk_ignore_unused / pd_ignore_unused 维持引导阶段点亮的显示时钟与电源域；
+# iommu.passthrough=1 会导致本机启动卡死，暂不加入。
 BOOTARGS="${BOOTARGS:-console=tty0 loglevel=7 panic=10 clk_ignore_unused pd_ignore_unused root=PARTUUID=bc2bb445-3790-4126-8d1d-60b56aaa53ae rw rootwait rootfstype=f2fs}"
 
 [ -f "$FIT" ] || {

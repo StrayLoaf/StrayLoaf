@@ -194,7 +194,7 @@ def test_carve_从文件切出片段(tmp_path: Path) -> None:
 
 
 def test_carve_标记跨块时仍能命中(tmp_path: Path) -> None:
-    """标记压在两个搜索块的边界上，分块搜索靠块间重叠才能找到它。"""
+    """标记落在两个搜索块的边界上，分块搜索靠块间重叠才能找到它。"""
     image = tmp_path / "pantry/demo/images/huge.img"
     image.parent.mkdir(parents=True)
     marker = b"THP_BIN"
@@ -214,7 +214,7 @@ def test_carve_标记跨块时仍能命中(tmp_path: Path) -> None:
 
 
 def test_carve_标记在后续块(tmp_path: Path) -> None:
-    """标记位于数 MB 之后，搜索不得把所有内容读进内存再找。"""
+    """标记位于数 MB 之后，搜索不得把全部内容读进内存。"""
     image = tmp_path / "pantry/demo/images/late.img"
     image.parent.mkdir(parents=True)
     head = b"\x00" * (3 << 20)

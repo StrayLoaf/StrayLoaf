@@ -177,7 +177,7 @@ def test_全流程产出_loaf(tmp_path: Path, capsys) -> None:
 
 
 def test_crumb_记录_tarball_来源(tmp_path: Path) -> None:
-    """tarball 原料要把 url 与 sha256 写进 crumb，拿到 loaf 就能回答源码从哪来。"""
+    """tarball 原料把 url 与 sha256 写进 crumb，拿到 loaf 即可追溯源码来源。"""
     make_tree(tmp_path)
     # 全为数字的 sha256 会被 YAML 当成整数，故用一个带字母的真实哈希
     digest = hashlib.sha256(b"tool-1.0").hexdigest()
@@ -217,9 +217,9 @@ def test_归档对同一目录可复现(tmp_path: Path) -> None:
 
 
 def test_同一份输入重做_bake_得到相同_loaf_id(tmp_path: Path) -> None:
-    """可复现的核心承诺：输入未变，重做一遍产出的 payload 哈希与 loaf_id 不变。
+    """可复现的关键承诺：输入未变时，重做一遍产出的 payload 哈希与 loaf_id 保持一致。
 
-    丢掉 bake 阶段与成品目录，保留 prepare 与 mix 的输出，让 bake 真正重新打包一次。
+    删除 bake 阶段与成品目录，保留 prepare 与 mix 的输出，让 bake 真正重新打包一次。
     FIT 的 timestamp 与文件系统的 UUID、hash_seed、superblock 时间都参与比对。
     """
     make_tree(tmp_path)
@@ -250,7 +250,7 @@ def test_verify_校验成品(tmp_path: Path) -> None:
 
 
 def test_crumb_记录标称与实占字节(tmp_path: Path) -> None:
-    """标称尺寸看不出磁盘去向：每片同时记 bytes 与 allocated。"""
+    """标称尺寸无法反映磁盘实占：每片同时记录 bytes 与 allocated。"""
     make_tree(tmp_path)
     assert bake(tmp_path) == 0
     loaf = loaf_dir(tmp_path)
@@ -325,7 +325,7 @@ def test_bake_复用_mix_记录的_rootfs_指纹(tmp_path: Path, monkeypatch) ->
 
 
 def test_mix_的_vendor_记录进入打包输入(tmp_path: Path) -> None:
-    """只改 vendor 段（rc、属性或策略）时 artifacts 不变，指纹要跟着 vendor 记录走。"""
+    """只改 vendor 段（rc、属性或策略）时 artifacts 保持原样，指纹需跟随 vendor 记录变化。"""
     make_tree(tmp_path)
     layout = Layout.discover(str(tmp_path))
     recipe = load_recipe(layout, "demo/mainline")

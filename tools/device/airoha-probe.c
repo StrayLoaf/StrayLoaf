@@ -3,19 +3,19 @@
  * airoha-probe：判定板载 Airoha AG3335 是否需要主机下发固件。
  *
  * 芯片自带的 flash 若能自行启动，通电后会在某个波特率上直接输出 NMEA；若不能，
- * 它只发引导阶段的二进制帧，或者一直静默，等主机把固件推下去。两种情况下用户态
- * 与内核的落点完全不同，先用本工具在设备上量一次：
+ * 它只发引导阶段的二进制帧，或者一直静默，等待主机推送固件。两种情况下用户态
+ * 与内核的落点完全不同，先用本工具在设备上探测一次：
  *
  *   1. 打开 /dev/airoha_gps，用 0xc0ad 通电；
  *   2. 按给定波特率逐个打开串口，读若干秒原始字节并打印十六进制；
- *   3. 认出 NMEA（$GNGGA、$GNRMC 一类语句）时，再发一条 $PAIR021*39，
+ *   3. 识别出 NMEA（$GNGGA、$GNRMC 一类语句）时，再发一条 $PAIR021*39，
  *      等 $PAIR021,AG3335 的应答。
  *
  * 判据：收到 NMEA 说明芯片自启动，按自启动路线
- * 只补电源驱动与串口；只收到二进制帧或长时间静默说明需要主机下发固件，另一条
+ * 只补齐电源驱动与串口；只收到二进制帧或长时间静默说明需要主机下发固件，另一条
  * 路线要复用原厂的 anld 守护与固件。
  *
- * 构建（静态链接，adb 推到设备上运行，需要 root）：
+ * 构建（静态链接，adb 推送到设备上运行，需要 root）：
  *   aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static airoha-probe.c -o airoha-probe
  */
 #define _GNU_SOURCE
@@ -31,12 +31,12 @@
 #include <time.h>
 #include <unistd.h>
 
-/* 与内核驱动、原厂 anld 相同的命令字，不是 _IOC 编码 */
+/* 与内核驱动、原厂 anld 相同的命令字；数值按协议原样传递，与 _IOC 编码无关 */
 #define AIROHA_GPS_POWER_CTRL 0xc0ad
 #define AIROHA_GPS_HOST_WAKEUP_CTRL 0xc0ae
 #define AIROHA_GPS_GET_DCXO_TYPE 0xc0af
 
-/* 文本镜像与诗句类型表的容量，够放下几秒的 NMEA 与二进制帧 */
+/* 文本镜像与语句类型表的容量，足以容纳几秒的 NMEA 与二进制帧 */
 #define TEXT_LIMIT 8192
 #define SENTENCE_MAX 8
 
@@ -52,7 +52,7 @@ struct options {
 	bool rtscts;
 };
 
-/* 一轮读取的累计结果：文本镜像、字节总数与认出的语句 */
+/* 一轮读取的累计结果：文本镜像、字节总数与识别出的语句 */
 struct capture {
 	char text[TEXT_LIMIT + 1];
 	size_t text_len;
@@ -175,7 +175,7 @@ static int configure_tty(int fd, speed_t speed, bool rtscts)
 	if (tcgetattr(fd, &tio) < 0)
 		return -1;
 
-	/* 原始模式：不做回显、行缓冲与字符转换，NMEA 与二进制帧都按原样读回 */
+	/* 原始模式：关闭回显、行缓冲与字符转换，NMEA 与二进制帧都按原样读回 */
 	cfmakeraw(&tio);
 	tio.c_cflag |= CLOCAL | CREAD;
 	if (rtscts)
@@ -255,7 +255,7 @@ static void capture_bytes(struct capture *cap, const unsigned char *data, size_t
 	cap->text[cap->text_len] = '\0';
 }
 
-/* 从 "$GNGGA," 里取出 "GNGGA"；语句类型按出现顺序去重 */
+/* 从 "$GNGGA," 里提取出 "GNGGA"；语句类型按出现顺序去重 */
 static void note_sentences(struct capture *cap)
 {
 	const char *cursor = cap->text;
@@ -289,7 +289,7 @@ static void note_sentences(struct capture *cap)
 	}
 }
 
-/* 读到截止时间为止，把每个字节按十六进制打出来，同时累计语句识别用的文本 */
+/* 读到截止时间为止，把每个字节按十六进制打印出来，同时累计语句识别用的文本 */
 static void capture_until(int fd, double until, struct capture *cap)
 {
 	unsigned char buf[4096];
@@ -421,7 +421,7 @@ int main(int argc, char **argv)
 		if (cap.bytes)
 			bytes_seen = true;
 
-		/* 认出自启动之后，这一档留给后面的 $PAIR 查询，其余关闭 */
+		/* 识别出自启动之后，这一档留给后面的 $PAIR 查询，其余关闭 */
 		if (nmea_seen && answer_fd < 0) {
 			answer_fd = fd;
 			snprintf(answer_baud, sizeof(answer_baud), "%d", baud);
@@ -436,7 +436,7 @@ int main(int argc, char **argv)
 
 	if (nmea_seen) {
 		/*
-		 * 芯片自启动，接着探 $PAIR 的版本应答：这条命令只有主固件在跑时才回答，
+		 * 芯片自启动，接着探测 $PAIR 的版本应答：这条命令只有主固件运行时才回答，
 		 * 除 NMEA 之外再补一条「芯片自带 flash」的正面证据。
 		 */
 		if (answer_fd >= 0) {

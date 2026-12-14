@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""统计补丁序列的层次分布，判定发布档是否干净。
+"""统计补丁序列的层次分布，判定发布档是否残留诊断补丁。
 
 每个配方目录里的 `series` 是补丁清单：每行一个补丁文件名，行尾用
 `# kind: 名称` 标注这一条补丁与内核源码的耦合方式。层次取值固定：
@@ -8,7 +8,7 @@
   dt            只改设备树或设备树构建规则，产出可以脱离内核源码交付
   new-driver    新增的驱动文件，可以作为树外模块（Android 的 vendor 模块、
                 Linux 的 DKMS 模块）
-  driver-patch  修改内核里已有的驱动，模块化时必须整份重编那个模块
+  driver-patch  修改内核里已有的驱动，模块化时需要整份重编所属模块
   core          内核主干流程（init、console、构建骨架）
   diag          只为开发期观测，发布档应当剔除，可叠加在任何层上
 
@@ -108,7 +108,7 @@ def shown(path: Path) -> str:
 
 
 def report(entries: list[tuple[str, list[str]]], series: Path) -> None:
-    """按层次分组打印一份清单元数据。"""
+    """按层次分组打印补丁清单。"""
     print(shown(series))
     groups: dict[str, list[str]] = {kind: [] for kind in KINDS}
     for name, kinds in entries:

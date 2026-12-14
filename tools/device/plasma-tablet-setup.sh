@@ -29,7 +29,7 @@ kw --group TouchEdges --key Bottom showdesktop
 # 边缘触发宽度，默认 8 px 对指尖偏窄
 kw --group ScreenEdges --key TouchTarget 16
 
-# 屏幕旋转快捷方式统一走平板设置后端，手动旋转会同时关闭自动旋转。
+# 屏幕旋转快捷方式统一经平板设置后端执行，手动旋转会同时关闭自动旋转。
 apps="$HOME/.local/share/applications"
 mkdir -p "$apps"
 

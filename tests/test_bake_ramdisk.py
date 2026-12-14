@@ -225,7 +225,7 @@ def test_同一棵树按两种形态打包(tmp_path: Path, capsys) -> None:
 
     stage = tmp_path / "out/oven/demo/gki/bake"
     packed = {item["compress"]: item for item in crumb(tmp_path)["ramdisk"]["packed"]}
-    # 两种形态包的是同一棵树：条目名单一次列出，逐项比对
+    # 两种形态来自同一棵树：条目名单一次列出，逐项比对
     listed = {}
     for compress, decompress in (("gzip", "gzip -dc"), ("lz4", "lz4 -dc")):
         result = subprocess.run(

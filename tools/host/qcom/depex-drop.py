@@ -11,11 +11,11 @@
 反方向的需求同样存在：``UsbConfigDxe`` 在入口处 ``LocateProtocol`` 查
 ``gChargerExProtocolGuid``（``ChargerExDxe`` 提供），但厂商 depex 里没有这一项。缺了提供者时
 驱动会先装上 ``USB_CONFIG``、再因查询失败被卸载，协议条目留给一条悬空指针。追加 GUID 到
-``AND`` 链末尾，派发条件因此包含提供者，缺位时驱动停在待派发而不再留下残骸。
+``AND`` 链末尾，派发条件因此包含提供者，缺位时驱动停在待派发状态，也不会留下悬空指针。
 
 表达式按 PI 规范的操作码解析成树：``PUSH`` 压入 GUID，``AND``/``OR``/``NOT`` 就近取操作数，
 ``END`` 收尾，其后的填充字节忽略。改造后重新序列化为后缀形式；删到只剩一项的 ``AND``
-节点收敛成该子项，追加项则与原表达式组成新的 ``AND``。GUID 缺项、缺少 ``END``、操作数栈
+节点化简为该子项，追加项则与原表达式组成新的 ``AND``。GUID 缺项、缺少 ``END``、操作数栈
 失衡、遇到未建模的操作码时终止，改造结果与人工核对过的字节一致。
 
 用法：
@@ -137,7 +137,7 @@ def drop(node: Node, guids: set[uuid.UUID], removed: list[uuid.UUID]) -> Node | 
         kept.append(trimmed)
     if not kept:
         return None
-    # 二元节点只剩一项时收敛成子项，表达式因此保持可解析
+    # 二元节点只剩一项时化简为子项，表达式因此保持可解析
     if node.kind in ("and", "or") and len(kept) == 1:
         return kept[0]
     return Node(node.kind, tuple(kept))

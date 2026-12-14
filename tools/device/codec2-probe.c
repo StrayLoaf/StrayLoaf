@@ -1,24 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Venus 的 Codec2 组件在框架层的验收工具。
 //
-// venus-drain 直接操作 /dev/video1，验证的是 V4L2 M2M 与固件；这条路看不到
+// venus-drain 直接操作 /dev/video1，验证的是 V4L2 M2M 与固件；这条路观察不到
 // MediaCodec 一侧是否真的把 Venus 用上。本工具经 NDK 的 MediaCodec 接口
-// （libmediandk）走框架的完整链路：按名字建组件、喂一段 Annex-B 码流、收解码帧，
-// 最后把 Y 平面落盘，供 venus-compare-nv12.py 与 ffmpeg 的软件解码逐帧比对。
+// （libmediandk）进入框架的完整链路：按名字创建组件、送入一段 Annex-B 码流、
+// 接收解码帧，最后把 Y 平面落盘，供 venus-compare-nv12.py 与 ffmpeg 的软件解码
+// 逐帧比对。
 //
-// 输入用裸 Annex-B，不用容器：MediaExtractor 一侧在 shell 域里解不了
-// /data/local/tmp 与 /sdcard 上的 mp4（extractor 服务跨域读不到这些标签），
-// 而码流本来就有，直接按起始码切访问单元更省事，也与 venus-drain 的输入同源。
+// 输入用裸 Annex-B：MediaExtractor 一侧在 shell 域里无法解析
+// /data/local/tmp 与 /sdcard 上的 mp4（extractor 服务跨域读取不到这些标签），
+// 而码流本来就有，直接按起始码切分访问单元即可，也与 venus-drain 的输入同源。
 //
 // 两种用法：
 //   codec2-probe --preferred video/avc      打印框架为该 MIME 挑中的解码器名
 //   codec2-probe --codec c2.v4l2.avc.decoder --input clip.264 \
 //       --width 1920 --height 1080 --dump frames.y
 //
-// 只按名建组件而不解帧时，足以确认 HIDL store 注册、组件实例化与依赖闭包都没问题；
-// 解帧成功则进一步确认 gralloc 缓冲、NV12 布局与收尾路径可用。
+// 逐帧打印送入与输出的时间戳，并统计重复与倒退。慢速送帧用 --serial（每输出一帧
+// 才送下一帧）或 --feed-delay（相邻提交至少间隔若干毫秒）：固件若以「最近提交
+// 的输入」的时间戳填写 FBD，两种节奏下的表现会不同。
 //
-// 构建（NDK，动态链接 libmediandk，直接推到 /data/local/tmp 运行）：
+// 只按名创建组件而不解帧时，足以确认 HIDL store 注册、组件实例化与依赖闭包均正常；
+// 解帧成功则进一步确认 gralloc 缓冲、NV12 布局与收尾流程可用。
+//
+// 构建（NDK，动态链接 libmediandk，直接推送到 /data/local/tmp 运行）：
 //   $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android31-clang \
 //       -O2 -Wall -Wextra tools/device/codec2-probe.c -o codec2-probe -lmediandk -lm
 
@@ -36,15 +41,15 @@
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaFormat.h>
 
-// 整轮的超时。真机上一段 60 帧的 1080p 解码应在数百毫秒内结束；卡到 30 秒说明
-// 会话没起来或收尾路径挂住，直接报错比无限等更有用。
+// 整轮的超时。真机上一段 60 帧的 1080p 解码应在数百毫秒内结束；30 秒仍未结束
+// 说明会话未建立或收尾流程阻塞，直接报错比无限等待更有用。
 #define DEFAULT_TIMEOUT_MS 30000
 // 一帧的时长（纳秒的 1/1000，即微秒）。只用于让时间戳单调递增，取值按 30 fps。
 #define FRAME_INTERVAL_US 33333
 
 struct options {
-    const char *codec;     // --codec：组件名，直接按名建
-    const char *mime;      // --mime：组件类型，缺省从组件名推
+    const char *codec;     // --codec：组件名，直接按名创建
+    const char *mime;      // --mime：组件类型，缺省从组件名推断
     const char *preferred; // --preferred：MIME，交给框架挑
     const char *input;     // --input：裸 Annex-B 码流
     const char *dump;      // --dump：Y 平面落盘路径
@@ -52,10 +57,12 @@ struct options {
     int32_t height;        // --height：可见高度
     int64_t frames;        // --frames：最多收多少帧，0 表示不限
     int64_t timeout_ms;    // --timeout：整轮截止时间
+    int64_t feed_delay_ms; // --feed-delay：相邻两次送入的最小间隔，0 表示不限速
+    bool serial;           // --serial：每送入一帧要等待一帧输出才送下一帧
 };
 
-// 一个访问单元（一帧）在码流里的位置。按起始码切，不按 NAL 头切：每个访问单元的
-// 首个 NAL 少了 4 字节起始码时，固件扫描会直接跳过它（见 venus-notes 的 SPS 丢帧）。
+// 一个访问单元（一帧）在码流里的位置。按起始码切分，每个访问单元保留自己的起始码：
+// 首个 NAL 缺少 4 字节起始码时，固件扫描会直接跳过它（见 venus-notes 的 SPS 丢帧）。
 struct access_unit {
     const uint8_t *data;
     size_t size;
@@ -66,13 +73,22 @@ static void usage(void) {
             "用法:\n"
             "  codec2-probe --preferred <MIME>\n"
             "  codec2-probe --codec <名> --input <裸 Annex-B 码流> --width <宽> --height <高>\n"
-            "      [--mime <类型>] [--dump <文件>] [--frames <n>] [--timeout <ms>]\n");
+            "      [--mime <类型>] [--dump <文件>] [--frames <n>] [--timeout <ms>]\n"
+            "      [--feed-delay <ms>] [--serial]\n");
 }
 
 static int64_t now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void sleep_ms(int64_t ms) {
+    struct timespec ts = {.tv_sec = (time_t)(ms / 1000),
+                          .tv_nsec = (long)(ms % 1000) * 1000000L};
+
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR) {
+    }
 }
 
 // 框架侧的错误都带 media_status_t 返回值，统一在这里终止。
@@ -161,8 +177,8 @@ static bool nal_is_pps(const uint8_t *nal, size_t size, bool hevc) {
     return (hevc ? (nal[0] >> 1) & 0x3f : nal[0] & 0x1f) == (hevc ? 34 : 8);
 }
 
-// 按起始码切访问单元：SPS、PPS、SEI 等非 VCL NAL 归到下一帧开头，连续两个 VCL NAL
-// 之间切开。每个访问单元都保留起始码。
+// 按起始码切分访问单元：SPS、PPS、SEI 等非 VCL NAL 归到下一帧开头，连续两个 VCL NAL
+// 之间切分。每个访问单元都保留起始码。
 static struct access_unit *split_access_units(const uint8_t *data, size_t size, bool hevc,
                                               size_t *count) {
     struct access_unit *units = malloc(sizeof(*units) * (size / 8 + 16));
@@ -188,7 +204,7 @@ static struct access_unit *split_access_units(const uint8_t *data, size_t size, 
         if (have_nal) {
             bool vcl = nal_is_vcl(data + nal_start, pos - nal_start, hevc);
             if (vcl && cur_has_vcl) {
-                // 两个 VCL 之间切开：当前访问单元到此为止
+                // 两个 VCL 之间切分：当前访问单元到此为止
                 units[*count].data = data + cur_start;
                 units[*count].size = nal_code - cur_start;
                 ++*count;
@@ -207,7 +223,19 @@ static struct access_unit *split_access_units(const uint8_t *data, size_t size, 
         started = true;
         pos = nal_start;
     }
+    // 末尾的 NAL 尚未被任何后续起始码界定成「已结束的 NAL」。若它就是 VCL，而当前
+    // 访问单元已经含有 VCL，就在这里切分：否则最后两个 VCL NAL 会被当成一个访问单元
+    // 送进组件，固件从一个输入缓冲里解出两帧，两帧带同一个时间戳（固件按输入缓冲回
+    // 填时间戳，这是正确行为），组件按 bitstreamId 找回 work 时第二帧无法命中，报
+    // C2_CORRUPTED。venus-notes 早期把这个现象记成固件的时间戳重复，根源即在此处。
     if (started) {
+        if (cur_has_vcl && have_nal &&
+            nal_is_vcl(data + nal_start, size - nal_start, hevc)) {
+            units[*count].data = data + cur_start;
+            units[*count].size = nal_code - cur_start;
+            ++*count;
+            cur_start = nal_code;
+        }
         units[*count].data = data + cur_start;
         units[*count].size = size - cur_start;
         ++*count;
@@ -215,7 +243,7 @@ static struct access_unit *split_access_units(const uint8_t *data, size_t size, 
     return units;
 }
 
-// 从码流里取第一份 SPS 与 PPS 作为 csd-0 与 csd-1，MediaCodec 靠它解出参数集。
+// 从码流里提取第一份 SPS 与 PPS 作为 csd-0 与 csd-1，MediaCodec 依靠它们解析参数集。
 static const uint8_t *find_nal(const uint8_t *data, size_t size, bool hevc, bool want_sps,
                                size_t *length) {
     size_t pos = 0;
@@ -272,8 +300,8 @@ static void read_geometry(AMediaCodec *codec, struct geometry *g, int32_t width,
     AMediaFormat_delete(format);
 }
 
-// 把一帧的 Y 平面按可见宽度裁好写盘。UV 平面不落：venus-compare-nv12.py 只比 Y，
-// 而 Codec2 语义下的 UV 起点跟着 stride 与 slice-height 走，留到需要时再定。
+// 把一帧的 Y 平面按可见宽度裁好写盘。UV 平面不落盘：venus-compare-nv12.py 只比对
+// Y，而 Codec2 语义下的 UV 起点跟着 stride 与 slice-height 走，留到需要时再定。
 static void dump_y(const struct geometry *g, const uint8_t *data, size_t size, FILE *out) {
     size_t need = (size_t)g->stride * (size_t)g->height;
     if (size < need) {
@@ -344,8 +372,8 @@ static int decode(const struct options *opt) {
     AMediaFormat_setBuffer(format, "csd-0", sps, sps_size);
     AMediaFormat_setBuffer(format, "csd-1", pps, pps_size);
 
-    // 不传 surface：让框架走字节缓冲输出。组件声明的输出分配器只有 gralloc，
-    // 走到哪一步由 CCodec 决定，失败时会打印原因，正好当作诊断信息。
+    // surface 传 NULL：让框架采用字节缓冲输出。组件声明的输出分配器只有 gralloc，
+    // 实际选用哪一级由 CCodec 决定，失败时会打印原因，正好当作诊断信息。
     check(AMediaCodec_configure(codec, format, NULL, NULL, 0), "配置组件");
     check(AMediaCodec_start(codec), "启动组件");
 
@@ -365,15 +393,33 @@ static int decode(const struct options *opt) {
     int64_t decoded = 0;
     int64_t first_pts = -1;
     int64_t last_pts = -1;
+    int64_t repeated = 0;
+    int64_t backwards = 0;
+    int64_t prev_pts = -1;
+    bool timed_out = false;
+    int64_t last_feed_ms = 0;
     int64_t deadline = now_ms() + opt->timeout_ms;
 
     while (!output_eos) {
         if (now_ms() > deadline) {
             fprintf(stderr, "超过 %" PRId64 " ms 仍未收到 EOS，已解 %" PRId64 " 帧\n", opt->timeout_ms,
                     decoded);
-            return EXIT_FAILURE;
+            // 仍然把已收到的帧与时间戳统计打印出来：收尾流程未完成时（固件未回送
+            // LAST），帧与时间戳的对应关系才是需要获得的观测。
+            output_eos = true;
+            timed_out = true;
+            continue;
         }
-        if (!input_eos && next < units) {
+        // 慢速送帧：--serial 等待上一帧输出后再送下一帧，--feed-delay 保证最小间隔。
+        // 两者都用于分辨「固件读取最近提交的输入的时间戳」与逐帧对应：前者让固件
+        // 任意时刻只有一片输入在途，后者只拉长相邻提交的间距。
+        bool may_feed = !input_eos && next < units;
+        if (may_feed && opt->serial && (int64_t)next > decoded) may_feed = false;
+        if (may_feed && opt->feed_delay_ms > 0 && last_feed_ms != 0) {
+            int64_t wait = last_feed_ms + opt->feed_delay_ms - now_ms();
+            if (wait > 0) sleep_ms(wait);
+        }
+        if (may_feed) {
             ssize_t index = AMediaCodec_dequeueInputBuffer(codec, 10000);
             if (index >= 0) {
                 size_t capacity = 0;
@@ -384,17 +430,21 @@ static int decode(const struct options *opt) {
                     return EXIT_FAILURE;
                 }
                 memcpy(target, unit[next].data, unit[next].size);
-                check(AMediaCodec_queueInputBuffer(codec, (size_t)index, 0, unit[next].size,
-                                                   (uint64_t)next * FRAME_INTERVAL_US,
-                                                   AMEDIACODEC_BUFFER_FLAG_KEY_FRAME),
-                      "送入一帧");
+                if (AMediaCodec_queueInputBuffer(codec, (size_t)index, 0, unit[next].size,
+                                                 (uint64_t)next * FRAME_INTERVAL_US,
+                                                 AMEDIACODEC_BUFFER_FLAG_KEY_FRAME) != AMEDIA_OK) {
+                    fprintf(stderr, "送入第 %zu 帧失败\n", next);
+                    output_eos = true;
+                }
+                printf("送入\t%zu\tpts=%" PRId64 "\n", next, (int64_t)next * FRAME_INTERVAL_US);
+                last_feed_ms = now_ms();
                 ++next;
             }
-            // 取不到输入缓冲时不能跳过输出侧：HAL 每一帧都要一个捕获缓冲，那些缓冲
-            // 全部交出去之后要等客户端归还，而归还靠本循环的输出分支。输入队列满时
-            // 直接 continue 会让两边互相等待，60 帧只出二十几帧、之后永久停在 poll。
-        } else if (!input_eos) {
-            // 码流喂完：送一个空的带 EOS 标记的输入缓冲，让组件收尾
+            // 输入缓冲无法取得时仍要执行输出侧：HAL 每一帧都需要一个捕获缓冲，这些
+            // 缓冲全部交出之后要等待客户端归还，而归还依靠本循环的输出分支。输入队列
+            // 满时直接 continue 会让两侧互相等待，60 帧只解出二十几帧后永久停在 poll。
+        } else if (!input_eos && next >= units) {
+            // 码流全部送入后：送一个空的带 EOS 标记的输入缓冲，让组件收尾
             ssize_t index = AMediaCodec_dequeueInputBuffer(codec, 10000);
             if (index >= 0) {
                 check(AMediaCodec_queueInputBuffer(codec, (size_t)index, 0, 0, 0,
@@ -411,8 +461,11 @@ static int decode(const struct options *opt) {
         } else if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER) {
             continue;
         } else if (index < 0) {
+            // 组件报错（例如时间戳重复导致它无法找回 work）时也要把已收到的帧与统计
+            // 打印出来，否则实验只剩一个错误码。
             fprintf(stderr, "取输出缓冲失败，返回 %zd\n", index);
-            return EXIT_FAILURE;
+            output_eos = true;
+            continue;
         } else {
             if (info.flags & AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG) {
                 AMediaCodec_releaseOutputBuffer(codec, (size_t)index, false);
@@ -426,17 +479,26 @@ static int decode(const struct options *opt) {
             }
             size_t length = 0;
             uint8_t *pixels = AMediaCodec_getOutputBuffer(codec, (size_t)index, &length);
-            if (pixels != NULL) {
+            // 收尾时组件会交出一片不带图像的空缓冲（只带 EOS 标记），它不计入解码帧，
+            // 也不进入时间戳统计（它的 pts 是 0，会被当成倒退）。
+            if (pixels != NULL && length > 0) {
                 if (first_pts < 0) {
                     first_pts = info.presentationTimeUs;
                     printf("首帧\tpts=%" PRId64 " us\t%zu 字节\n", info.presentationTimeUs, length);
                 }
                 last_pts = info.presentationTimeUs;
+                printf("输出\t%" PRId64 "\tpts=%" PRId64 "\tflags=0x%x\t字节=%zu\n", decoded,
+                       info.presentationTimeUs, info.flags, length);
                 if (dump != NULL) {
                     size_t offset = (size_t)info.offset;
                     dump_y(&geometry, pixels + offset,
                            length > offset ? length - offset : 0, dump);
                 }
+                // 时间戳应与送入时的 pts 逐一对应；同一 pts 出现两帧就说明后来者
+                // 带上了已用过的编号，组件按 bitstreamId 找回 work 时会失败。
+                if (prev_pts >= 0 && info.presentationTimeUs == prev_pts) ++repeated;
+                if (prev_pts >= 0 && info.presentationTimeUs < prev_pts) ++backwards;
+                prev_pts = info.presentationTimeUs;
                 ++decoded;
             }
             if (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) {
@@ -453,18 +515,25 @@ static int decode(const struct options *opt) {
         fclose(dump);
     }
     AMediaFormat_delete(format);
-    check(AMediaCodec_stop(codec), "停止组件");
+    media_status_t stop_status = AMediaCodec_stop(codec);
     AMediaCodec_delete(codec);
     free(unit);
     free(data);
 
-    printf("结果\t帧数=%" PRId64 "\t首帧 pts=%" PRId64 "\t末帧 pts=%" PRId64 "\n", decoded, first_pts,
-           last_pts);
+    printf("结果\t帧数=%" PRId64 "\t首帧 pts=%" PRId64 "\t末帧 pts=%" PRId64
+           "\t重复=%" PRId64 "\t倒退=%" PRId64 "\n",
+           decoded, first_pts, last_pts, repeated, backwards);
+    if (stop_status != AMEDIA_OK) {
+        fprintf(stderr, "停止组件失败，media_status_t=%d\n", (int)stop_status);
+    }
     if (decoded == 0) {
         fprintf(stderr, "没有收到任何解码帧\n");
         return EXIT_FAILURE;
     }
-    return EXIT_SUCCESS;
+    if (repeated != 0 || backwards != 0 || timed_out) {
+        return EXIT_FAILURE;
+    }
+    return stop_status == AMEDIA_OK ? EXIT_SUCCESS : EXIT_FAILURE;
 }
 
 static const char *arg_value(int argc, char **argv, int *i) {
@@ -498,6 +567,10 @@ int main(int argc, char **argv) {
             opt.frames = strtoll(arg_value(argc, argv, &i), NULL, 10);
         } else if (strcmp(argv[i], "--timeout") == 0) {
             opt.timeout_ms = strtoll(arg_value(argc, argv, &i), NULL, 10);
+        } else if (strcmp(argv[i], "--feed-delay") == 0) {
+            opt.feed_delay_ms = strtoll(arg_value(argc, argv, &i), NULL, 10);
+        } else if (strcmp(argv[i], "--serial") == 0) {
+            opt.serial = true;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             usage();
             return EXIT_SUCCESS;

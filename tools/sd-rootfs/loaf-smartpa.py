@@ -58,8 +58,8 @@ SLOT_MAPS = {
 
 # 0x26 的两个槽位字段（TFA9874_BF_TDMSPKS 位于低 3 位、TFA9874_BF_TDMDCS
 # 位于 bit4 至 bit6）。芯片把扬声器与 DCDC 两个 sink 的槽位编进同一个
-# 查找表，两者取同一个槽时报 TDMLUTER（0x11 bit8）并停掉扬声器输出，
-# 因此改写扬声器槽位时必须同时给出一个不同的 DCDC 槽位。原厂 XML 对
+# 查找表，两者占用同一个槽时报出 TDMLUTER（0x11 bit8）并停止扬声器输出，
+# 因此改写扬声器槽位时需要同时给出一个不同的 DCDC 槽位。原厂 XML 对
 # 槽位为 3 的那颗取 2、其余三颗取 3。
 TDM_SLOT_MASK = 0x0077
 
@@ -159,7 +159,7 @@ def parse_scene(path, scene):
 def apply_scene(bus, addr, rows):
     mismatched = []
     for reg, mask, val, delay in rows:
-        # mask 为 0 的行只带延时，不写寄存器
+        # mask 为 0 的行只带延时，跳过寄存器写入
         if mask == 0:
             if delay:
                 time.sleep(delay / 1000.0)
@@ -217,7 +217,7 @@ class SmartPA:
             self.initialized = True
         for idx in range(AMP_COUNT):
             self._apply(idx, "POWER_ON_L")
-        # 2 号的 POWER_ON_L 场景本身会写 0x26，槽位修正必须放在它之后
+        # 2 号的 POWER_ON_L 场景本身会写入 0x26，槽位修正放在它之后执行
         self.apply_orientation(read_orientation())
         self.powered = True
         log(f"功放已上电（屏幕朝向 {self.orientation}）")
@@ -229,7 +229,7 @@ class SmartPA:
         log("功放已下电")
 
     def ampe_lost(self):
-        """任一颗芯片的 AMPE 被清掉时返回 True。"""
+        """任一颗芯片的 AMPE 位被清除时返回 True。"""
         return any(
             not self.bus.read16(AMP_BASE + idx, 0x00) & AMPE_MASK for idx in range(AMP_COUNT)
         )

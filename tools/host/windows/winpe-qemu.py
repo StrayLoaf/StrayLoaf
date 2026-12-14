@@ -33,7 +33,7 @@ ALIGN = 1 << 20
 
 
 def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
-    """执行外部命令，非零退出即终止并带出最后一行输出。"""
+    """执行外部命令，非零退出即终止，错误信息附最后一行输出。"""
     result = subprocess.run(argv, capture_output=True, text=True, check=False, **kwargs)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
@@ -83,7 +83,7 @@ def hmp(sock: Path, command: str) -> str:
 
 
 def qemu_argv(disk: Path, work: Path, args) -> list[str]:
-    """虚拟机命令行：ramfb 出画面，virtio-blk 挂整盘，串口与监视器落到工作目录。"""
+    """虚拟机命令行：ramfb 提供显示，virtio-blk 挂载整盘，串口与监视器写入工作目录。"""
     return [
         "qemu-system-aarch64",
         "-M",
@@ -120,9 +120,9 @@ def qemu_argv(disk: Path, work: Path, args) -> list[str]:
 
 
 def capture(work: Path, args) -> int:
-    """启动虚拟机并按间隔抓屏，返回存下的帧数。
+    """启动虚拟机并按间隔截屏，返回保存的帧数。
 
-    帧缓冲每次变化都存一份 PNG，内容相同的帧直接丢掉；一串帧按序号排列，屏幕上文字
+    帧缓冲每次变化都保存一份 PNG，内容相同的帧直接丢弃；一串帧按序号排列，屏幕上文字
     停留的时间足够长，状态码不会漏掉。
     """
     monitor = work / "monitor.sock"
@@ -146,7 +146,7 @@ def capture(work: Path, args) -> int:
             try:
                 hmp(monitor, f"screendump {shot} -f png")
             except OSError:
-                # 虚拟机已经退出，监视器断开是预期状态，不必把栈回溯喷给使用者
+                # 虚拟机已经退出，监视器断开是预期状态，直接结束循环
                 break
             if not shot.is_file():
                 continue

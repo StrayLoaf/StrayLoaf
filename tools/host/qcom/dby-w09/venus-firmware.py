@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """从 modem 分区的 FAT 镜像提取 Venus 固件。
 
-DBY-W09 的 Venus 固件不随 vendor 分区发布，而是躺在 modem 分区的 FAT 镜像里，
+DBY-W09 的 Venus 固件不随 vendor 分区发布，而是位于 modem 分区的 FAT 镜像里，
 成员为 ``image/venus.mdt`` 与 ``image/venus.b00`` 起的分片。本脚本用 mtools 列出
 镜像内的 venus.* 成员并整体拷出，产物目录可直接作为 pantry 的 ``dir:`` 来源。
 
 镜像可以是裸 FAT（引导扇区从偏移 0 开始），也可以是带分区表的整盘镜像；FAT 的
 定位与读取交给 mtools，本脚本不解析文件系统。
 
-分片清单按镜像内容取，不预设：分片序号与数量随固件版本变化，多拷或少拷都会让
+分片清单按镜像内容确定，不预设：分片序号与数量随固件版本变化，多拷或少拷都会让
 ``qcom_mdt_load()`` 在请求缺失的 b%02d 时失败。
 
 示例：
@@ -38,7 +38,7 @@ MEMBER_PREFIX = "venus."
 
 
 def run(argv: list[str]) -> str:
-    """执行 mtools 命令，非零退出即终止并带出最后一行输出。"""
+    """执行 mtools 命令，非零退出即终止，错误信息附最后一行输出。"""
     result = subprocess.run(argv, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()

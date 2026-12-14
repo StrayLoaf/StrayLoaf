@@ -30,7 +30,7 @@ die() {
 }
 
 # 取得设备独占锁。锁文件描述符保持在当前 shell 上，脚本退出时自动释放。
-# 拿不到锁说明其他会话正在实机测试，直接终止，避免并发操作设备。
+# 取得失败说明其他会话正在实机测试，直接终止，避免并发操作设备。
 acquire_device_lock() {
 	mkdir -p "$(dirname "$LOCK_FILE")"
 	exec 9>"$LOCK_FILE"
@@ -50,7 +50,7 @@ wait_fastboot() {
 	local deadline=$((SECONDS + timeout))
 	local devices
 
-	# 不用 grep -q：调用方开启 pipefail 时，grep 提前退出会让管道返回失败
+	# grep 不使用 -q：调用方开启 pipefail 时，grep 提前退出会让管道返回失败
 	while :; do
 		devices=$(fastboot devices 2>/dev/null) || devices=
 		if [[ $devices == *fastboot* ]]; then

@@ -5,8 +5,8 @@ import csv
 import sys
 
 # fmt: off
-# 期望表用定长元组，顺序与 COLUMNS 一致。所有字段都必须对上，
-# 包括沿用上一帧的坐标，这样 slot 状态跟踪出错时会被立刻发现。
+# 期望表用定长元组，顺序与 COLUMNS 一致。所有字段参与逐项核对，
+# 包括沿用上一帧的坐标，slot 状态跟踪出错时会被立刻发现。
 COLUMNS = (
     "slot", "tracking_id", "x", "y", "pressure",
     "touch_major", "touch_minor", "orientation", "btn_touch", "fresh",
@@ -83,7 +83,7 @@ def check(path):
                     )
             if got["pointers"] != pointers:
                 errors.append(f"{label} 的 pointers 为 {got['pointers']}，预期 {pointers}")
-            # 注入只发 BTN_TOUCH，没有笔与橡皮按键，tool 列应始终为手指
+            # 注入只发送 BTN_TOUCH，没有笔与橡皮按键，tool 列应始终为手指
             if got["tool"] != 1:
                 errors.append(f"{label} slot {got['slot']} 的 tool 为 {got['tool']}，预期 1")
         # 注入按 4 ms 步进，调度抖动留 3 ms 余量

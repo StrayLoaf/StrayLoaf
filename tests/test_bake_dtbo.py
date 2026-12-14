@@ -43,7 +43,7 @@ def write(root: Path, relative: str, content: bytes | str) -> Path:
 
 def make_tree(root: Path, *, extra: str = "") -> None:
     write(root, "ingredient/kernel/k1/Image", b"KERNEL")
-    # 内容不必是真 FDT：mkdtboimg 只按文件字节数与声明顺序写表项
+    # 占位内容即可：mkdtboimg 只按文件字节数与声明顺序写表项
     write(root, "recipe/demo/gki/overlay-a.dtb", bytes(range(256)) * 8)
     write(root, "recipe/demo/gki/overlay-b.dtb", bytes(range(256)) * 4)
     write(root, "recipe/demo/gki/recipe.yaml", RECIPE.replace("{extra}", extra))

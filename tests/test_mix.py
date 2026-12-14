@@ -21,6 +21,7 @@ from gloves.ui import Ui
 from oven import mix
 
 MAKEFILE = "hello: hello.c\n\t$(CC) -o hello hello.c\n"
+# 先编译对象再链接：ccache 只缓存单独的编译调用，这条形式才能看出命中
 TWO_STEP_MAKEFILE = (
     "hello: hello.o\n\t$(CC) -o hello hello.o\nhello.o: hello.c\n\t$(CC) -c -o hello.o hello.c\n"
 )
@@ -65,6 +66,7 @@ slices:
 """
 
 
+# 只把构建环境写进产物的 Makefile：用于核对 mix 传给 make 的 KBUILD_BUILD_* 变量
 STAMP_MAKEFILE = (
     "stamp.txt:\n"
     "\t@printf '%s %s %s@%s\\n' \"$(KBUILD_BUILD_TIMESTAMP)\" "
@@ -157,7 +159,7 @@ def test_mix_编译并收集产物(tmp_path: Path, capsys) -> None:
     units = json.loads(
         (tmp_path / "out/oven/testdev/mainline/mix/units.json").read_text(encoding="utf-8")
     )
-    # 单元用时总是记进 units.json：一次烘烤的耗时集中在少数单元上
+    # 单元用时总是写入 units.json：一次烘烤的耗时集中在少数单元上
     assert units["tool"]["elapsed_s"] >= 0
     assert "编译 ingredient/tool/1.0" in capsys.readouterr().out
 
@@ -188,7 +190,7 @@ def test_源码变化时重做(tmp_path: Path) -> None:
 
 
 def test_引用的文件内容变化时重做(tmp_path: Path, capsys) -> None:
-    """build.files 指向的文件改了内容，单元必须重编。
+    """build.files 指向的文件改了内容后，单元要重新编译。
 
     片段、设备树与模块清单在配方里写成路径。只把路径字符串放进指纹时，内容改了单元
     依旧被判为未变，内核与产物继续用上一轮的那份，改一条 Kconfig 片段等于没改。
@@ -231,7 +233,7 @@ def test_交叉编译器缺失时终止(tmp_path: Path, capsys) -> None:
     )
     assert bake(tmp_path) == 1
     err = capsys.readouterr().err
-    # 交叉编译器属于宿主依赖，开烤前的依赖核对先手终止，不再等到 mix 阶段
+    # 交叉编译器属于宿主依赖，开烤前的依赖核对提前终止，不再等到 mix 阶段
     assert "宿主依赖缺失" in err
     assert "not-a-real-toolchain-gcc" in err
 
@@ -276,8 +278,9 @@ def add_unit(root: Path, name: str, makefile: str) -> None:
 
 
 def test_单元失败后_resume_跳过已完成的单元(tmp_path: Path, capsys) -> None:
-    """一个单元失败时，前面做完的单元不能跟着重来（内核一次全编是十几分钟）。"""
+    """一个单元失败时，前面做完的单元保持原样（内核一次完整编译要十几分钟）。"""
     make_tree(tmp_path)
+    # 第二次编译成功：首个单元成功一次后写入标记，模拟「失败原因已解决」
     add_unit(
         tmp_path,
         "extra",
@@ -338,6 +341,7 @@ def test_编译缓存按单元共用一份(tmp_path: Path) -> None:
     bin_dir = layout.cache / "ccache-bin"
     assert got["PATH"].split(os.pathsep)[0] == str(bin_dir)
     assert got["CCACHE_DIR"] == str(layout.cache / "ccache")
+    # 上限与压缩写进缓存目录的配置，避免环境变量每轮重复注入
     conf = (layout.cache / "ccache/ccache.conf").read_text(encoding="utf-8")
     assert "max_size = 20G" in conf
     assert "compression = true" in conf
@@ -348,6 +352,7 @@ def test_编译缓存按单元共用一份(tmp_path: Path) -> None:
         assert link.is_symlink()
         assert link.resolve() == ccache.resolve()
 
+    # 重复调用不改链接，不重复往 PATH 里加目录，也不覆盖使用者改过的配置
     (layout.cache / "ccache/ccache.conf").write_text("max_size = 1G\n", encoding="utf-8")
     again = mix._ccache_env(layout, "aarch64-linux-gnu-", env, Ui("never"))
     assert again["PATH"] == got["PATH"]
@@ -355,7 +360,7 @@ def test_编译缓存按单元共用一份(tmp_path: Path) -> None:
 
 
 def test_声明编译缓存但宿主没有_ccache_时终止(tmp_path: Path) -> None:
-    """build.cache 是声明出来的：宿主装不上就不是「悄悄不缓存」，而是配置错误。"""
+    """build.cache 是声明出来的：宿主装不上 ccache 时判定为配置错误并终止。"""
     empty = tmp_path / "empty"
     empty.mkdir()
     with pytest.raises(GlovesError, match="ccache"):
@@ -365,6 +370,7 @@ def test_声明编译缓存但宿主没有_ccache_时终止(tmp_path: Path) -> N
 def test_配方声明后才用编译缓存(tmp_path: Path, capsys) -> None:
     """build.cache 缺省关闭；开启时 crumb 里写入开关、目录与命中数。"""
     require("cp", "make", "cc", "ccache")
+    # ccache 只缓存单独的编译调用，一步到位的「编译并链接」会原地退回真编译器
     make_tree(tmp_path, makefile=TWO_STEP_MAKEFILE)
     assert bake(tmp_path) == 0
     # 摘要缓存落在 cache/，编译缓存则只按配方里的 build.cache 铺开
@@ -389,16 +395,18 @@ def test_配方声明后才用编译缓存(tmp_path: Path, capsys) -> None:
     assert crumb["cache"]["misses"] >= 1
     assert "编译缓存 命中" in capsys.readouterr().out
 
+    # 构建树重建后的同一次编译应当直接命中旧结果
     shutil.rmtree(tmp_path / "out/oven/testdev/mainline/mix/build/tool")
     assert bake(tmp_path) == 0
     assert mix_crumb(tmp_path)["cache"]["hits"] >= 1
 
+    # 应急开关：声明照旧，本轮不注入 ccache，理由写进 crumb
     assert bake(tmp_path, "--no-cache") == 0
     assert mix_crumb(tmp_path)["cache"]["skipped"] == "--no-cache"
 
 
 def test_模块清单缺失时终止(tmp_path: Path, capsys) -> None:
-    """模块清单按配方目录解析，缺失时在编译开始前就拦住。"""
+    """模块清单按配方目录解析，缺失时在编译开始前终止。"""
     make_tree(tmp_path)
     text = (tmp_path / "recipe/testdev/mainline/recipe.yaml").read_text(encoding="utf-8")
     text = text.replace(
@@ -412,7 +420,7 @@ def test_模块清单缺失时终止(tmp_path: Path, capsys) -> None:
 
 
 def test_外部工具缺失时留痕并给单行提示(tmp_path: Path, capsys) -> None:
-    """缺外部工具是系统抛出的 OSError，同样要写失败 crumb，且不把栈回溯喷给使用者。"""
+    """缺外部工具是系统抛出的 OSError，同样要写失败 crumb，栈回溯不输出给使用者。"""
     make_tree(tmp_path)
     text = (tmp_path / "recipe/testdev/mainline/recipe.yaml").read_text(encoding="utf-8")
     text = text.replace(
@@ -432,7 +440,7 @@ def test_外部工具缺失时留痕并给单行提示(tmp_path: Path, capsys) -
 
 
 def test_内核构建环境固定_uts_版本串(tmp_path: Path, monkeypatch) -> None:
-    """UTS_VERSION 取自 KBUILD_BUILD_*，这些变量必须由 mix 固定，否则每次重编都换一份字节。"""
+    """UTS_VERSION 取自 KBUILD_BUILD_*，这些变量由 mix 固定，否则每次重编都换一份字节。"""
     monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
     monkeypatch.delenv("KBUILD_BUILD_TIMESTAMP", raising=False)
     write(tmp_path, "ingredient/tool/1.0/Makefile", STAMP_MAKEFILE)

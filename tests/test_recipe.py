@@ -213,7 +213,7 @@ def test_未声明切片时留给_bake_阶段报告(tmp_path: Path) -> None:
 
 
 def test_build_段字段拼写错误时终止(tmp_path: Path, capsys) -> None:
-    """片段、模块清单与 KMI 符号表都要等编译完才用得着，格式错误提前拦住。"""
+    """片段、模块清单与 KMI 符号表都要等编译完才用得着，格式错误提前终止。"""
     head = HEAD.replace(
         "  ingredient: {}",
         '  ingredient:\n    kernel: {version: "1.0", build: {modules: vendor.list}}',
@@ -294,7 +294,7 @@ def test_build_script_与_make_字段不能共存(tmp_path: Path, capsys) -> Non
 
 
 def test_build_script_与_soong_互斥(tmp_path: Path, capsys) -> None:
-    """构建后端只能选一种：同时声明 script 与 soong 时无法判定该跑哪一套。"""
+    """构建后端只能选一种：同时声明 script 与 soong 时无法判定该执行哪一套。"""
     head = HEAD.replace(
         "  ingredient: {}",
         '  ingredient:\n    tool: {version: "1.0", build: {script: tools/build.sh, soong: {}}}',
@@ -326,14 +326,14 @@ def test_build_args_只用于_script(tmp_path: Path, capsys) -> None:
 
 
 def test_edk2_缺_fd_时终止(tmp_path: Path, capsys) -> None:
-    """edk2 切片的三件输入都得声明，拼不出镜像时在开烤前报出。"""
+    """edk2 切片的三件输入都要声明，拼不出镜像时在开烤前报出。"""
     recipe(tmp_path, "slices:\n  - {name: edk2, format: edk2, bootshim: s, dtb: d}\n")
     assert bake(tmp_path, "--dry-run") == 1
     assert "edk2 格式需要 fd" in capsys.readouterr().err
 
 
 def test_edk2_头版本只收_1_与_2(tmp_path: Path, capsys) -> None:
-    """ABL 对两个分区的口径不同：`recovery` 收头版本 1，`boot` 只认 2，别的值在开烤前终止。"""
+    """ABL 对两个分区的判定不同：`recovery` 收头版本 1，`boot` 只认 2，别的值在开烤前终止。"""
     recipe(
         tmp_path,
         "slices:\n  - {name: edk2, format: edk2, fd: f, bootshim: s, dtb: d, header_version: 3}\n",

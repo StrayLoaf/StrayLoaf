@@ -2,7 +2,7 @@
 #include <KQuickConfigModule>
 
 // 系统设置内嵌的平板设置页。界面来自 QRC 中的 ui/main.qml；
-// 开关与按钮直接写入 KScreen，不存在待保存的编辑，因此隐藏「应用」按钮。
+// 开关与按钮直接写入 KScreen，改动即时生效，因此隐藏「应用」按钮。
 class TabletConfigModule : public KQuickConfigModule
 {
     Q_OBJECT

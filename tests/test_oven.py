@@ -76,6 +76,8 @@ def fetch(root: Path) -> int:
     return main(["-r", str(root), "--color", "never", "fetch", "testdev/mainline"])
 
 
+# 命令步骤引用仓库内的 marker.txt：只改它而不重新执行 fetch，pantry 里的旧产物照旧，
+# prepare 按旧内容记录输入，察觉不到差别，靠步骤指纹才能挡住
 PANTRY_RECIPE = """schema: 1
 device: testdev
 system: mainline
@@ -115,6 +117,7 @@ def make_pantry(root: Path, recorded: bool) -> None:
     if recorded:
         assert fetch(root) == 0
     else:
+        # 这一份产物来自加入步骤指纹之前的那一轮 fetch，盘上没有记录
         write(root, "pantry/testdev/copy.bin", "board\none\n")
 
 
@@ -133,6 +136,7 @@ def test_prepare_应用补丁并写阶段_crumb(tmp_path: Path, capsys) -> None:
     crumb = stage_crumb(tmp_path)
     assert crumb["stage"] == "prepare"
     assert crumb["status"] == "ok"
+    # 指纹按原料分开记，下游 mix 只看各自那一条
     assert crumb["output"]["units"]["kernel"]
     assert any(item["path"].startswith("patch/") for item in crumb["inputs"])
     assert any(item["path"] == "ingredient/kernel/1.0" for item in crumb["inputs"])
@@ -214,7 +218,7 @@ def test_原料缺失时终止并留痕(tmp_path: Path, capsys) -> None:
     assert "原料缺失" in capsys.readouterr().err
     crumb = stage_crumb(tmp_path)
     assert crumb["status"] == "failed"
-    # 终止的现场同样留明细：没有写入字节、只剩采样，看出卡在等待而非编译
+    # 终止的现场同样留明细：没有写入字节、只剩采样，据此判定卡在等待而非编译
     assert crumb["profile"]["samples"] == "profile/samples.ndjson"
     stage = tmp_path / "out/oven/testdev/mainline/prepare"
     assert (stage / "profile/samples.ndjson").is_file()
@@ -255,6 +259,7 @@ def test_pantry_引用输入变化时提示先执行_fetch(tmp_path: Path, capsy
     assert bake(tmp_path) == 1
     assert "引用输入已变，先执行 gloves fetch" in capsys.readouterr().err
 
+    # 按提示重生成之后照常开烤
     assert fetch(tmp_path) == 0
     assert (tmp_path / "pantry/testdev/copy.bin").read_text(encoding="utf-8") == "board\ntwo\n"
     assert bake(tmp_path) == 0
@@ -278,7 +283,7 @@ def test_crumb_原子写入不留临时文件(tmp_path: Path) -> None:
 
 
 def test_半截_crumb_给出可读的终止(tmp_path: Path, capsys) -> None:
-    """半截 crumb 要指明原因，不把 JSON 栈回溯丢给使用者。"""
+    """半截 crumb 要指明原因，JSON 栈回溯不输出给使用者。"""
     make_tree(tmp_path, PATCH)
     assert bake(tmp_path) == 0
     path = tmp_path / "out/oven/testdev/mainline/prepare/crumb.json"
@@ -311,15 +316,17 @@ def test_可复现时间戳与_uuid_稳定(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_内核构建环境固定(tmp_path: Path, monkeypatch) -> None:
-    """UTS_VERSION 的四个来源都取自环境，内核环境必须把它们固定下来。"""
+    """UTS_VERSION 的四个来源都取自环境，内核环境要把它们固定下来。"""
     monkeypatch.delenv("KBUILD_BUILD_TIMESTAMP", raising=False)
     monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
     env = crumb_mod.kernel_env("dby-w09", {"ARCH": "arm64"})
     assert env["KBUILD_BUILD_TIMESTAMP"] == "2023-11-14 22:13:20 UTC"
     assert env["KBUILD_BUILD_VERSION"] == crumb_mod.KERNEL_BUILD_VERSION
     assert env["KBUILD_BUILD_USER"] == crumb_mod.KERNEL_BUILD_USER
+    # 构建者写成设备名，标识目标设备，与构建机名字无关
     assert env["KBUILD_BUILD_HOST"] == "dby-w09"
     assert env["SOURCE_DATE_EPOCH"] == "1700000000"
+    # 配方声明的变量由调用方叠加，这一层不会覆盖
     assert env["ARCH"] == "arm64"
 
     monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
@@ -327,7 +334,7 @@ def test_内核构建环境固定(tmp_path: Path, monkeypatch) -> None:
 
 
 def test_源码指纹跟着实现变化(tmp_path: Path, monkeypatch) -> None:
-    """改了阶段实现而没升版本号，工具快照也要变，--resume 才不会被旧产物骗过。"""
+    """改了阶段实现而没升版本号时，工具快照同样变化，--resume 因此无法复用旧产物。"""
     root = tmp_path
     (root / "gloves" / "sub").mkdir(parents=True)
     (root / "oven").mkdir()
@@ -371,7 +378,7 @@ slices:
 
 
 def test_local_源码改动后重新展开(tmp_path: Path, capsys) -> None:
-    """local 源码就地读：配方目录那一份改动直接进指纹，不会被 ingredient 旧副本盖住。"""
+    """local 源码就地读取：配方目录那一份改动直接进指纹，ingredient 的旧副本无法覆盖它。"""
     write(tmp_path, "recipe/testdev/mainline/recipe.yaml", LOCAL_RECIPE)
     write(tmp_path, "recipe/testdev/mainline/hal/main.c", "a\n")
     assert bake(tmp_path) == 0
@@ -379,6 +386,7 @@ def test_local_源码改动后重新展开(tmp_path: Path, capsys) -> None:
 
     expanded = tmp_path / "out/oven/testdev/mainline/prepare/src/hal/1.0/main.c"
     assert expanded.read_text(encoding="utf-8") == "a\n"
+    # 只有配方目录那一份，ingredient 下不再出现副本
     assert not (tmp_path / "ingredient/hal/1.0").exists()
     assert any(item["path"] == "local/hal" for item in first["inputs"])
     capsys.readouterr()

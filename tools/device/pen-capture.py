@@ -12,7 +12,7 @@
   pen-capture.py --duration 120 --phases hover:20,stroke:20,press:20,lift:10 \
       --out /tmp/pen-capture.log
 
-阶段标记写入输出流，形如 "MARK <名称> <单调时钟> <相对秒>"，与报文使用
+阶段标记写入输出流，形如「MARK <名称> <单调时钟> <相对秒>」，与报文使用
 同一时钟，离线分析可以按标记切分。
 """
 
@@ -31,7 +31,7 @@ PEN_PID = "000010A5"
 
 HIDRAW_ROOT = "/sys/class/hidraw"
 
-# 阶段名称到操作提示的映射，桌面通知直接使用这些文案。
+# 阶段名称到操作提示的映射，桌面通知直接使用这些提示文字。
 PHASE_TEXT = {
     "away": "把笔放在桌上，离屏幕远一些",
     "hover": "笔尖离屏幕 5~10 mm 缓慢平移",
@@ -141,7 +141,7 @@ def notify(title, body):
     if session is None:
         return
     user, uid = session
-    # runuser 会重置部分环境变量，D-Bus 地址必须在 env 里显式传入。
+    # runuser 会重置部分环境变量，D-Bus 地址在 env 里显式传入。
     with contextlib.suppress(OSError):
         subprocess.Popen(
             [
@@ -248,7 +248,7 @@ def main():
                 try:
                     fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
                     opens += 1
-                    # 同一行里的两个时间必须取自同一个时刻
+                    # 同一行里的两个时间来自同一时刻
                     opened_at = time.monotonic()
                     emit(f"OPEN {node} {opened_at:.6f} {opened_at - start:.3f}")
                 except OSError:

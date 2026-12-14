@@ -23,10 +23,16 @@ SMEM = bytes.fromhex("d0c7e5f439d2cb47aacd7f66ef763238")
 SPMI = bytes.fromhex("6b305ffa7df4c44aa47d882f8204ec30")
 UFS_DEPEX = b"\x02" + SMEM + b"\x02" + SPMI + b"\x03\x08"
 
-# 五个驱动的 FFS GUID，取自 edk2-msm 的 dxe.fdf.inc 与 dby-w09.fdf.inc
+# SdccDxe 的依赖表达式：Clock 与 Timer 两个架构协议都要在位，SimpleInit 靠这个驱动读 SD 卡
+CLOCK = bytes.fromhex("e6fa1a245f886c4fa7eac28eab79c3e5")
+TIMER = bytes.fromhex("b3ccba26426fd411bce70080c73c8881")
+SDCC_DEPEX = b"\x02" + CLOCK + b"\x02" + TIMER + b"\x03\x08"
+
+# 六个驱动的 FFS GUID，取自 edk2-msm 的 dxe.fdf.inc 与 dby-w09.fdf.inc
 KNOWN_GUIDS = {
     "ButtonsDxe": "5BD181DB-0487-4F1A-AE73-820E165611B3",
     "ChargerExDxe": "2E3042F3-2BB9-463F-8866-56D75B7C4AB0",
+    "SdccDxe": "F10F76DB-42C1-533F-34A8-69BE24653110",
     "UFSDxe": "0D35CD8E-97EA-4F9A-96AF-0F0D89F76567",
     "UsbInitDxe": "0A134F0E-075E-40B3-9C63-3B3906804663",
     "XhciPciEmulation": "BEB12BEE-F6E1-11E1-9FB8-6C626DE4AEB1",
@@ -86,23 +92,24 @@ def extract(
 def test_提取的驱动与_FDF_清单一致(tmp_path: Path) -> None:
     out, config, _meta, manifest, result = extract(tmp_path)
     assert result.returncode == 0, result.stderr
-    assert "驱动 87 个，清单内 31 个" in result.stdout
+    assert "驱动 87 个，清单内 32 个" in result.stdout
 
     folders = sorted(path.name for path in out.iterdir() if path.is_dir())
-    assert len(folders) == 31
+    assert len(folders) == 32
     for name in folders:
         assert (out / name / f"{name}.efi").is_file(), name
 
-    # XhciDxe 没有依赖表达式，其余 30 个都有，与两份 FDF 的 SECTION 写法一致
+    # XhciDxe 没有依赖表达式，其余 31 个都有，与两份 FDF 的 SECTION 写法一致
     depex = sorted(path.stem for path in out.glob("*/*.depex"))
-    assert len(depex) == 30
+    assert len(depex) == 31
     assert "XhciDxe" not in depex
     assert (out / "UFSDxe/UFSDxe.depex").read_bytes() == UFS_DEPEX
     assert (out / "UsbInitDxe/UsbInitDxe.depex").read_bytes() == USB_INIT_DEPEX
     assert (out / "ChargerExDxe/ChargerExDxe.depex").read_bytes() == CHARGER_EX_DEPEX
+    assert (out / "SdccDxe/SdccDxe.depex").read_bytes() == SDCC_DEPEX
 
     rows = [line.split("\t") for line in manifest.read_text(encoding="utf-8").splitlines()[1:]]
-    assert len(rows) == 31
+    assert len(rows) == 32
     by_ui = {row[1]: row for row in rows}
     for ui, guid in KNOWN_GUIDS.items():
         assert by_ui[ui][0] == guid

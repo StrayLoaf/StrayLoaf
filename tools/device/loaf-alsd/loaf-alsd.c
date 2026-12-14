@@ -354,7 +354,7 @@ handle_sensor_method (GDBusConnection *connection, const gchar *sender,
 /*****************************************************************************/
 
 /*
- * 名称被其他实例占用或连接断开时退出，让 systemd 决定是否重新拉起，
+ * 名称被其他实例占用或连接断开时退出，让 systemd 决定是否重新启动，
  * 避免两个进程同时向同一个对象路径发布属性。
  */
 static void

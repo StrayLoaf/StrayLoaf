@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """生成 ath11k 的 board data 文件。
 
-子命令：``wrap`` 把裸 BDF 负载写入已有的 ELF 容器，``elf`` 按原厂 bdwlan.eXX 的布局从头造
+子命令：``wrap`` 把裸 BDF 负载写入已有的 ELF 容器，``elf`` 按原厂 bdwlan.eXX 的布局从头构建
 一个单段 ELF 容器，``container`` 按 QCA-ATH11K-BOARD 容器格式生成 board-2.bin。
 
 容器格式来自 drivers/net/wireless/ath/ath11k/core.c：magic 含结尾空字节并补齐到 4 字节，

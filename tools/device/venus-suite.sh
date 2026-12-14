@@ -1,18 +1,18 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# 设备侧：逐路跑 venus-drain，每轮清 dmesg 并把该轮日志落到
+# 设备侧：逐路运行 venus-drain，每轮清空 dmesg 并把该轮日志写入
 # /data/local/tmp/dm-<前缀>-<codec>.txt。
 #
 # 固件日志（dev_dbg 与 VFW 打印）要靠 dynamic_debug 与 fw_level 打开：
 #   - dyndbg 需要内核带 CONFIG_DYNAMIC_DEBUG（配方的 board-trace.fragment）；
 #   - fw_level 的位含义见 hfi_helper.h：LOW 1、MEDIUM 2、HIGH 4、ERROR 8、
 #     FATAL 0x10、PERF 0x20。默认取 0x1a（MEDIUM|ERROR|FATAL），既能看到
-#     断言与错误，也不会把 2 MiB 的内核日志刷满。
+#     断言与错误，也不会填满 2 MiB 的内核日志缓冲区。
 #
 # 用法：venus-suite.sh <前缀> [codec...]
-#   codec 可选 h264、h264-1080p、hevc、vp9，缺省按 h264 hevc vp9 顺序跑一遍。
-#   码流放在 /data/local/tmp/clips/，由 venus-drain.c 的说明与
+#   codec 可选 h264、h264-1080p、hevc、vp9，缺省按 h264 hevc vp9 顺序运行一遍。
+#   码流位于 /data/local/tmp/clips/，由 venus-drain.c 的说明与
 #   tools/host/qcom/dby-w09/venus-test-clips.py 生成。
 set -u
 

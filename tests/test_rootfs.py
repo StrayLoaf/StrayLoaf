@@ -295,7 +295,7 @@ def test_bake_按交互结果生成_ext4(tmp_path: Path, capsys) -> None:
 
 
 def test_仓库数据库进入输入指纹(tmp_path: Path) -> None:
-    """包版本由仓库数据库决定；数据库变化要让 mix 重做，不能只看包名。"""
+    """包版本由仓库数据库决定；数据库变化要让 mix 重做，指纹因此计入数据库内容。"""
     make_tree(tmp_path)
     path = tmp_path / "recipe/demo/mainline/recipe.yaml"
     path.write_text(

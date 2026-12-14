@@ -5,7 +5,7 @@ set -euo pipefail
 
 SRC=${1:-/dev/disk/by-partlabel/super}
 DEST=/etc/loaf-smartpa
-# odm 镜像约 646 MiB，/tmp 是 tmpfs，放不下，改用磁盘上的临时目录
+# odm 镜像约 646 MiB，超出 /tmp（tmpfs）的容量，改用磁盘上的临时目录
 TMP=$(mktemp -d /var/tmp/odm-audio.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
 

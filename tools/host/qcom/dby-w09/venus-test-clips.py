@@ -3,7 +3,7 @@
 """生成 Venus 三路 codec 的 drain 判据码流。
 
 产物是裸码流：H.264 与 HEVC 用 Annex-B 起始码分帧，VP9 用 IVF（帧表写明每帧长度），
-供 venus-drain 逐帧喂入。三段都是同一段合成画面编码而来，帧数在编码日志里可核。
+供 venus-drain 逐帧喂入。三段都是同一段合成画面编码而来，帧数在编码日志里可以核对。
 
     python3 tools/host/qcom/dby-w09/venus-test-clips.py --output .tmp/venus-clips
 
@@ -44,7 +44,7 @@ def main() -> None:
         "-frames:v",
         str(FRAMES),
     ]
-    # 关键帧间隔 30，保证中途有 IDR，分辨率切换之外的路径也能走
+    # 关键帧间隔 30，保证中途有 IDR，除分辨率切换之外的解码路径同样被覆盖
     common = ["-pix_fmt", "yuv420p", "-g", "30"]
 
     run(

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """解析内核日志中的 nvt-pen-frame 十六进制帧。
 
-输入为 dmesg 或 journalctl 的输出，每一帧以 "nvt-pen-frame:" 开头，
+输入为 dmesg 或 journalctl 的输出，每一帧以「nvt-pen-frame:」开头，
 后续行为 print_hex_dump 的 16 字节行。脚本重建整帧后按厂商布局计算
 笔尖线号与面板像素，用于离线复核内核解算结果。
 
@@ -41,7 +41,7 @@ def parse_frames(path):
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             # print_hex_dump 每一行都带同一个前缀，按偏移列切分帧：
-            # 偏移 0 开始新帧，其余行必须与当前长度衔接。
+            # 偏移 0 开始新帧，其余行的偏移与当前长度衔接。
             body = line
             for candidate in ("nvt-pen-frame:", "nvt-frame:"):
                 if candidate in body:

@@ -12,7 +12,7 @@ mkdir -p "$staging"
 aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static \
 	-o "$staging/dby-powerkeyd" "$root/tools/device/dby-powerkeyd.c"
 
-# 守护进程正在运行时不能直接覆盖二进制（ETXTBSY），先传临时文件再重命名。
+# 守护进程正在运行时不能直接覆盖二进制（ETXTBSY），先上传临时文件再重命名。
 scp -q "$staging/dby-powerkeyd" "$device:/usr/local/sbin/dby-powerkeyd.new"
 ssh "$device" 'chmod 755 /usr/local/sbin/dby-powerkeyd.new &&
 	mv /usr/local/sbin/dby-powerkeyd.new /usr/local/sbin/dby-powerkeyd'

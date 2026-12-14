@@ -1,4 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * v4l2-seq-probe：按 Codec2 组件的调用序列在 Venus 节点上重放一遍 ioctl，
+ * 每步打印返回码与 errno。
+ *
+ * 用途：框架侧创建组件失败时，组件只打印一行 ALOGE（例如
+ * `V4L2Decoder: ioctl() failed: VIDIOC_G_FMT`），既没有 errno 也没有当时的
+ * 队列状态；设备上无法安装 strace，重编 HAL 又要一轮烘焙。本工具在同一节点上
+ * 按 V4L2Decoder::setupInputFormat() 与 setupInitialOutput() 的顺序执行一遍，
+ * 把每一步的 ioctl、字段与失败原因打印出来，用来分清是驱动对这条序列的真实
+ * 反应，还是组件侧参数出错。
+ *
+ * 序列与 shared/hals/video/v4l2/V4L2Decoder.cpp 一一对应，顺序不能换：
+ *   1. QUERYCAP                      hasCapabilities()
+ *   2. SUBSCRIBE_EVENT(SOURCE_CHANGE)  start() 里订阅分辨率变化
+ *   3. ENUM_FMT(OUTPUT_MPLANE)       确认码流格式受支持
+ *   4. G_FMT(OUTPUT_MPLANE)          setFormat 无尺寸时先读当前格式
+ *   5. S_FMT(OUTPUT_MPLANE)          按读到的尺寸设码流格式
+ *   6. G_FMT(OUTPUT_MPLANE)          allocateBuffers 取 num_planes
+ *   7. REQBUFS(OUTPUT_MPLANE) + QUERYBUF
+ *   8. STREAMON(OUTPUT_MPLANE)       驱动在这一步初始化会话
+ *   9. ENUM_FMT(CAPTURE_MPLANE)      列出候选输出格式
+ *  10. ENUM_FRAMESIZES(CAPTURE_MPLANE) 获取最小分辨率
+ *  11. S_FMT(CAPTURE_MPLANE)         按最小分辨率配置
+ *  12. G_FMT(CAPTURE_MPLANE)         startOutputQueue() 的第一条，组件在这里失败
+ *  13. G_CTRL(MIN_BUFFERS_FOR_CAPTURE)
+ *  14. S_FMT(CAPTURE_MPLANE)         按码流分辨率配置
+ *  15. REQBUFS(CAPTURE_MPLANE)
+ *  16. STREAMON(CAPTURE_MPLANE)
+ *
+ * 第 8 步的 STREAMON(OUTPUT) 排在第 12 步的 G_FMT(CAPTURE) 之前，这是复现的关键：
+ * venus-drain 的顺序是先 STREAMON(OUTPUT)、送帧、等 SOURCE_CHANGE 之后才访问
+ * CAPTURE，组件却在没有 SOURCE_CHANGE 的状态下直接读取 CAPTURE 格式。
+ * --skip-streamon 用来做对照，跳过第 8 步看后面的行为是否随之改变。
+ *
+ * 构建：
+ *   aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static \
+ *     tools/device/v4l2-seq-probe.c -o v4l2-seq-probe
+ *
+ * 用法：
+ *   adb push v4l2-seq-probe /data/local/tmp/
+ *   adb shell /data/local/tmp/v4l2-seq-probe
+ *   adb shell /data/local/tmp/v4l2-seq-probe --codec hevc --width 1920 --height 1080
+ *   adb shell /data/local/tmp/v4l2-seq-probe --skip-streamon --stop-on-error
+ */
 
 #define _GNU_SOURCE
 
@@ -33,7 +77,7 @@ struct options {
 	bool skip_streamon;
 };
 
-/* 失败计数：任何一步返回错误都累加，最终据此给退出码 */
+/* 失败计数：任何一步返回错误都累加，最终据此确定退出码 */
 static unsigned failures;
 
 static void usage(void)
@@ -131,7 +175,7 @@ static bool output_fourcc_supported(uint32_t fourcc)
 	}
 }
 
-/* ENUM_FMT 一条队列的全部候选格式，返回第一条被组件接受的 */
+/* 用 ENUM_FMT 枚举一条队列的全部候选格式，返回第一条被组件接受的 */
 static uint32_t enumerate_formats(const struct options *opt, int fd, enum v4l2_buf_type type)
 {
 	uint32_t picked = 0;
@@ -160,7 +204,7 @@ static uint32_t enumerate_formats(const struct options *opt, int fd, enum v4l2_b
 	return picked;
 }
 
-/* 组件的 getSupportedResolution：取 ENUM_FRAMESIZES 的第一档作为最小分辨率 */
+/* 组件的 getSupportedResolution：以 ENUM_FRAMESIZES 的第一档作为最小分辨率 */
 static void min_resolution(const struct options *opt, int fd, uint32_t pixfmt,
 			   uint32_t *min_w, uint32_t *min_h)
 {
@@ -209,7 +253,7 @@ static bool set_format(const struct options *opt, int fd, struct v4l2_format *fm
 	return true;
 }
 
-/* 组件的 allocateBuffers：先 G_FMT 取 num_planes，再 REQBUFS，再逐片 QUERYBUF */
+/* 组件的 allocateBuffers：先 G_FMT 读取 num_planes，再 REQBUFS，再逐片 QUERYBUF */
 static bool allocate_buffers(const struct options *opt, int fd, enum v4l2_buf_type type,
 			     unsigned count, const char *tag)
 {
@@ -331,7 +375,7 @@ static void run(const struct options *opt)
 		}
 	}
 
-	/* 9、10、11. 组件的 setupMinimalOutputFormat：挑第一条受支持的输出格式，
+	/* 9、10、11. 组件的 setupMinimalOutputFormat：选择第一条受支持的输出格式，
 	 * 按最小分辨率配置 */
 	cap_fmt = enumerate_formats(opt, fd, cap_type);
 	if (cap_fmt == 0) {
@@ -353,7 +397,7 @@ static void run(const struct options *opt)
 	if (!set_format(opt, fd, &fmt, "VIDIOC_S_FMT(CAPTURE_MPLANE, 最小分辨率)"))
 		goto out;
 
-	/* 12. 组件在这里失败：没有 SOURCE_CHANGE 的状态下读 CAPTURE 格式 */
+	/* 12. 组件在这里失败：没有 SOURCE_CHANGE 的状态下读取 CAPTURE 格式 */
 	get_format(opt, fd, cap_type, &fmt, "VIDIOC_G_FMT(CAPTURE_MPLANE)");
 
 	/* 13. G_CTRL */

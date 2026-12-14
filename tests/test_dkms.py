@@ -207,7 +207,7 @@ def test_树外包铺进_rootfs(tmp_path: Path) -> None:
     prepare_stage(tmp_path, release, release)
     root = tmp_path / "root"
     (root / "usr" / "lib" / "modules" / release).mkdir(parents=True)
-    # Arch 的 /lib 是指向 usr/lib 的符号链接，depmod 从 /lib/modules 找
+    # Arch 的 /lib 是指向 usr/lib 的符号链接，depmod 按 /lib/modules 查找
     (root / "lib").symlink_to("usr/lib")
     rootfs._install_dkms(layout, recipe, root, Ui(verbose=False))
     assert (root / "usr" / "src" / "demo-1.0" / "dkms.conf").is_file()

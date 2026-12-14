@@ -1,4 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+/*
+ * venus-drain：在 Venus 解码器上执行完整的一轮「送完码流、发送 STOP、等待 LAST」，
+ * 把结果打印成一行统计。
+ *
+ * 判据来自改进清单第 1 项：固件在 drain 期间可能回一条不带有效 tag 的空 EOS 通知，
+ * 驱动的 vdec_buf_done() 找不到对应 CAPTURE 缓冲区时直接返回，LAST 随之丢失，用户
+ * 态只能等待超时。程序因此同时记录四件事：
+ *   - CAPTURE 缓冲区带回 V4L2_BUF_FLAG_LAST 的个数；
+ *   - V4L2_EVENT_EOS 的个数；
+ *   - 空 CAPTURE 被判定成 VB2_BUF_STATE_ERROR 的个数（bytesused 为 0 且没有 LAST）；
+ *   - SOURCE_CHANGE 的次数，用来核对格式协商是否按预期发生。
+ *
+ * 会话流程按 venus 的状态机执行，顺序不能换：
+ *   1. S_FMT(OUTPUT) 设码流格式，REQBUFS 后 STREAMON(OUTPUT)，
+ *      驱动在 vdec_start_output() 里完成会话初始化（hfi_session_start）；
+ *   2. 送第一帧，固件解析码流头后发 SOURCE_CHANGE，驱动把状态从 INIT 移到
+ *      CAPTURE_SETUP；
+ *   3. 收到 SOURCE_CHANGE 才配置 CAPTURE：G_FMT 读取真实分辨率、S_FMT、REQBUFS
+ *      （这里把状态转到 STOPPED）、QBUF 全部缓冲区、STREAMON(CAPTURE)，
+ *      驱动在 vdec_start_capture() 的 STOPPED 分支里分配 DPB 并进入 DECODING；
+ *   4. 继续送帧，STOP 后等待 LAST。
+ * 在 STREAMON(OUTPUT) 之前 QBUF CAPTURE 或提前 STREAMON(CAPTURE)，缓冲区都不会交给
+ * 固件（vdec_start_capture() 在 OUTPUT 未 streamon 时直接返回），固件一帧也回不来。
+ *
+ * 码流按帧切好再送入：Annex-B（H.264、HEVC）按访问单元切分，VP9 读取 IVF 的帧表。
+ * 固件按完整帧解析，逐帧送入才能让 drain 落在帧边界上。切分以起始码为边界，让每个
+ * 访问单元都保留起始码；以 NAL 头为边界时，每个访问单元的首个 NAL 都会丢掉起始码，
+ * 固件扫描时直接跳过它。
+ *
+ * 同时在固件手里的输入缓冲区默认限 8 片（--inflight 可改）。一次把队列填满会让
+ * 固件把所有帧当参考保留，hw_pic 与 colloc 池子耗尽后不再归还输入。
+ *
+ * 构建：
+ *   aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static tools/device/venus-drain.c \
+ *     -o venus-drain
+ *
+ * 用法：
+ *   venus-drain --codec h264 --input h264.264 --width 1280 --height 720 --loops 3
+ *   venus-drain --device /dev/video1 --codec vp9 --input vp9.ivf
+ *   venus-drain --codec h264 --input h264.264 --inflight 4 --dump out.nv12
+ *   venus-drain --codec h264 --input h264-nob.264 --ts --inflight 1 --stop-delay 500
+ */
 
 #define _GNU_SOURCE
 
@@ -21,21 +63,21 @@
 
 /* 队列上限：venus 会按固件要求调整 CAPTURE 数量，实际个数以 REQBUFS 回收值为准 */
 #define MAX_BUFS 32
-/* 两个队列都取 32：固件在 output 队列不足 32 时会零星丢帧或直接把输入标成
+/* 两个队列都设为 32：固件在 output 队列不足 32 时会零星丢帧或直接把输入标记成
  * DATACORRUPT（见 LoA 线主线内核的缓冲数量记录），这是本板固件验证过的取值。 */
 #define OUT_BUFS 32
 #define CAP_BUFS 32
-/* drain 之后等 LAST 的上限。驱动侧的 flush 有秒级 TIMEOUT，这里给足余量。 */
+/* drain 之后等待 LAST 的上限。驱动侧的 flush 有秒级 TIMEOUT，这里预留足够余量。 */
 #define DRAIN_TIMEOUT_MS 5000
-/* 单轮喂帧期间等待缓冲区的上限，防固件卡住时程序不返回。 */
+/* 单轮送帧期间等待缓冲区的上限，防止固件卡住时程序无法返回。 */
 #define FEED_TIMEOUT_MS 5000
-/* 同时在固件手里的输入缓冲区上限。一次把 32 片全塞进去会让固件把 32 帧全部
- * 当参考保留，hw_pic（池子只有 10 个）与 colloc 耗尽后不再还输入，实测卡在
- * 「No colmv buffer available」。ffmpeg 的 v4l2_m2m 只保持少数几片在飞，这里
- * 默认取 8；REQBUFS 仍是 32，不影响队列长度。
+/* 同时在固件手里的输入缓冲区上限。一次把 32 片全部送入会让固件把 32 帧全部
+ * 当参考保留，hw_pic（池子只有 10 个）与 colloc 耗尽后不再归还输入，实测卡在
+ * 「No colmv buffer available」。ffmpeg 的 v4l2_m2m 只保持少数几片在途，这里
+ * 默认设为 8；REQBUFS 仍是 32，不影响队列长度。
  */
 #define DEFAULT_INFLIGHT 8
-/* 等固件解析出码流头的上限。首帧解析通常几十毫秒，5 秒足够。 */
+/* 等待固件解析出码流头的上限。首帧解析通常几十毫秒，5 秒足够。 */
 #define CONFIG_TIMEOUT_MS 5000
 
 struct plane {
@@ -500,8 +542,12 @@ static void queue_release(int fd, enum v4l2_buf_type type, struct queue *queue)
 	queue->count = 0;
 }
 
+/* ts_sec 为负时不动时间戳（CAPTURE 缓冲区与不带标记的输入都走这一支）。
+ * 输入缓冲区的时间戳由固件原样回填到对应的 FBD，组件正是靠它把输出帧认回
+ * work：V4L2Decoder 把 bitstreamId 写进输入缓冲的 tv_sec。
+ */
 static void queue_buffer(int fd, enum v4l2_buf_type type, unsigned int index,
-			 size_t bytesused)
+			 size_t bytesused, long ts_sec)
 {
 	struct v4l2_buffer buf = {
 		.type = type,
@@ -514,6 +560,8 @@ static void queue_buffer(int fd, enum v4l2_buf_type type, unsigned int index,
 	planes[0].length = bytesused;
 	buf.m.planes = planes;
 	buf.length = 1;
+	if (ts_sec >= 0)
+		buf.timestamp.tv_sec = ts_sec;
 	if (xioctl(fd, VIDIOC_QBUF, &buf) < 0)
 		die("VIDIOC_QBUF");
 }
@@ -536,6 +584,29 @@ static bool skip_stop;
  */
 static bool requeue_last;
 static int last_buf_index = -1;
+
+/* --ts：给每个输入缓冲打上访问单元序号（tv_sec）并把每个 FBD 带回的时间戳逐行
+ * 打印。固件按输入缓冲回填时间戳，一个缓冲解出两帧就两帧同值，见 venus-notes 的
+ * 「H.264 的时间戳重复：工具的访问单元切分」。
+ */
+static bool stamp_ts;
+
+/* --feed-delay：相邻两次送入之间至少空的毫秒数。慢速喂帧时固件手里只有一片
+ * 输入，用来区分「固件取最近提交的输入的时间戳」与按帧记账。
+ */
+static unsigned int feed_delay_ms;
+
+/* --stop-delay：喂完之后先等一段时间再发 STOP，用来分辨重复时间戳是否只在
+ * 「STOP 到达时仍有在飞的帧」时出现。等待期间照常收帧，只收不改变喂入节奏。
+ */
+static unsigned int stop_delay_ms;
+
+/* --stop-early：送完最后一帧就发 STOP，不等输入缓冲全部还回来。媒体框架一侧
+ * 就是这样：CCodec 把访问单元按到达顺序交给组件，组件入队后立即在处理 EOS
+ * work 时发 V4L2_DEC_CMD_STOP，固件往往还在解在飞的帧。默认行为（等输入缓冲
+ * 全部返回）是 drain 的稳健顺序，用来做对照。
+ */
+static bool stop_early;
 
 static bool dequeue(int fd, enum v4l2_buf_type type, struct v4l2_buffer *buf,
 		    struct v4l2_plane *planes)
@@ -632,6 +703,10 @@ static bool collect_capture(int fd, struct queue *cap, struct v4l2_buffer *buf,
 		return false;
 
 	stats->done++;
+	if (stamp_ts)
+		printf("FBD %u\tidx=%u\tts=%ld.%06ld\tbytes=%u\tflags=0x%x\n",
+		       stats->done - 1, buf->index, (long)buf->timestamp.tv_sec,
+		       (long)buf->timestamp.tv_usec, planes[0].bytesused, buf->flags);
 	if (buf->flags & V4L2_BUF_FLAG_LAST) {
 		stats->last++;
 		last_buf_index = (int)buf->index;
@@ -647,8 +722,44 @@ static bool collect_capture(int fd, struct queue *cap, struct v4l2_buffer *buf,
 	}
 
 	if (requeue)
-		queue_buffer(fd, cap_type, buf->index, planes[0].length);
+		queue_buffer(fd, cap_type, buf->index, planes[0].length, -1);
 	return true;
+}
+
+/* 定义在 collect_capture 之后，pump_for 需要一个前置声明 */
+static void configure_capture(int fd, struct queue *cap);
+
+/*
+ * 在 ms 毫秒内持续收帧与事件。--feed-delay 与 --stop-delay 都用它填空档：
+ * 等待期间不能让 CAPTURE 队列堆着，否则固件没有缓冲区继续出帧。
+ */
+static void pump_for(int fd, struct queue *cap, struct stats *stats, bool *cap_ready,
+		     unsigned int ms)
+{
+	unsigned long long until = now_ms() + ms;
+
+	while (now_ms() < until) {
+		struct v4l2_buffer buf;
+		struct v4l2_plane planes[VIDEO_MAX_PLANES] = { 0 };
+		unsigned long long left = until - now_ms();
+		short revents;
+
+		if (left > 20)
+			left = 20;
+		revents = wait_events(fd, POLLIN | POLLPRI, (int)left);
+		if (revents & POLLPRI) {
+			if (drain_events(fd, stats) && !*cap_ready) {
+				configure_capture(fd, cap);
+				*cap_ready = true;
+			}
+		}
+		if (*cap_ready && (revents & POLLIN)) {
+			while (collect_capture(fd, cap, &buf, planes, stats, true))
+				;
+		}
+		if (queue_broken)
+			break;
+	}
 }
 
 /*
@@ -671,7 +782,7 @@ static void configure_capture(int fd, struct queue *cap)
 	printf("CAPTURE 缓冲区 %u\n", count);
 
 	for (unsigned int i = 0; i < count; i++)
-		queue_buffer(fd, cap_type, i, 0);
+		queue_buffer(fd, cap_type, i, 0, -1);
 
 	if (xioctl(fd, VIDIOC_STREAMON, &cap_type) < 0)
 		die("VIDIOC_STREAMON(CAPTURE)");
@@ -711,7 +822,7 @@ static struct stats run_session(int fd, const struct clip *clip, uint32_t pixelf
 	for (unsigned int i = 0; i < out.count; i++)
 		free_stack[free_n++] = i;
 
-	while (next_frame < clip->count || free_n < out.count || !cap_ready) {
+	while (next_frame < clip->count || (!stop_early && free_n < out.count) || !cap_ready) {
 		struct v4l2_buffer buf;
 
 		/* 有帧、有缓冲区、且在飞数没超限：填一帧入队 */
@@ -726,10 +837,13 @@ static struct stats run_session(int fd, const struct clip *clip, uint32_t pixelf
 				exit(2);
 			}
 			memcpy(out.planes[index][0].addr, frame->data, frame->len);
-			queue_buffer(fd, out_type, index, frame->len);
+			queue_buffer(fd, out_type, index, frame->len,
+				     stamp_ts ? (long)next_frame : -1);
 			stats.fed++;
 			next_frame++;
 			inflight++;
+			if (feed_delay_ms)
+				pump_for(fd, &cap, &stats, &cap_ready, feed_delay_ms);
 			continue;
 		}
 
@@ -772,6 +886,12 @@ static struct stats run_session(int fd, const struct clip *clip, uint32_t pixelf
 	 * --no-stop 跳过这一步，用来分辨「断言来自 EOS 处理」还是「断言来自 teardown」：
 	 * 不发 EOS 时拿不到 LAST，只能看固件日志。
 	 */
+	if (stop_delay_ms && cap_ready) {
+		printf("STOP 前停住 %u ms\n", stop_delay_ms);
+		mark("STOP 前停住 %u ms", stop_delay_ms);
+		pump_for(fd, &cap, &stats, &cap_ready, stop_delay_ms);
+	}
+
 	if (!skip_stop) {
 		struct v4l2_decoder_cmd cmd = {
 			.cmd = V4L2_DEC_CMD_STOP,
@@ -816,7 +936,7 @@ static struct stats run_session(int fd, const struct clip *clip, uint32_t pixelf
 		unsigned int got = 0;
 
 		mark("还队 LAST 缓冲区 #%d", last_buf_index);
-		queue_buffer(fd, cap_type, (unsigned int)last_buf_index, 0);
+		queue_buffer(fd, cap_type, (unsigned int)last_buf_index, 0, -1);
 		for (int waited = 0; waited < 1000; waited += 50) {
 			short revents = wait_events(fd, POLLIN | POLLPRI, 50);
 
@@ -893,11 +1013,20 @@ int main(int argc, char **argv)
 			kmsg = true;
 		else if (!strcmp(argv[i], "--requeue-last"))
 			requeue_last = true;
+		else if (!strcmp(argv[i], "--ts"))
+			stamp_ts = true;
+		else if (!strcmp(argv[i], "--feed-delay") && i + 1 < argc)
+			feed_delay_ms = (unsigned int)strtoul(argv[++i], NULL, 10);
+		else if (!strcmp(argv[i], "--stop-delay") && i + 1 < argc)
+			stop_delay_ms = (unsigned int)strtoul(argv[++i], NULL, 10);
+		else if (!strcmp(argv[i], "--stop-early"))
+			stop_early = true;
 		else {
 			fprintf(stderr,
 				"用法: %s --codec h264|hevc|vp9 --input FILE [--device NODE] "
 				"[--width N --height N] [--loops N] [--inflight N] [--dump FILE] "
-				"[--split-params] [--no-stop] [--linger MS] [--kmsg] [--requeue-last]\n",
+				"[--split-params] [--no-stop] [--linger MS] [--kmsg] [--requeue-last] "
+				"[--ts] [--feed-delay MS] [--stop-delay MS] [--stop-early]\n",
 				argv[0]);
 			return 2;
 		}

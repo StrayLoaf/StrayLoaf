@@ -4,12 +4,12 @@
 
 ADK 的 Windows PE 附加包是 Burn 引导器：安装包本身只有组件清单，各组件按需从微软
 CDN 下载。本脚本读清单，只取 Boot Files、wims 与 Scripts 三组，用 msiextract 解出
-``<arch>/Media`` 模板与 ``winpe.wim``，再补一份 BCD，产物目录直接作 pantry 的 ``dir:``
+``<arch>/Media`` 模板与 ``winpe.wim``，再补一份 BCD，产物目录直接作为 pantry 的 ``dir:``
 来源。
 
 BCD 的 ramdisk 绑定原本由 ``bcdedit`` 在 ``copype`` 之后写入，ADK 的 ``BCDTemplate``
 里只有这份模板本身。这里按 Windows 11 24H2 ARM64 安装介质的 ``efi/microsoft/boot/bcd``
-补齐：建一个 0x30000000 类型的选项对象（31000003 放起设备、32000004 放
+补齐：建一个 0x30000000 类型的选项对象（31000003 为启动设备、32000004 为
 ``\\boot\\boot.sdi``），再把条目的设备与系统设备写成指向该对象的 ramdisk 设备块。
 设备块的布局逐字节对照过参照 BCD，字段含义取自 bcdeditmod 收录的 ``bcd.h``。
 
@@ -55,12 +55,12 @@ BOOTMGR_ENTRY = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}"
 RAMDISK_OPTIONS = "{7619dcc8-fafe-11d9-b411-000476eba25f}"
 BOOTLOADER_SETTINGS = "{6efb52bf-1766-41db-a6b3-0ee5eff72bd7}"
 ZERO_GUID = "{00000000-0000-0000-0000-000000000000}"
-# 设备块的枚举值，取自 bcdeditmod 收录的 bcd.h：起设备与 ramdisk 分属两层
+# 设备块的枚举值，取自 bcdeditmod 收录的 bcd.h：启动设备与 ramdisk 分属两层
 BOOT = 5
 BLOCK_IO = 0
 RAM_DISK = 3
 NEEDS_CREATION = 1
-# 起环境设备体的联合体最大成员是 PARTITION_IDENTIFIER_EX，固定 56 字节
+# 启动环境设备体的联合体最大成员是 PARTITION_IDENTIFIER_EX，固定 56 字节
 BODY_SIZE = 56
 # BootMenuPolicy（250000c2）：参照 BCD 存成 8 字节的 1，即标准菜单；整数元素按 1 字节写
 # 时 bootmgr 判定的长度与它自己读的 ULONG64 不一致
@@ -68,7 +68,7 @@ BOOT_MENU_POLICY = b"\x01" + b"\x00" * 7
 
 
 def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
-    """执行外部命令，非零退出即终止并带出最后一行输出。"""
+    """执行外部命令，非零退出即终止，错误信息附最后一行输出。"""
     result = subprocess.run(argv, capture_output=True, text=True, check=False, **kwargs)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
@@ -77,7 +77,7 @@ def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
 
 
 def fetch(url: str, target: Path) -> Path:
-    """按 URL 下载到 target，已存在且非空时不再重下。"""
+    """按 URL 下载到 target，已存在且非空时跳过下载。"""
     if target.is_file() and target.stat().st_size > 0:
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -112,12 +112,12 @@ def burn_manifest(setup: Path, cache: Path) -> list[tuple[str, str, int]]:
     unpacked = cache / "setup"
     if not unpacked.is_dir():
         run(["7z", "x", "-y", str(setup), f"-o{unpacked}"])
-    # 清单是 UTF-16 的 XML，文件名由 Burn 决定，按内容认
+    # 清单是 UTF-16 的 XML，文件名由 Burn 决定，按内容识别
     for candidate in sorted(unpacked.iterdir()):
         if not candidate.is_file():
             continue
         raw = candidate.read_bytes()
-        # 前面还有 WixBundleProperties 一类节点，只嗅头一段会漏掉清单本身
+        # 前面还有 WixBundleProperties 一类节点，只检查开头一段会漏掉清单本身
         text = raw.decode("utf-16-le", errors="replace")
         if "WixPayloadProperties" not in text:
             continue
@@ -162,7 +162,7 @@ def guid_bytes(guid: str) -> bytes:
 
 
 def device_header(device_type: int, flags: int, size: int, pad: int = 0) -> bytes:
-    """起环境设备的前 16 字节：类型、标志、本块长度与保留字段，全小端。"""
+    """启动环境设备的前 16 字节：类型、标志、本块长度与保留字段，全小端。"""
     return struct.pack("<IIII", device_type, flags, size, pad)
 
 
@@ -172,15 +172,15 @@ def fixed_device(device_type: int, body: bytes = b"") -> bytes:
 
 
 def boot_device() -> bytes:
-    """起设备，也就是 bootmgfw.efi 装入时所在的设备。"""
+    """启动设备，也就是 bootmgfw.efi 装入时所在的设备。"""
     return guid_bytes(ZERO_GUID) + fixed_device(BOOT)
 
 
 def ramdisk_device(path: str) -> bytes:
-    """ramdisk 设备：附加选项指向 ramdisk 选项对象，文件从起设备上按路径读取。
+    """ramdisk 设备：附加选项指向 ramdisk 选项对象，文件从启动设备上按路径读取。
 
     布局照 Windows 11 24H2 ARM64 安装介质的 BCD 逐字节核对：附加选项 GUID、
-    BLOCK_IO 头部、RAM_DISK 的三个数、FILE_PATH，最后是内嵌的起设备与路径。
+    BLOCK_IO 头部、RAM_DISK 的三个数、FILE_PATH，最后是内嵌的启动设备与路径。
     FILE_PATH 的 Length 从 Version 字段算到设备块末尾，bootmgr 凭它定位内嵌设备。
     """
     wide = path.encode("utf-16-le") + b"\x00\x00"
@@ -245,7 +245,7 @@ def bcd_reg(image: str, sdi: str) -> str:
 
     lines = ["Windows Registry Editor Version 5.00", ""]
     for guid, (kind, elements) in objects.items():
-        # hivexregedit 不建中间父键，新对象的每一层键都要单独占一段
+        # hivexregedit 不会创建中间父键，新对象的每一层键都要单独占一段
         lines.extend([f"[\\Objects\\{guid}]", ""])
         lines.extend([f"[\\Objects\\{guid}\\Description]", f'"Type"=dword:{kind:08x}', ""])
         lines.extend([f"[\\Objects\\{guid}\\Elements]", ""])
@@ -318,7 +318,7 @@ def main() -> None:
     installers = download_payloads(base, entries, cache)
 
     for msi in sorted(installers.glob("*.msi")):
-        # Media 模板在 Boot Files 包，wim 在 wims 包，两棵解包树要分别收
+        # Media 模板在 Boot Files 包，wim 在 wims 包，两棵解包树需要分别遍历
         workdir = cache / f"msi-{msi.stem}"
         root = extract_msi(msi, workdir)
         for candidate in root.rglob(args.arch):

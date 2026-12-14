@@ -285,7 +285,7 @@ def wait_for(master: int, needle: bytes, timeout: float = 2.0) -> bytes:
 
 
 class Recorder:
-    """设备侧只负责收：把串口上收到的字节记下来，供用例断言。"""
+    """设备侧只负责接收：把串口上收到的字节记录下来，供用例断言。"""
 
     def __init__(self, master: int) -> None:
         self.master = master

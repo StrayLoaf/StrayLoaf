@@ -106,7 +106,7 @@ def test_连接提前断开时按不完整终止并清理(tmp_path, urllib_only:
 
 
 def test_连接失败时给出提示(tmp_path, urllib_only: None) -> None:
-    # 挑一个刚释放的端口，连上去会被拒绝
+    # 选一个刚释放的端口，连接会被拒绝
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]

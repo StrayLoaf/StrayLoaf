@@ -98,7 +98,7 @@ def test_两种构建后端不得并存(tmp_path: Path) -> None:
 
 
 def test_选_prebuilt_时输入指纹来自预制目录(tmp_path: Path) -> None:
-    """选预制途径不碰 AOSP 树：树不存在也能算出指纹，内容变化能察觉。"""
+    """选预制途径时指纹只来自预制目录：树不存在也能算出指纹，内容变化能察觉。"""
     write_recipe(tmp_path, "          files: []")
     layout = Layout.discover(str(tmp_path))
     built = tmp_path / "pantry/demo/overlay/overlay/overlay.apk"
@@ -123,7 +123,7 @@ def test_预制目录缺失时开烤前终止(tmp_path: Path) -> None:
 
 
 def test_覆盖包在真实工具里打出来(tmp_path: Path, capsys) -> None:
-    """一次真实的打包：aapt2 编资源与链接、zipalign 对齐、apksigner 签名并复核。"""
+    """一次真实的打包：aapt2 编译资源并链接、zipalign 对齐、apksigner 签名并复核。"""
     require("aapt2", "zipalign", "apksigner", "java")
     android_jar = AOSP / apk.DEFAULT_ANDROID_JAR
     if not android_jar.is_file():
@@ -172,12 +172,12 @@ slices: []
     assert config.read_text(encoding="utf-8") == (SOURCE / "overlay-config.xml").read_text(
         encoding="utf-8"
     )
-    # 签名由 apksigner 独立复核一次，装进镜像之后再验要解出 ext4
+    # 签名由 apksigner 独立复核一次；装进镜像之后再验证需要解出 ext4
     verify = subprocess.run(
         ["apksigner", "verify", str(built)], capture_output=True, text=True, check=False
     )
     assert verify.returncode == 0, verify.stderr
-    # 覆盖包带上真实资源，OverlayManagerService 才能扫到可合并的内容
+    # 覆盖包带上真实资源，OverlayManagerService 才能扫描到可合并的内容
     dump = subprocess.run(
         ["aapt2", "dump", "resources", str(built)], capture_output=True, text=True, check=False
     )
@@ -217,7 +217,7 @@ overlay/config/config.xml vendor_overlay_file display-overlay
 
 
 def test_覆盖包经_vendor_段铺进镜像树(tmp_path: Path, capsys) -> None:
-    """新打的包经 @artifacts 根进 vendor 树：两处声明对得上，产物与启用表都就位。"""
+    """新构建的包经 @artifacts 根进入 vendor 树：两处声明对得上，产物与启用表都就位。"""
     require("aapt2", "zipalign", "apksigner", "java")
     if not (AOSP / apk.DEFAULT_ANDROID_JAR).is_file():
         pytest.skip(f"AOSP 树缺 {apk.DEFAULT_ANDROID_JAR}: {AOSP}")

@@ -2,7 +2,7 @@
 """esp 的差异写：在真实的 FAT32 上只回写变更段，别的系统的文件原样保留。
 
 设备一侧用一个字节数组代替：``read`` 与 ``write`` 按分区的偏移换算成数组下标，写入区间
-照实录下来。这样断言的是「到底动了哪些扇区」，而不是工具自己的汇报。
+照实录下来。断言的对象因此是实际改动的扇区，与工具自己的汇报无关。
 """
 
 from __future__ import annotations
@@ -253,7 +253,7 @@ def test_段数超过上限时整片写入(
     boot = tmp_path / "boot.img"
     boot.write_bytes(b"NEW-ANDROID-BOOT" * 4096)
 
-    # 段数上限压到 0，让一次正常的同步走整片写入的分支
+    # 段数上限设为 0，让一次正常的同步进入整片写入的分支
     monkeypatch.setattr(superpart, "SYNC_SEGMENTS", 0)
     sync(fake, tmp_path, [superpart.SyncFile(to="/aosp/boot.img", source=boot, mode="replace")])
 
@@ -277,7 +277,7 @@ def test_写入量超过上限时整片写入(
 
 def test_相邻变更段合并成一段() -> None:
     assert superpart.plan_segments([10, 11, 12]) == [(10, 3)]
-    # 空隙不超过 128 个扇区时一并与写，超过时各写各的
+    # 空隙不超过 128 个扇区时并入同一段，超过时各成一段
     assert superpart.plan_segments([0, 100]) == [(0, 101)]
     assert superpart.plan_segments([0, 4096]) == [(0, 1), (4096, 1)]
     assert superpart.plan_segments([0, 4096], gap=0) == [(0, 1), (4096, 1)]

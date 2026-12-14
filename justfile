@@ -17,7 +17,7 @@ typecheck:
 shellcheck:
     shellcheck -x gloves/sandbox.sh
     shellcheck -s ksh recipe/*/*/shared/vendor/*.sh
-    find recipe -type f -name '*.sh' -path '*/rootfs/*' -exec shellcheck -x {} +
+    find recipe -type f -name '*.sh' -not -path '*/shared/vendor/*' -exec shellcheck -x {} +
 
 # 补丁层次计数：标准化度量，发布档判定加 --profile release
 kinds *args:

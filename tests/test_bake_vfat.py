@@ -83,7 +83,7 @@ def test_vfat_slice_roundtrip(tmp_path: Path) -> None:
 
     image = payload(tmp_path)
     assert image.stat().st_size >= 64 << 20
-    # FAT32 的引导扇区里写着文件系统类型，镜像不是空的
+    # FAT32 的引导扇区写着文件系统类型
     assert image.read_bytes()[82:90] == b"FAT32   "
     for relative, content in TREE.items():
         assert read_member(image, relative) == content
@@ -92,7 +92,7 @@ def test_vfat_slice_roundtrip(tmp_path: Path) -> None:
         ["mdir", "-b", "-i", str(image), "::/"], capture_output=True, text=True, check=True
     ).stdout
     assert "::/EFI" in listing
-    # 目录项时间压到 FAT 的起始年份：更早的 mtime 会被读成 2098 年
+    # 目录项时间固定到 FAT 的起始年份：更早的 mtime 会被读成 2098 年
     dated = subprocess.run(
         ["mdir", "-i", str(image), "::/"], capture_output=True, text=True, check=True
     ).stdout
@@ -100,7 +100,7 @@ def test_vfat_slice_roundtrip(tmp_path: Path) -> None:
 
 
 def test_vfat_slice_is_reproducible(tmp_path: Path) -> None:
-    """同一份来源两次打包得到同一串字节：卷 ID 与目录项时间都被定住。"""
+    """同一份来源两次打包得到同一串字节：卷 ID 与目录项时间均已固定。"""
     make_tree(tmp_path)
     assert bake(tmp_path) == 0
     first = hashlib.sha256(payload(tmp_path).read_bytes()).hexdigest()

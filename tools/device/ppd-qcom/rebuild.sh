@@ -26,7 +26,7 @@ notify() {
 	echo "$*" >&3
 }
 
-# 图形会话内同时发桌面通知；没有活动会话时只保留 pacman 输出与日志。
+# 图形会话内同时发送桌面通知；没有活动会话时只保留 pacman 输出与日志。
 desktop_notice() {
 	local message=$1 runtime uid user
 	for runtime in /run/user/*; do

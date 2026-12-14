@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """设备通道：多台设备时的目标选择与 -s 的传递。
 
-用例把 fastboot 与 adb 换成记录参数的脚本，核对每条命令是不是都指名了同一台设备。
+用例把 fastboot 与 adb 换成记录参数的脚本，核对每条命令都指名同一台设备。
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from gloves.cli import main
 from gloves.errors import GlovesError
 from gloves.ui import Ui
 
+# 脚本按 $1 分辨设备枚举，其余命令只记录参数；getvar 与 shell 各有固定的回包
 STUB = """#!/bin/sh
 name=$(basename "$0")
 printf '%s %s\\n' "$name" "$*" >> "$STUB_LOG"
@@ -117,6 +118,7 @@ def test_指定序列号后每条命令都带_s(tmp_path: Path, monkeypatch) -> 
     fastboot.reboot("system")
 
     issued = calls(log, "fastboot")
+    # 枚举命令不带 -s，其余命令都指名，-s 排在子命令之前
     assert issued[0] == "devices"
     assert issued[1:] == [
         "-s BBB222 getvar version",
@@ -144,6 +146,7 @@ def test_无序列号的设备省略_s(tmp_path: Path, monkeypatch) -> None:
     fastboot = channel.Fastboot(ui())
     assert fastboot.require() is None
     fastboot.erase("misc")
+    # 唯一的设备没有序列号时省略 -s，带上会匹配失败
     assert calls(log, "fastboot") == ["devices", "getvar version", "erase misc"]
 
 
@@ -208,6 +211,7 @@ def test_命令行_serial_传到每项检查(tmp_path: Path, monkeypatch, capsys
     make_loaf(tmp_path, "dby-w09/aosp16", {"fit": b"fit-data"})
     base = ["-r", str(tmp_path), "--color", "never", "taste", "dby-w09-aosp16"]
 
+    # 未指名序列号时当场终止，第一台设备不会被默认选中
     assert main(base) == 1
     err = capsys.readouterr().err
     assert "AAA111" in err and "BBB222" in err

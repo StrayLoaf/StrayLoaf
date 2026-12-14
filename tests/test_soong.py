@@ -67,7 +67,7 @@ def test_缺少_soong_build_时终止(tmp_path: Path) -> None:
 
 
 def test_变量文件里的落点决定_out_形式(tmp_path: Path) -> None:
-    """--out 与落点一相对一绝对时 soong 在 filepath.Rel 上 panic，形式必须跟着文件走。"""
+    """--out 与落点一相对一绝对时 soong 在 filepath.Rel 上 panic，路径形式跟随变量文件。"""
     path = tmp_path / soong.SOONG_VARIABLES
     path.parent.mkdir(parents=True)
     path.write_text(
@@ -80,6 +80,7 @@ def test_变量文件里的落点决定_out_形式(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert not soong._out_is_absolute(tmp_path)
+    # 没有落点就没有 Rel 可算，按绝对形式
     path.write_text("{}", encoding="utf-8")
     assert soong._out_is_absolute(tmp_path)
 
@@ -240,6 +241,7 @@ def test_装_host_工具时补可执行位(tmp_path: Path) -> None:
     destination = tmp_path / "out/host/linux-x86/bin/tool"
     assert destination.read_text(encoding="utf-8") == "#!/bin/sh\n"
     assert destination.stat().st_mode & 0o111
+    # phony 目标没有中间产物，源与落点是同一个文件，不能拷自身
     soong._install_tool(tmp_path, "out/host/linux-x86/bin/tool", "out/host/linux-x86/bin/tool")
 
 
@@ -266,6 +268,7 @@ def test_bootstrap_里的_host_工具能找到(tmp_path: Path) -> None:
     tree.mkdir()
     boot = tree / soong.BOOT_NINJA
     boot.parent.mkdir(parents=True)
+    # 主图存在时搜索只扫主图与分片，bootstrap 的规则要单独识别
     (boot.parent / "build.aosp_arm64.ninja").write_text("# 空的主图\n", encoding="utf-8")
     boot.write_text(
         f"build {tree}/out/host/linux-x86/bin/dep_fixer: g.bootstrap.cp "
@@ -282,7 +285,7 @@ JAR = "out/soong/.intermediates/system/tools/xsdc/xsdc/linux_glibc_common/combin
 
 
 def test_java_工具按_jar_装进_bin_与_framework(tmp_path: Path) -> None:
-    """java_binary_host 在跳过 kati 时没有安装规则，启动脚本与 jar 要按 soong 的落点自己摆。"""
+    """java_binary_host 在跳过 kati 时没有安装规则，启动脚本与 jar 要按 soong 的落点自行放置。"""
     jar = tmp_path / JAR
     jar.parent.mkdir(parents=True)
     jar.write_bytes(b"jar")
@@ -422,7 +425,7 @@ def test_预制目录按_pantry_解析(tmp_path: Path) -> None:
 
 
 def test_选_prebuilt_时输入指纹来自预制目录(tmp_path: Path) -> None:
-    """选预制途径不碰 AOSP 树：树不存在也能算出指纹，内容变化能察觉。"""
+    """选预制途径时指纹只来自预制目录：树不存在也能算出指纹，内容变化能察觉。"""
     write_recipe(tmp_path, "          modules: [{name: a, to: bin/hw/a}]")
     layout = Layout.discover(str(tmp_path))
     hal = tmp_path / "pantry/demo/lights-hal/bin/hw"
@@ -449,7 +452,7 @@ def test_指定树缺失时非终端终止(tmp_path: Path) -> None:
 
 
 def test_lights_在真实_AOSP_树里编出并落盘(tmp_path: Path, capsys) -> None:
-    """一次真实的 soong 编译：同步源码、找 ninja 目标、编出产物、装进 artifacts。"""
+    """一次真实的 soong 编译：同步源码、定位 ninja 目标、编译产物并安装进 artifacts。"""
     if missing("rg"):
         pytest.skip("缺少 rg")
     if not (AOSP / "out/soong/soong.aosp_arm64.variables").is_file():

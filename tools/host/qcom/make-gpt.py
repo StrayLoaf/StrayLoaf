@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""按目标布局生成 LUN 0 的主备 GPT，只写文件，不碰设备。
+"""按目标布局生成 LUN 0 的主备 GPT，只写文件，不写入设备。
 
 基线取设备当前的整块表备份（``dump/gpt-current``），`super` 及其之前的厂商分区原样沿用，
 只重排 `super` 之后的一段：`staging` 改名 `esp` 并扩到 512 MiB、类型换成 ESP 的
@@ -28,7 +28,7 @@ ENTRY_SIZE = 128
 # ESP 的类型 GUID（UEFI 规范 5.3 节），磁盘上按混合字节序存储
 ESP_TYPE = struct.pack("<IHH8s", 0xC12A7328, 0xF81F, 0x11D2, bytes.fromhex("BA4B00A0C93EC93B"))
 
-# super 之后的分区：名称与容量，容量为 None 时吃掉剩余空间
+# super 之后的分区：名称与容量，容量为 None 时占用剩余空间
 TAIL = [
     ("esp", 512 * MIB),
     ("recovery_vbmeta", 1 * MIB),
@@ -167,7 +167,7 @@ def main() -> int:
         raise SystemExit(f"条目数 {len(kept)} 超过表容量 {count}")
 
     blob = bytearray(entries_bytes)
-    # 逐条填入：前段沿用原条目，后段按算出的起点与长度改写
+    # 逐条填入：前段沿用原条目，后段按计算出的起点与长度改写
     positions = {name: (first, sectors) for name, first, sectors in tail}
     for i, (name, entry) in enumerate(kept):
         if name in positions:

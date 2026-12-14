@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""depex-drop.py 的用例：删项、追加、收敛与异常输入。
+"""depex-drop.py 的用例：删项、追加、节点化简与异常输入。
 
 合成表达式的用例覆盖树形改造与字节布局；真机 xbl.img 的用例核对厂商
 ``UsbfnDwc3Dxe`` 的删项与 ``UsbConfigDxe`` 的追加，缺失 ``dump/loaf/xbl.img`` 时跳过。
@@ -161,7 +161,7 @@ def test_操作数不足时终止(tmp_path: Path) -> None:
 
 
 def tokens(payload: bytes) -> list[object]:
-    """按操作码走一遍表达式，返回项序列；用例核对布局时避开 GUID 字节里的偶然命中。"""
+    """按操作码遍历表达式，返回项序列；用例核对布局时避开 GUID 字节里的偶然命中。"""
     items: list[object] = []
     offset = 0
     while offset < len(payload):

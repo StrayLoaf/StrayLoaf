@@ -18,7 +18,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-# 只认行首的 expandtypeattribute 与 typeattribute，mapping 里每条独占一行
+# 只匹配行首的 expandtypeattribute 与 typeattribute，mapping 里每条独占一行
 EXPAND = re.compile(r"^\(expandtypeattribute \(([A-Za-z0-9_]+)\)")
 DECLARE = re.compile(r"^\(typeattribute ([A-Za-z0-9_]+)\)")
 

@@ -9,7 +9,7 @@ device=${1:-root@10.0.0.2}
 remote_dir=/root/ppd-qcom-install
 staging="$root/.tmp/ppd-qcom-deploy"
 
-# 驱动源码以 tools/upstream 为权威版本，随部署一起送到设备。
+# 驱动源码以 tools/upstream 为准，随部署一起送到设备。
 mkdir -p "$staging"
 cp -a "$root/tools/device/ppd-qcom/." "$staging/"
 install -m644 \

@@ -12,7 +12,7 @@ import time
 import gi
 
 gi.require_version("Gio", "2.0")
-# require_version 必须先于导入，导入语句不能上移到模块顶部
+# require_version 先于导入执行，导入语句因此不能上移到模块顶部
 from gi.repository import Gio, GLib  # noqa: E402
 
 HID_UUID = "00001812-0000-1000-8000-00805f9b34fb"

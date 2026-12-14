@@ -36,7 +36,7 @@ def test_非终端按里程碑输出(capsys) -> None:
     assert "ingredient/kernel" in out
     assert "100%" in out
     assert "用时" in out
-    # 里程碑输出不应每 5% 一行，最多 11 行加终态
+    # 里程碑输出避开每 5% 一行的密度，最多 11 行加终态
     assert len(out.strip().splitlines()) <= 12
 
 

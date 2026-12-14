@@ -3,7 +3,7 @@
  * airoha-download：把 AG3335 的引导程序、固件与配置经 SE0 串口下发给芯片。
  *
  * 芯片的 flash 里只有 bootloader，没有可启动的固件时，通电后串口只出现引导日志，
- * 末行 System halt!，等主机接管。下发通道的时序按 Quectel 的 AG3335 升级文档：
+ * 末行 System halt!，等待主机接管。下发通道的时序按 Quectel 的 AG3335 升级文档：
  * 握手、关看门狗、送 DA（slave_da_UART.bin）、跳转 DA、与 DA 同步、按 4 KiB 分块写
  * 三段镜像，最后断开让芯片复位。所有多字节字段按大端发送，逐条命令都校验芯片回显。
  *
@@ -13,7 +13,7 @@
  *   gnss_config.bin        0x083ff000
  * 分区表 0x08000000 保持原样：只有 --format 才整片擦除，之后需要另写 partition_table.bin。
  *
- * 构建（静态链接，adb 推到设备上以 root 运行）：
+ * 构建（静态链接，adb 推送到设备上以 root 运行）：
  *   aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static airoha-download.c -o airoha-download
  */
 #define _GNU_SOURCE
@@ -30,7 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* 与内核驱动、原厂 anld 相同的命令字，不是 _IOC 编码 */
+/* 与内核驱动、原厂 anld 相同的命令字；数值按协议原样传递，与 _IOC 编码无关 */
 #define AIROHA_GPS_POWER_CTRL 0xc0ad
 #define AIROHA_GPS_HOST_WAKEUP_CTRL 0xc0ae
 #define AIROHA_GPS_GET_DCXO_TYPE 0xc0af
@@ -270,7 +270,7 @@ static void open_tty(const char *path, int baud)
 }
 
 /*
- * 通电后芯片等 150 ms 内的 0xA0；错过窗口时它停在 System halt!，仍会应答重复的
+ * 通电后芯片等待 150 ms 内的 0xA0；错过窗口时它停在 System halt!，仍会应答重复的
  * 0xA0，所以一直发到 0x5F 为止。随后 0A→F5、50→AF、05→FA 确认进入下载模式。
  */
 static void handshake(void)
@@ -289,7 +289,7 @@ static void handshake(void)
 		exit(1);
 	}
 
-	/* 握手的三步是请求/应答，不回显 */
+	/* 握手的三步是请求/应答，应答字节与请求不同 */
 	want = 0xf5;
 	send_u8(0x0a);
 	if (!expect(&want, 1, 2000, "握手 0x0a"))
@@ -304,7 +304,7 @@ static void handshake(void)
 		exit(1);
 }
 
-/* 关看门狗：不关掉时，整片擦除与写镜像的时长足以让芯片自行复位 */
+/* 关看门狗：整片擦除与写镜像耗时较长，保留看门狗会让芯片中途自行复位 */
 static void disable_wdt(void)
 {
 	printf("== 关看门狗\n");
@@ -377,8 +377,8 @@ struct flash_info {
 };
 
 /*
- * 与 DA 同步并取 flash 报告。同步末尾的 5A C0 让 DA 切到下载波特率，本工具两端
- * 都停在 115200，因此不涉及换速。
+ * 与 DA 同步并读取 flash 报告。同步末尾的 5A C0 让 DA 切到下载波特率；切换之前，
+ * 两端的交互都保持在 115200。
  */
 static void sync_da(struct flash_info *info)
 {
@@ -414,7 +414,7 @@ static void sync_da(struct flash_info *info)
 		exit(1);
 	/*
 	 * 5A C0 之后 DA 切到下载波特率：文档里可选 115200 与 921600，原始实现默认
-	 * 921600。两个字节仍按 115200 发出，随后主机换速再等 DA 的 0xC0。
+	 * 921600。两个字节仍按 115200 发出，随后主机换速再等待 DA 的 0xC0。
 	 */
 	send_u8(0x5a);
 	send_u8(0xc0);
@@ -663,7 +663,7 @@ int main(int argc, char **argv)
 		power_fd = open(power_dev, O_RDWR);
 		if (power_fd < 0)
 			die(power_dev);
-		/* 先断电再上电，保证芯片从复位状态开始等 0xA0 */
+		/* 先断电再上电，保证芯片从复位状态开始等待 0xA0 */
 		if (ioctl(power_fd, AIROHA_GPS_POWER_CTRL, 0) < 0)
 			die("断电");
 		usleep(100000);

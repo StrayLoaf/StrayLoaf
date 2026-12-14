@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""阶段度量：实占增量、子进程 CPU、进程树读写与汇总表的复用口径。"""
+"""阶段度量：实占增量、子进程 CPU、进程树读写与汇总表的复用规则。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def test_实占增量只计本轮新写下的字节(tmp_path: Path) -> None:
     metrics = gauge.stop()
 
     assert metrics["out_bytes"] >= 4 * MIB
-    # 同一个进程的写入按逻辑字节记下，不必等采样线程
+    # 同一个进程的写入按逻辑字节当场记录，采样线程负责其余字段
     assert metrics["wchar"] >= 4 * MIB
     assert metrics["cpu_self_s"] >= 0
 
@@ -100,7 +100,7 @@ def test_非调试模式不输出汇总(capsys) -> None:
 
 
 def test_度量模块不进源码指纹() -> None:
-    """调整度量口径不必让烘烤重做：meter.py 的内容影响不到 payload 的字节。"""
+    """meter.py 的内容影响不到 payload 的字节，调整度量实现因此不触发烘烤重做。"""
     from oven import crumb as crumb_mod
 
     assert "gloves/meter.py" in crumb_mod.SOURCE_EXCLUDES

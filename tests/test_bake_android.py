@@ -197,7 +197,6 @@ def test_vendor_boot_的_dtb_串与_bootconfig(tmp_path: Path, capsys) -> None:
             "unpack_bootimg",
             "--boot_img",
             str(payload),
-            # 显式指定 --out，输出落在用例目录内
             "--out",
             str(tmp_path / "unpacked-head"),
         ],

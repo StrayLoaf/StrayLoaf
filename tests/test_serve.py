@@ -238,7 +238,7 @@ def test_切片不在_loaf_里时终止(tmp_path: Path, capsys) -> None:
 
 
 def test_flash_可以用_pantry_里的固件件(tmp_path: Path) -> None:
-    """原厂 ramdisk 分区镜像按约定留在 pantry，flash 写它的名字就行，不必先进 loaf。"""
+    """原厂 ramdisk 分区镜像按约定留在 pantry，flash 直接写它的名字，不经过 loaf。"""
     body = EDL_BODY.replace(
         '- {flash: vendor, partition: "super:vendor"}',
         "- {flash: ramdisk.img, partition: ramdisk}",
@@ -251,7 +251,7 @@ def test_flash_可以用_pantry_里的固件件(tmp_path: Path) -> None:
     step = plan.steps[0]
     assert step["payload"] == firmware
     assert step["partition"] == "ramdisk"
-    # 计划行写出的是来源名字与目标分区，读一遍就能看出这一轮动了哪块
+    # 计划行写出的是来源名字与目标分区，读完即知这一轮动了哪块
     assert "flash  ramdisk.img" in serve_mod.describe(plan)[0]
 
 
@@ -294,7 +294,7 @@ def test_sync_把切片写进_esp(tmp_path: Path) -> None:
     assert files[0].mode == "replace"
     assert files[0].source.read_bytes() == b"ANDROID!" + bytes(8192)
     assert reboot == {"action": "reboot", "target": "system"}
-    # 计划行写明要动的是设备上的卷，不是本地的整片镜像
+    # 计划行写明要动的是设备上的卷，本地的整片镜像由此区分开
     assert "sync   esp" in serve_mod.describe(plan)[0]
 
 
@@ -324,7 +324,7 @@ def test_init_esp_与_replace_写进计划行(tmp_path: Path) -> None:
 def test_缺少_loader_时下发终止(tmp_path: Path, capsys) -> None:
     setup(tmp_path, EDL_BODY)
     (tmp_path / "pantry/dby-w09" / LOADER).unlink()
-    # 计划能打出来，执行前才拦
+    # 计划能打出来，执行前才终止
     assert serve(tmp_path, "--dry-run") == 0
     capsys.readouterr()
     assert serve(tmp_path) == 1
@@ -567,6 +567,6 @@ def test_命令行合并去掉注释与空行(tmp_path: Path) -> None:
 
 
 def test_传输超时按体积放宽() -> None:
-    """16 GiB 的 super 不能撞上 60 秒的单条命令上限。"""
+    """16 GiB 的 super 传输时间超出 60 秒的单条命令上限，需要放宽。"""
     assert channel.transfer_timeout(4 << 20) >= channel.DEFAULT_TIMEOUT
     assert channel.transfer_timeout(16 << 30) > 600

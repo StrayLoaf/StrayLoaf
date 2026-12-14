@@ -33,7 +33,7 @@
 #define PEN_PRESSURE_LEN 17
 #define PEN_PRESSURE_MAX 4095
 /*
- * 接触判定阈值。实测悬停报文压力为 0，书写从约 62 起；取 1 可覆盖
+ * 接触判定阈值。实测悬停报文压力为 0，书写从约 62 起；设为 1 可覆盖
  * 最轻的笔画。若后续发现悬停存在小幅噪声，抬高该值即可。
  */
 #define TOUCH_MIN_PRESSURE 1
@@ -272,8 +272,8 @@ static int create_uinput(struct daemon *d)
 	int fd;
 
 	/*
-	 * 坐标分辨率优先取面板笔设备上报的 absinfo。驱动未提供或值为 0
-	 * 时回退到当前面板的常量，保证 libinput 拿到非零分辨率。
+	 * 坐标分辨率优先读取面板笔设备上报的 absinfo。驱动未提供或值为 0
+	 * 时回退到当前面板的常量，保证 libinput 获得非零分辨率。
 	 */
 	if (ioctl(d->stylus_fd, EVIOCGABS(ABS_X), &absinfo) == 0 &&
 	    absinfo.resolution > 0)
@@ -454,7 +454,7 @@ static void read_stylus(struct daemon *d)
 		}
 		if (n < 0 && (errno == EAGAIN || errno == EINTR))
 			return;
-		/* 设备消失属于致命错误，交给 systemd 重新拉起 */
+		/* 设备消失属于致命错误，交给 systemd 重新启动 */
 		die("读取面板笔设备");
 	}
 }

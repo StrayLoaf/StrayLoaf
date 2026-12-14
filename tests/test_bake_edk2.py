@@ -11,7 +11,7 @@ from support import require
 
 from gloves.cli import main
 
-# 假的固件与设备树：字节数不同于真实产物，段长度与拼接顺序一眼能看出来
+# 假的固件与设备树：字节数与真实产物不同，便于核对段长度与拼接顺序
 FD_BYTES = bytes(range(256)) * 8
 SHIM_BYTES = b"SHIM-BYTES\n"
 DTB_BYTES = bytes(range(64)) * 4
@@ -111,7 +111,7 @@ def test_头部字段与段布局(tmp_path: Path, capsys) -> None:
 
     cmdline = data[OFF_CMDLINE : OFF_CMDLINE + CMDLINE_LEN].split(b"\x00", 1)[0]
     assert cmdline.decode() == "console=ttyMSM0"
-    # os_version 一个字段同时装版本与补丁级别：各占 7 位，档位从高到低排开
+    # os_version 一个字段同时包含版本与补丁级别：各占 7 位，档位自高到低排列
     os_version = u32(data, OFF_OS_VERSION)
     assert os_version >> 25 == 16
     assert (os_version >> 18) & 0x7F == 0
@@ -121,19 +121,19 @@ def test_头部字段与段布局(tmp_path: Path, capsys) -> None:
 
     kernel_size = u32(data, OFF_KERNEL_SIZE)
     kernel = data[page : page + kernel_size]
-    # kernel 段是 gzip 的 BootShim + FD，设备树的字节接在 gzip 流之后
+    # kernel 段是 gzip 的 BootShim + FD，设备树的字节紧跟在 gzip 流之后
     stream = zlib.decompressobj(zlib.MAX_WBITS + 16)
     assert stream.decompress(kernel) == SHIM_BYTES + FD_BYTES
     assert stream.unused_data == DTB_BYTES
 
 
 def test_两次构建得到相同的_payload(tmp_path: Path, capsys) -> None:
-    """gzip 的时间戳固定为 0，同一份输入连烘两次的字节相同。"""
+    """gzip 的时间戳固定为 0，同一份输入连续构建两次的字节相同。"""
     make_tree(tmp_path)
     assert bake(tmp_path) == 0, capsys.readouterr().err
     payload = only_loaf(tmp_path) / "edk2" / "payload.img"
     first = payload.read_bytes()
 
-    # 不带 --resume：bake 重跑一遍，字节仍由输入决定
+    # 不带 --resume：bake 重新执行一遍，字节仍由输入决定
     assert bake(tmp_path) == 0, capsys.readouterr().err
     assert payload.read_bytes() == first

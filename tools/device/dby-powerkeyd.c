@@ -1,4 +1,28 @@
 // SPDX-License-Identifier: GPL-2.0-only
+/*
+ * dby-powerkeyd —— DBY-W09 电源键与音量键手势策略。
+ *
+ * 短按电源键：屏幕点亮时锁定会话并熄屏，屏幕关闭时点亮屏幕。
+ * 按住电源键 2.5 秒：点亮屏幕并弹出 KDE 离开对话框（注销、重启、关机、
+ *   睡眠）；继续按住到 7 秒执行强制重启。
+ * 电源键与音量键组合：执行平板设置中绑定的命令，默认电源+音量下截屏。
+ *
+ * systemd-logind 的长按判定固定为 5 秒，短按动作在松手时立即执行，
+ * 本机需要更细的手势划分，因此由本进程独占三颗按键的输入设备
+ * （EVIOCGRAB），自行计时与分发。
+ *
+ * 音量键被独占后桌面接收不到音量事件，未命中组合键的按键经 uinput 虚拟
+ * 设备转发，KWin 的音量快捷键与 OSD 保持原行为。转发前留出 60 ms 宽限，
+ * 覆盖两指同时按下时事件先后到达的情况。
+ *
+ * 关闭与点亮屏幕交给 KWin：内核 sysfs 的 dpms 属性只读，DPMS 由合成器
+ * 通过私有 Wayland 协议控制，kscreen-doctor 是命令行入口。按键被独占后
+ * KWin 接收不到电源键事件，唤醒由本进程完成。
+ *
+ * 组合键与离开对话框通过会话总线调用桌面服务。以会话用户身份执行命令
+ * 前切换到该用户，并设置 XDG_RUNTIME_DIR、WAYLAND_DISPLAY、
+ * DBUS_SESSION_BUS_ADDRESS 与 XDG_CURRENT_DESKTOP。
+ */
 #define _GNU_SOURCE
 
 #include <dirent.h>
@@ -261,7 +285,7 @@ static bool session_class(const char *session_id, char *out, size_t len)
 }
 
 /*
- * 在指定用户的运行时目录中查找 Wayland 套接字，存在多个时取编号最小的
+ * 在指定用户的运行时目录中查找 Wayland 套接字，存在多个时选择编号最小的
  * display。
  */
 static bool find_wayland_in_uid(uid_t uid, struct session *s)
@@ -302,7 +326,7 @@ static bool find_wayland_in_uid(uid_t uid, struct session *s)
 	return found;
 }
 
-/* logind 查询失败时的回退：扫描全部用户运行时目录，取最小 display。 */
+/* logind 查询失败时的回退：扫描全部用户运行时目录，选择最小 display。 */
 static bool find_any_wayland_session(struct session *s)
 {
 	DIR *dir = opendir("/run/user");
@@ -339,7 +363,7 @@ static bool find_any_wayland_session(struct session *s)
 }
 
 /*
- * 取 seat0 的活动会话对应的用户与 Wayland display。登录界面与用户会话
+ * 读取 seat0 的活动会话对应的用户与 Wayland display。登录界面与用户会话
  * 可能同时存在，按 display 编号最小选择会落到 greeter；活动会话才能
  * 对应屏幕上正在显示的合成器。logind 查询失败时回退为扫描全部运行时目录。
  */
@@ -388,7 +412,7 @@ static int wait_child(pid_t pid, int *status, int64_t deadline)
 }
 
 /*
- * 取用户主目录。logind 的用户记录没有 Home 属性，静态链接下 getpwuid
+ * 读取用户主目录。logind 的用户记录没有 Home 属性，静态链接下 getpwuid
  * 依赖 NSS 模块，因此调用 getent 读取标准的 passwd 记录。
  */
 static bool find_user_home(uid_t uid, char *out, size_t len)
@@ -454,7 +478,7 @@ static int run_command(char *const argv[], uid_t uid, const char *wayland,
 		struct stat st;
 
 		/*
-		 * 主组取自 /run/user/<uid> 的属主。静态链接下 getpwuid 依赖
+		 * 主组来自 /run/user/<uid> 的属主。静态链接下 getpwuid 依赖
 		 * 目标机的 NSS 模块，版本不一致时会失败。
 		 */
 		snprintf(runtime, sizeof(runtime), "/run/user/%u", (unsigned)uid);
@@ -724,7 +748,7 @@ static void handle_short_press(void)
 		on ? "点亮" : "关闭");
 
 	if (on) {
-		/* 关屏前锁定会话，与桌面电源设置的行为一致 */
+		/* 熄屏前锁定会话，与桌面电源设置的行为一致 */
 		lock_sessions();
 		set_dpms(&s, "off");
 	} else {
@@ -1118,7 +1142,7 @@ static size_t collect_key_events(int fd, uint16_t code, const char *label,
 
 	got = read(fd, events, sizeof(events));
 	if (got <= 0) {
-		/* 设备被移除或读取异常，退出后由 systemd 重新拉起 */
+		/* 设备被移除或读取异常，退出后由 systemd 重新启动 */
 		fprintf(stderr, "%s 读取失败: %s\n", label,
 			got < 0 ? strerror(errno) : "EOF");
 		exit(EXIT_FAILURE);
@@ -1221,7 +1245,8 @@ int main(void)
 
 	/*
 	 * 非阻塞：同一轮 poll 中先处理按键再处理计时器，按键回调可能
-	 * disarm 计时器并清掉到期计数，此时读取应当返回 EAGAIN 而不是阻塞。
+	 * disarm 计时器并清掉到期计数，此时读取应当立即以 EAGAIN 返回，
+	 * 避免阻塞。
 	 */
 	gesture_tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	grace_tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
@@ -1257,7 +1282,7 @@ int main(void)
 
 		reap_children();
 
-		/* 设备被移除时 poll 可能只报 POLLHUP/POLLERR，读取后退出重来 */
+		/* 设备被移除时 poll 可能只报 POLLHUP/POLLERR，读取后退出，由 systemd 重新启动 */
 		if (pfd[0].revents & (POLLIN | POLLERR | POLLHUP))
 			event_count += collect_key_events(volume_up.fd, KEY_VOLUMEUP,
 							  volume_up.label,
@@ -1275,14 +1300,14 @@ int main(void)
 							  events + event_count,
 							  KEY_EVENT_BATCH - event_count);
 
-		/* 按事件时间分发，处理顺序不对组合键判定产生影响 */
+		/* 按事件时间分发，处理顺序不影响组合键的判定 */
 		if (event_count > 1)
 			qsort(events, event_count, sizeof(events[0]),
 			      compare_key_events);
 		for (i = 0; i < event_count; i++)
 			handle_key_event(events[i].code, events[i].value);
 
-		/* 计时器在按键之后处理：松手与到点同时发生时以松手为准 */
+		/* 计时器在按键之后处理，松手因此优先于到点动作 */
 		if (pfd[3].revents & POLLIN)
 			handle_gesture_timer();
 		if (pfd[4].revents & POLLIN)
