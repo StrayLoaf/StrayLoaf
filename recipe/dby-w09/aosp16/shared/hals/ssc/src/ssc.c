@@ -81,7 +81,11 @@ static int64_t monotonic_ms(void)
 {
 	struct timespec ts;
 
-	clock_gettime(CLOCK_MONOTONIC, &ts);
+	/* CLOCK_MONOTONIC 对合法指针不会失败，执行到这里说明进程状态已经异常，
+	 * 继续运行时 deadline 会一直是同一个值，等待循环变成死循环。 */
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		abort();
+
 	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
@@ -132,11 +136,19 @@ static int send_envelope(struct ssc_client *c, const struct ssc_uid *uid,
 	request.request = &body;
 
 	packed_len = ssc_client_request__get_packed_size(&request);
+	/* 信封里的 uid 与 msg_id 是必填字段，长度 0 说明编码结果不可信 */
+	if (packed_len == 0)
+		return -EMSGSIZE;
+
 	packed = malloc(packed_len);
 	if (packed == NULL)
 		return -ENOMEM;
 
-	ssc_client_request__pack(&request, packed);
+	/* pack 返回写入字节数，与预计算长度不一致时报文不能用 */
+	if (ssc_client_request__pack(&request, packed) != packed_len) {
+		free(packed);
+		return -EPROTO;
+	}
 
 	pthread_mutex_lock(&c->lock);
 	qmi_len = ssc_qmi_build_control(qmi, sizeof(qmi), c->tx_id++, packed,
@@ -172,6 +184,10 @@ static int pending_push(struct ssc_client *c, const struct ssc_uid *uid,
 
 	if (c->pending_count == SSC_MAX_PENDING)
 		return -ENOSPC;
+
+	/* 报文体的指针来自 protobuf 解包结果，长度与指针不一致时不能 memcpy */
+	if (payload_len > 0 && payload == NULL)
+		return -EPROTO;
 
 	idx = (c->pending_head + c->pending_count) % SSC_MAX_PENDING;
 	p = &c->pending[idx];
@@ -225,6 +241,7 @@ static int receive_one(struct ssc_client *c, int timeout_ms)
 	n = ssc_qrtr_recv(c->qrtr, &node, &port, buf, sizeof(buf), timeout_ms);
 	if (n < 0)
 		return (int)n;
+	/* 超过缓冲的数据报已被传输层拦截，这里的 n 不超过 sizeof(buf) */
 	if (node != c->node || port != c->port)
 		return -EAGAIN;
 
@@ -245,6 +262,11 @@ static int receive_one(struct ssc_client *c, int timeout_ms)
 	response = ssc_client_response__unpack(NULL, inner_len, inner);
 	if (response == NULL)
 		return -EAGAIN;
+	/* uid 是必填字段，缺失时后面的报文无法归属到传感器 */
+	if (response->uid == NULL) {
+		ssc_client_response__free_unpacked(response, NULL);
+		return -EPROTO;
+	}
 
 	for (i = 0; i < response->n_response; i++) {
 		SscClientResponseBody *body = response->response[i];
@@ -252,6 +274,11 @@ static int receive_one(struct ssc_client *c, int timeout_ms)
 			.low = response->uid->low,
 			.high = response->uid->high,
 		};
+
+		if (body == NULL) {
+			ssc_client_response__free_unpacked(response, NULL);
+			return -EPROTO;
+		}
 
 		ret = pending_push(c, &uid, body->msg_id, body->timestamp,
 				   body->msg.data, body->msg.len);
@@ -281,13 +308,18 @@ int ssc_wait_event(struct ssc_client *c, struct ssc_event *ev, int timeout_ms)
 			return -ETIMEDOUT;
 
 		ret = receive_one(c, (int)left);
-		if (ret == 0 || ret == -ENOSPC) {
-			ret = pending_pop(c, ev);
-			if (ret == 0)
-				return 0;
+		if (ret == -ENOSPC) {
+			/* 队列已满：先交还已缓存的事件，让调用方及时排空 */
+			return pending_pop(c, ev) == 0 ? 0 : -ENOSPC;
 		}
-		if (ret == -ENOSPC)
-			return -ENOSPC;
+		/* 传输层与解码错误（socket 已关闭、报文超长、字段缺失）不再空转，
+		 * 直接返回给调用方；-EAGAIN 表示这条报文与本客户端无关。 */
+		if (ret != 0 && ret != -EAGAIN && ret != -ETIMEDOUT)
+			return ret;
+
+		ret = pending_pop(c, ev);
+		if (ret == 0)
+			return 0;
 	}
 }
 
@@ -302,6 +334,10 @@ int ssc_decode_sample(const struct ssc_event *ev, enum ssc_sensor_kind kind,
 		      struct ssc_sample *sample)
 {
 	memset(sample, 0, sizeof(*sample));
+
+	/* payload 与长度由 pending_push 保证一致，这里只拦截空载荷 */
+	if (ev->payload_len > 0 && ev->payload == NULL)
+		return -EINVAL;
 
 	switch (kind) {
 	case SSC_SENSOR_ACCEL: {
@@ -388,7 +424,14 @@ int ssc_open(struct ssc_client **out, char *err, size_t errlen)
 		return -ENOMEM;
 	}
 
-	pthread_mutex_init(&c->lock, NULL);
+	/* pthread 函数直接返回错误号（不写 errno），失败时无锁可销毁，直接释放 */
+	ret = pthread_mutex_init(&c->lock, NULL);
+	if (ret != 0) {
+		set_error(err, errlen, "初始化互斥锁失败：%s", strerror(ret));
+		free(c);
+		return -ret;
+	}
+
 	c->tx_id = 1;
 
 	ret = ssc_qrtr_open(&c->qrtr);
@@ -448,11 +491,15 @@ int ssc_discover(struct ssc_client *c, const char *data_type,
 	request.only_default_values = 1;
 
 	payload_len = ssc_suid_request__get_packed_size(&request);
-	if (payload_len > sizeof(payload)) {
-		set_error(err, errlen, "SUID 请求过长");
+	/* 请求带有 data_type，长度 0 或超出栈上缓冲都说明编码结果不可用 */
+	if (payload_len == 0 || payload_len > sizeof(payload)) {
+		set_error(err, errlen, "SUID 请求长度异常：%zu", payload_len);
 		return -EMSGSIZE;
 	}
-	ssc_suid_request__pack(&request, payload);
+	if (ssc_suid_request__pack(&request, payload) != payload_len) {
+		set_error(err, errlen, "SUID 请求编码失败");
+		return -EPROTO;
+	}
 
 	pending_clear(c);
 	ret = send_envelope(c, &sentinel, SSC_MSG_REQUEST_SUID, payload,
@@ -491,8 +538,9 @@ int ssc_discover(struct ssc_client *c, const char *data_type,
 				return -EPROTO;
 			}
 
-			if (strcmp(response->data_type, data_type) == 0 &&
-			    response->n_uid > 0) {
+			if (response->data_type != NULL &&
+			    strcmp(response->data_type, data_type) == 0 &&
+			    response->n_uid > 0 && response->uid[0] != NULL) {
 				uid->low = response->uid[0]->low;
 				uid->high = response->uid[0]->high;
 				found = 1;
@@ -532,14 +580,20 @@ int ssc_wait_ready(struct ssc_client *c, int timeout_ms)
 	}
 }
 
+/* value_array 是 optional 字段，固件未提供的属性解包后就是 NULL，不能直接解引用。 */
 static double attr_float(const SscAttr *attr)
 {
 	size_t i;
 	double value = 0.0;
 
+	if (attr->value_array == NULL)
+		return value;
+
 	for (i = 0; i < attr->value_array->n_v; i++) {
 		const SscAttrValue *v = attr->value_array->v[i];
 
+		if (v == NULL)
+			continue;
 		if (v->has_f && v->f > 0.0f)
 			value = v->f;
 	}
@@ -551,9 +605,14 @@ static long long attr_int(const SscAttr *attr)
 {
 	size_t i;
 
+	if (attr->value_array == NULL)
+		return 0;
+
 	for (i = 0; i < attr->value_array->n_v; i++) {
 		const SscAttrValue *v = attr->value_array->v[i];
 
+		if (v == NULL)
+			continue;
 		if (v->has_i)
 			return (long long)v->i;
 	}
@@ -565,9 +624,14 @@ static int attr_bool(const SscAttr *attr)
 {
 	size_t i;
 
+	if (attr->value_array == NULL)
+		return 0;
+
 	for (i = 0; i < attr->value_array->n_v; i++) {
 		const SscAttrValue *v = attr->value_array->v[i];
 
+		if (v == NULL)
+			continue;
 		if (v->has_b)
 			return v->b;
 	}
@@ -579,9 +643,14 @@ static const char *attr_string(const SscAttr *attr)
 {
 	size_t i;
 
+	if (attr->value_array == NULL)
+		return "";
+
 	for (i = 0; i < attr->value_array->n_v; i++) {
 		const SscAttrValue *v = attr->value_array->v[i];
 
+		if (v == NULL)
+			continue;
 		if (v->s != NULL)
 			return v->s;
 	}
@@ -589,13 +658,20 @@ static const char *attr_string(const SscAttr *attr)
 	return "";
 }
 
+/* 安装矩阵的三种编码（九个数、一组数、嵌套数组）都要经过空指针检查，
+ * 缺项的位置保持调用方清零后的 0。 */
 static void attr_mount_matrix(const SscAttr *attr, float *matrix)
 {
 	size_t i, j, idx = 0;
 
+	if (attr->value_array == NULL)
+		return;
+
 	for (i = 0; i < attr->value_array->n_v && idx < 9; i++) {
 		const SscAttrValue *v = attr->value_array->v[i];
 
+		if (v == NULL)
+			continue;
 		if (v->has_f) {
 			matrix[idx++] = v->f;
 			continue;
@@ -606,7 +682,7 @@ static void attr_mount_matrix(const SscAttr *attr, float *matrix)
 		for (j = 0; j < v->a->n_element && idx < 9; j++) {
 			const SscAttrValue *element = v->a->element[j];
 
-			if (element->has_f)
+			if (element != NULL && element->has_f)
 				matrix[idx++] = element->f;
 		}
 	}
@@ -634,11 +710,15 @@ int ssc_query(struct ssc_client *c, const char *data_type,
 	request.enable_updates = 0;
 
 	payload_len = ssc_attr_request__get_packed_size(&request);
-	if (payload_len > sizeof(payload)) {
-		set_error(err, errlen, "属性请求过长");
+	/* 与 SUID 请求同理：长度 0 或超出栈上缓冲都不能发送 */
+	if (payload_len == 0 || payload_len > sizeof(payload)) {
+		set_error(err, errlen, "属性请求长度异常：%zu", payload_len);
 		return -EMSGSIZE;
 	}
-	ssc_attr_request__pack(&request, payload);
+	if (ssc_attr_request__pack(&request, payload) != payload_len) {
+		set_error(err, errlen, "属性请求编码失败");
+		return -EPROTO;
+	}
 
 	pending_clear(c);
 	ret = send_envelope(c, &sensor->uid, SSC_MSG_REQUEST_GET_ATTRIBUTES,
@@ -682,6 +762,10 @@ int ssc_query(struct ssc_client *c, const char *data_type,
 
 		for (i = 0; i < response->n_attr; i++) {
 			const SscAttr *attr = response->attr[i];
+
+			/* 属性数组里出现空项时跳过，其余属性照旧解析 */
+			if (attr == NULL)
+				continue;
 
 			switch (attr->id) {
 			case SSC_ATTR_NAME:
@@ -729,9 +813,11 @@ int ssc_enable(struct ssc_client *c, const struct ssc_uid *uid, int stream_type,
 	if (stream_type == SSC_STREAM_TYPE_CONTINUOUS) {
 		request.sample_rate = (float)sample_rate;
 		payload_len = ssc_enable_config_request__get_packed_size(&request);
-		if (payload_len > sizeof(payload))
+		/* 采样率是必填字段，长度 0 时请求里没有可用内容 */
+		if (payload_len == 0 || payload_len > sizeof(payload))
 			return -EMSGSIZE;
-		ssc_enable_config_request__pack(&request, payload);
+		if (ssc_enable_config_request__pack(&request, payload) != payload_len)
+			return -EPROTO;
 		msg_id = SSC_MSG_REQUEST_ENABLE_REPORT_CONTINUOUS;
 	} else {
 		msg_id = SSC_MSG_REQUEST_ENABLE_REPORT_ON_CHANGE;

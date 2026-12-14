@@ -30,6 +30,11 @@ size_t ssc_qmi_build_control(uint8_t *out, size_t cap, uint16_t tx_id,
 	const size_t body_len = report_len + data_len;
 	size_t off = 0;
 
+	/* 返回 0 表示报文没有生成，调用方按 -EMSGSIZE 返回给上层 */
+	if (out == NULL)
+		return 0;
+	if (data == NULL && len > 0)
+		return 0;
 	if (len > 0xffff || body_len > 0xffff)
 		return 0;
 	if (cap < QMI_HEADER_LEN + body_len)
@@ -61,6 +66,9 @@ int ssc_qmi_parse(const uint8_t *buf, size_t len, struct ssc_qmi_view *view)
 {
 	size_t body_len;
 
+	/* 返回 -1 表示报文头不完整，调用方按无关报文跳过 */
+	if (buf == NULL || view == NULL)
+		return -1;
 	if (len < QMI_HEADER_LEN)
 		return -1;
 
@@ -80,12 +88,19 @@ int ssc_qmi_parse(const uint8_t *buf, size_t len, struct ssc_qmi_view *view)
 const uint8_t *ssc_qmi_tlv(const struct ssc_qmi_view *view, uint8_t type,
 			   size_t *value_len)
 {
-	const uint8_t *p = view->tlvs;
-	size_t left = view->tlvs_len;
+	const uint8_t *p;
+	size_t left;
+
+	if (view == NULL || value_len == NULL)
+		return NULL;
+
+	p = view->tlvs;
+	left = view->tlvs_len;
 
 	while (left >= 3) {
 		size_t len = (size_t)p[1] | ((size_t)p[2] << 8);
 
+		/* TLV 声明的长度超出报文剩余部分，整条报文不可信 */
 		if (len + 3 > left)
 			return NULL;
 		if (p[0] == type) {
@@ -104,10 +119,13 @@ int ssc_qmi_array(const uint8_t *value, size_t value_len,
 {
 	size_t inner;
 
+	if (value == NULL || out == NULL || out_len == NULL)
+		return -1;
 	if (value_len < 2)
 		return -1;
 
 	inner = (size_t)value[0] | ((size_t)value[1] << 8);
+	/* 内层长度与 TLV 的实际长度不符时按报错处理，不截取 */
 	if (2 + inner > value_len)
 		return -1;
 

@@ -12,9 +12,11 @@
 
 #include <string>
 
-int main(int argc, char** argv) {
-    /* 默认的 LOG 只写 stderr，而 init 把服务的 stderr 丢到 /dev/null。
-     * 不指定 LogdLogger 时 InitLogging 装的仍是 stderr 记录器，LOG 一条也进不了 logcat。 */
+// argc 用不上：InitLogging 只从 argv 取程序名，而 -Werror 下留着未用参数会终止编译。
+int main(int /*argc*/, char** argv) {
+    /* 默认的 LOG 只写 stderr，而 init 把服务的 stderr 重定向到 /dev/null。
+     * 不指定 LogdLogger 时 InitLogging 安装的仍是 stderr 记录器，LOG 输出无法
+     * 进入 logcat。 */
     android::base::InitLogging(argv, android::base::LogdLogger());
 
     ABinderProcess_setThreadPoolMaxThreadCount(0);

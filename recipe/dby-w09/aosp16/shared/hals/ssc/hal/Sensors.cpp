@@ -2,11 +2,11 @@
  * DBY-W09 的 sensors HAL。
  *
  * 传感器只有四个，全部由 SDSP 固件访问：加速度计与陀螺仪是 t1000，
- * 磁力计是 mmc56x3x，环境光是 tcs3408。HAL 自己不做采样与融合，
+ * 磁力计是 mmc56x3x，环境光是 als_s001_002。HAL 自身不执行采样与融合，
  * 只把 SSC 客户端收到的测量值写进框架的 Event FMQ。
  *
  * 所有传感器都是非唤醒型，因此不实现唤醒锁与批处理 FIFO，flush 直接
- * 回一条 META_DATA_FLUSH_COMPLETE。
+ * 返回一条 META_DATA_FLUSH_COMPLETE。
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -15,6 +15,7 @@
 
 #include <aidl/android/hardware/sensors/SensorStatus.h>
 #include <android-base/logging.h>
+#include <utils/Errors.h>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
@@ -23,6 +24,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace aidl::android::hardware::sensors {
 
@@ -30,6 +32,14 @@ using ::ndk::ScopedAStatus;
 
 namespace {
 
+/*
+ * 固件时间戳的刻度与 HAL 自己的采样期限。
+ *
+ * kQTimerHz 是 SDSP 固件时间戳的刻度：固件上报的是 19.2 MHz 的 DSP 计时器计数，
+ * 800 Hz 上报下相邻事件的计数差为 24000（实机实测）。
+ * kDefaultPeriodNs 是框架在 activate 之前未调 batch 时的起报周期（5 Hz），
+ * kMaxPeriodNs 是 HAL 接受的最长周期（1 Hz）。
+ */
 constexpr uint64_t kQTimerHz = 19200000;
 constexpr int64_t kDefaultPeriodNs = 200000000;  // 5 Hz
 constexpr int64_t kMaxPeriodNs = 1000000000;     // 1 Hz
@@ -50,8 +60,17 @@ struct SensorSpec {
 };
 
 /*
- * 数值来自芯片手册与固件上报的属性。加速度与陀螺仪的最高速率 800 Hz，
- * 磁力计 100 Hz，环境光按变化上报。全部是普通（非唤醒）传感器。
+ * 传感器描述表，四路都连接在 SDSP 的 SSC 上：
+ *
+ *   accel          TDK-Invensense t1000，六轴 IMU 的加速度路
+ *   gyro           TDK-Invensense t1000，同一颗 IMU 的角速度路
+ *   mag            memsic mmc56x3x，三轴磁力计
+ *   ambient_light  ams als_s001_002，环境光与色温
+ *
+ * 型号取自 SSC 上登录的 name 与 vendor 属性，与原厂 sns_reg 的条目一致。
+ * 数值来自芯片手册与固件上报的属性：加速度与陀螺仪的最高速率 800 Hz，
+ * 磁力计 100 Hz，环境光按变化上报，因此只给环境光置 ON_CHANGE 标志位。
+ * 四路都是普通（非唤醒）传感器。
  */
 const SensorSpec kSpecs[] = {
         {"accel", SensorType::ACCELEROMETER, "t1000 Accelerometer", "TDK-Invensense",
@@ -75,9 +94,9 @@ int64_t boottimeNs() {
 /*
  * 面板原生坐标系到机身自然坐标系的换算。
  *
- * 面板是 1600 x 2560 的竖屏，以 90 度装在横屏机身上：设备树的 panel 节点写
+ * 面板是 1600 x 2560 的竖屏，以 90 度安装在横屏机身上：设备树的 panel 节点写
  * rotation = <90>，DRM 报成 RIGHT_UP（面板右侧贴着机身顶边），SurfaceFlinger
- * 据此给逻辑显示加 ROT_90 的安装方向。SLPI 的传感器坐标系跟着面板原生方向，
+ * 据此给逻辑显示加 ROT_90 的安装方向。SLPI 的传感器坐标系跟随面板原生方向，
  * 框架却按机身自然方向解释，候选旋转因此在任何姿态下都多一格：横屏正持时报
  * ROTATION_90，画面比正确方位顺时针多转 90 度。
  *
@@ -85,11 +104,11 @@ int64_t boottimeNs() {
  * (-y, x)。换算后候选旋转减小一格，画面相对修正前向左转 90 度。z 轴与面板朝向
  * 一致，不参与换算。陀螺仪与磁力计同在这个坐标系里，一并换算。
  *
- * 这段换算的前提是框架把面板安装方向认成 90 度（自然横屏）。AOSP 的
+ * 这段换算的前提是框架把面板安装方向判定为 90 度（自然横屏）。AOSP 的
  * SurfaceFlinger 从 HWC3 的 getDisplayPhysicalOrientation() 得到这个值，厂商 GSI
- * 的 SurfaceFlinger 落到 ro.surface_flinger.primary_display_orientation，属性写在
- * configs/android17-6.18/vendor-build.prop。缺那一行时框架按自然竖屏判定，这里的
- * 修正会把候选旋转再减一格，画面变成竖屏。
+ * 的 SurfaceFlinger 则读取 ro.surface_flinger.primary_display_orientation，属性写在
+ * configs/android17-6.18/vendor-build.prop。缺少该属性时框架按自然竖屏判定，
+ * 这里的修正会把候选旋转再减一格，画面变成竖屏。
  */
 void panelFrameToDeviceFrame(float& x, float& y) {
     float px = x;
@@ -102,8 +121,8 @@ void panelFrameToDeviceFrame(float& x, float& y) {
 }  // namespace
 
 /* 固件的时间戳是 19.2 MHz 的 DSP 计时器。第一条事件用它校准到 BOOTTIME。
- * 成员函数只能定义在包含该类的命名空间里，无名命名空间算嵌套作用域，因此这里放在匿名
- * 命名空间之外，而 boottimeNs 仍留在里面供本文件使用。 */
+ * 成员函数只能定义在包含该类的命名空间里，无名命名空间属于嵌套作用域，因此
+ * 函数定义放在匿名命名空间之外，而 boottimeNs 仍留在其中供本文件使用。 */
 int64_t Sensors::toElapsedRealtime(uint64_t ticks, int64_t* offset) {
     int64_t dspNs = static_cast<int64_t>(
             static_cast<long double>(ticks) * 1000000000.0L / kQTimerHz);
@@ -129,28 +148,29 @@ int64_t Sensors::toElapsedRealtime(uint64_t ticks, int64_t* offset) {
 }
 
 std::shared_ptr<Sensors> Sensors::Create() {
-    struct ssc_client* client = nullptr;
+    SscClient client;
     char err[256] = {};
 
+    /* SDSP 固件与 hexagonrpcd 由 init 启动，SSC 的服务注册晚于本进程，因此按
+     * 1 秒间隔最多等待 60 秒。每轮未就绪时关闭已打开的通道，下一轮重新查找。 */
     for (int attempt = 0; attempt < 60; attempt++) {
-        if (client == nullptr) {
-            if (ssc_open(&client, err, sizeof(err)) != 0) {
+        if (!client.valid()) {
+            if (client.open(err, sizeof(err)) != 0) {
                 LOG(INFO) << "SSC 未就绪（" << err << "），1 秒后重试";
                 sleep(1);
                 continue;
             }
         }
 
-        if (ssc_wait_ready(client, 1000) == 0) {
+        if (client.waitReady(1000) == 0) {
             break;
         }
 
-        ssc_close(client);
-        client = nullptr;
+        client.close();
         sleep(1);
     }
 
-    if (client == nullptr) {
+    if (!client.valid()) {
         LOG(ERROR) << "连不上 SSC，sensors HAL 退出";
         return nullptr;
     }
@@ -161,7 +181,7 @@ std::shared_ptr<Sensors> Sensors::Create() {
     for (const SensorSpec& spec : kSpecs) {
         struct ssc_sensor info;
 
-        if (ssc_query(client, spec.dataType, &info, err, sizeof(err)) != 0) {
+        if (ssc_query(client.handle(), spec.dataType, &info, err, sizeof(err)) != 0) {
             LOG(WARNING) << "查询 " << spec.dataType << " 失败：" << err;
             continue;
         }
@@ -179,9 +199,9 @@ std::shared_ptr<Sensors> Sensors::Create() {
         state.samplingPeriodNs = kDefaultPeriodNs;
 
         /*
-         * 固件的 placement 未配置时是全零。全零表示“未声明安装方向”，
-         * 不能当成变换矩阵使用：乘上去三轴全部为零，加速度记永远读 0，
-         * 自动旋转拿不到姿态。此时按单位阵处理。
+         * 固件的 placement 未配置时是全零。全零表示「未声明安装方向」，
+         * 不能当作变换矩阵使用：乘以该矩阵后三轴全部为零，加速度记录恒为 0，
+         * 自动旋转无法获取姿态。此时按单位阵处理。
          */
         if (state.info.has_mount_matrix) {
             bool all_zero = true;
@@ -205,18 +225,101 @@ std::shared_ptr<Sensors> Sensors::Create() {
 
     if (sensors.empty()) {
         LOG(ERROR) << "SSC 上没有任何可用传感器";
-        ssc_close(client);
         return nullptr;
     }
 
     // SharedRefBase 把 operator new 声明为私有，对象只能由 make 构造。
-    auto instance = ndk::SharedRefBase::make<Sensors>(client, std::move(sensors));
+    auto instance = ndk::SharedRefBase::make<Sensors>(std::move(client), std::move(sensors));
     instance->mThread = std::thread(&Sensors::eventLoop, instance.get());
     return instance;
 }
 
-Sensors::Sensors(struct ssc_client* client, std::map<int32_t, SensorState> sensors)
-    : mClient(client), mSensors(std::move(sensors)) {}
+/*
+ * 会话表与通道的所有权归 SscClient，析构顺序因此是：先停止会话，再关闭通道。
+ * Sensors 的析构函数只负责终止事件循环与 eventflag，通道由成员析构关闭。
+ */
+SscClient::~SscClient() {
+    close();
+}
+
+SscClient::SscClient(SscClient&& other) noexcept
+    : mClient(other.mClient), mSessions(std::move(other.mSessions)) {
+    other.mClient = nullptr;
+    other.mSessions.clear();
+}
+
+int SscClient::open(char* err, size_t errlen) {
+    close();
+    return ssc_open(&mClient, err, errlen);
+}
+
+void SscClient::close() {
+    if (mClient == nullptr) {
+        return;
+    }
+
+    /* 会话停止失败时只记录告警：退出路径没有可重试的时机，通道随后关闭。 */
+    for (const struct ssc_uid& uid : mSessions) {
+        int ret = ssc_disable(mClient, &uid);
+
+        if (ret != 0) {
+            LOG(WARNING) << "停止 SSC 上报会话失败：" << ret;
+        }
+    }
+
+    mSessions.clear();
+    ssc_close(mClient);
+    mClient = nullptr;
+}
+
+int SscClient::waitReady(int timeoutMs) {
+    return ssc_wait_ready(mClient, timeoutMs);
+}
+
+int SscClient::enable(const struct ssc_uid& uid, int streamType, double rateHz) {
+    int ret = ssc_enable(mClient, &uid, streamType, rateHz);
+
+    if (ret != 0) {
+        return ret;
+    }
+
+    /* 已开启会话的传感器调整速率时同样经过这里，会话表不重复登记。 */
+    if (!enabled(uid)) {
+        mSessions.push_back(uid);
+    }
+
+    return 0;
+}
+
+int SscClient::disable(const struct ssc_uid& uid) {
+    int ret = ssc_disable(mClient, &uid);
+
+    if (ret != 0) {
+        return ret;
+    }
+
+    for (auto it = mSessions.begin(); it != mSessions.end(); ++it) {
+        if (it->low == uid.low && it->high == uid.high) {
+            mSessions.erase(it);
+            break;
+        }
+    }
+
+    return 0;
+}
+
+bool SscClient::enabled(const struct ssc_uid& uid) const {
+    for (const struct ssc_uid& session : mSessions) {
+        if (session.low == uid.low && session.high == uid.high) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+Sensors::Sensors(SscClient client, std::map<int32_t, SensorState> sensors)
+    : mClient(std::move(client)), mSensors(std::move(sensors)) {}
 
 Sensors::~Sensors() {
     mRunning = false;
@@ -230,7 +333,6 @@ Sensors::~Sensors() {
             mEventFlag = nullptr;
         }
     }
-    ssc_close(mClient);
 }
 
 ScopedAStatus Sensors::initialize(
@@ -252,14 +354,24 @@ ScopedAStatus Sensors::initialize(
 
     std::lock_guard<std::mutex> lock(mQueueLock);
 
-    mEventQueue = std::make_unique<::android::AidlMessageQueue<
-            Event, ::aidl::android::hardware::common::fmq::SynchronizedReadWrite>>(
-            eventQueueDescriptor, true /* resetPointers */);
-
+    /* 新的描述符到来时旧的队列与 eventflag 一并丢弃，这是 initialize 的约定。 */
     if (mEventFlag != nullptr) {
         ::android::hardware::EventFlag::deleteEventFlag(&mEventFlag);
         mEventFlag = nullptr;
     }
+
+    mEventQueue = std::make_unique<::android::AidlMessageQueue<
+            Event, ::aidl::android::hardware::common::fmq::SynchronizedReadWrite>>(
+            eventQueueDescriptor, true /* resetPointers */);
+
+    /* 描述符不匹配时队列创建出来也无法使用（后端指针为空或 eventflag 字缺失），
+     * 这里先判定一次，避免 postEvent 反复失败。 */
+    if (!mEventQueue->isValid() || mEventQueue->getEventFlagWord() == nullptr) {
+        LOG(ERROR) << "initialize 拿到的 Event FMQ 描述符不可用";
+        mEventQueue.reset();
+        return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+    }
+
     if (::android::hardware::EventFlag::createEventFlag(mEventQueue->getEventFlagWord(),
                                                         &mEventFlag) != ::android::OK) {
         LOG(ERROR) << "initialize 无法给事件队列建立 eventflag："
@@ -281,7 +393,7 @@ ScopedAStatus Sensors::activate(int32_t sensorHandle, bool enabled) {
     }
 
     SensorState& state = it->second;
-    if (state.enabled == enabled) {
+    if (mClient.enabled(state.uid) == enabled) {
         return ScopedAStatus::ok();
     }
 
@@ -289,9 +401,9 @@ ScopedAStatus Sensors::activate(int32_t sensorHandle, bool enabled) {
     if (enabled) {
         double rateHz = static_cast<double>(1000000000LL) / state.samplingPeriodNs;
 
-        ret = ssc_enable(mClient, &state.uid, state.info.stream_type, rateHz);
+        ret = mClient.enable(state.uid, state.info.stream_type, rateHz);
     } else {
-        ret = ssc_disable(mClient, &state.uid);
+        ret = mClient.disable(state.uid);
     }
 
     if (ret != 0) {
@@ -300,7 +412,6 @@ ScopedAStatus Sensors::activate(int32_t sensorHandle, bool enabled) {
         return ScopedAStatus::fromServiceSpecificError(BnSensors::ERROR_BAD_VALUE);
     }
 
-    state.enabled = enabled;
     return ScopedAStatus::ok();
 }
 
@@ -329,10 +440,11 @@ ScopedAStatus Sensors::batch(int32_t sensorHandle, int64_t samplingPeriodNs,
     }
     state.samplingPeriodNs = period;
 
-    if (state.enabled) {
+    if (mClient.enabled(state.uid)) {
         double rateHz = static_cast<double>(1000000000LL) / period;
 
-        if (ssc_enable(mClient, &state.uid, state.info.stream_type, rateHz) != 0) {
+        if (mClient.enable(state.uid, state.info.stream_type, rateHz) != 0) {
+            LOG(ERROR) << "传感器 " << state.handle << " 改速率失败";
             return ScopedAStatus::fromServiceSpecificError(BnSensors::ERROR_BAD_VALUE);
         }
     }
@@ -347,7 +459,7 @@ ScopedAStatus Sensors::flush(int32_t sensorHandle) {
     if (it == mSensors.end()) {
         return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
     }
-    if (!it->second.enabled) {
+    if (!mClient.enabled(it->second.uid)) {
         return ScopedAStatus::fromServiceSpecificError(BnSensors::ERROR_BAD_VALUE);
     }
 
@@ -359,7 +471,10 @@ ScopedAStatus Sensors::flush(int32_t sensorHandle) {
             .what = EventPayload::MetaData::MetaDataEventType::META_DATA_FLUSH_COMPLETE,
     };
     event.payload.set<EventPayload::Tag::meta>(meta);
-    postEvent(event);
+
+    if (!postEvent(event)) {
+        return ScopedAStatus::fromServiceSpecificError(BnSensors::ERROR_BAD_VALUE);
+    }
 
     return ScopedAStatus::ok();
 }
@@ -420,14 +535,16 @@ ScopedAStatus Sensors::configDirectReport(int32_t sensorHandle, int32_t channelH
     (void)sensorHandle;
     (void)channelHandle;
     (void)rate;
-    *_aidl_return = EX_UNSUPPORTED_OPERATION;
+    /* 失败经异常码返回，报告 token 不承载错误码 */
+    *_aidl_return = 0;
     return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
 }
 
 ScopedAStatus Sensors::registerDirectChannel(const ISensors::SharedMemInfo& mem,
                                              int32_t* _aidl_return) {
     (void)mem;
-    *_aidl_return = EX_UNSUPPORTED_OPERATION;
+    /* 失败经异常码返回，通道句柄不承载错误码 */
+    *_aidl_return = 0;
     return ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
 }
 
@@ -441,9 +558,12 @@ void Sensors::disableAll() {
 
     for (auto& entry : mSensors) {
         SensorState& state = entry.second;
-        if (state.enabled) {
-            ssc_disable(mClient, &state.uid);
-            state.enabled = false;
+
+        if (!mClient.enabled(state.uid)) {
+            continue;
+        }
+        if (mClient.disable(state.uid) != 0) {
+            LOG(WARNING) << "关闭传感器 " << state.handle << " 失败";
         }
     }
 }
@@ -458,21 +578,29 @@ Sensors::SensorState* Sensors::findByUid(const struct ssc_uid& uid) {
     return nullptr;
 }
 
-void Sensors::postEvent(const Event& event) {
+bool Sensors::postEvent(const Event& event) {
     std::lock_guard<std::mutex> lock(mQueueLock);
 
     if (mEventQueue == nullptr || mEventFlag == nullptr) {
         LOG(WARNING) << "事件队列未就绪，丢弃本次测量值";
-        return;
+        return false;
     }
 
     if (!mEventQueue->write(&event, 1)) {
         LOG(WARNING) << "事件队列已满，丢弃本次测量值";
-        return;
+        return false;
     }
 
-    mEventFlag->wake(
+    ::android::status_t status = mEventFlag->wake(
             static_cast<uint32_t>(BnSensors::EVENT_QUEUE_FLAG_BITS_READ_AND_PROCESS));
+
+    /* 唤醒失败时框架不会察觉队列中存在数据，这一条按未送出处理。 */
+    if (status != ::android::OK) {
+        LOG(WARNING) << "唤醒框架线程失败：" << status;
+        return false;
+    }
+
+    return true;
 }
 
 void Sensors::eventLoop() {
@@ -480,7 +608,7 @@ void Sensors::eventLoop() {
 
     while (mRunning) {
         struct ssc_event ev;
-        int ret = ssc_wait_event(mClient, &ev, 500);
+        int ret = ssc_wait_event(mClient.handle(), &ev, 500);
 
         if (ret == -ETIMEDOUT) {
             continue;
@@ -545,7 +673,8 @@ void Sensors::eventLoop() {
                 event.payload.set<EventPayload::Tag::vec3>(vec3);
             }
 
-            postEvent(event);
+            /* 队列满或框架尚未 initialize 时这一条读数丢弃，事件循环继续 */
+            (void)postEvent(event);
         }
 
         ssc_event_free(&ev);

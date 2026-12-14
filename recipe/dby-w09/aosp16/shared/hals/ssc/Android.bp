@@ -3,10 +3,19 @@
 // 配方把本目录同步进 AOSP 树的暂存目录（device/strayloaf/dby-w09/hals/ssc），
 // 由 soong 编译。protobuf-c 的生成结果也一并放进暂存目录的 proto/，生成步骤在
 // 本目录的 Makefile 里，由配方的 prepare 调 make proto。
+//
+// 告警按静态库与可执行文件同一组开：-Wall -Wextra -Werror。手写源码与
+// third_party/protobuf-c、proto/ 下的 pb-c.c 在 NDK 的 clang 下按这组告警
+// 编译零输出，因此没有为上游源码单独降级。日后升级 protobuf-c 或 protoc-gen-c
+// 出现告警时，用 srcs 的逐文件 cflags 只给该文件关掉对应的 -Wno-...，不要
+// 放宽整个模块的 -Werror。
+//
+// cpp_std 只对 C++ 源生效，两个模块里的 C 源仍按 soong 的默认 C 标准编译。
 
 cc_library_static {
     name: "libsscclient",
     vendor: true,
+    cpp_std: "gnu++20",
     srcs: [
         "src/ssc.c",
         "src/ssc_qmi.c",
@@ -29,6 +38,7 @@ cc_library_static {
     cflags: [
         "-Wall",
         "-Wextra",
+        "-Werror",
     ],
 }
 
@@ -36,6 +46,7 @@ cc_binary {
     name: "android.hardware.sensors-service.dby-w09",
     vendor: true,
     relative_install_path: "hw",
+    cpp_std: "gnu++20",
     srcs: [
         "hal/Sensors.cpp",
         "hal/main.cpp",
@@ -57,5 +68,6 @@ cc_binary {
     cflags: [
         "-Wall",
         "-Wextra",
+        "-Werror",
     ],
 }
