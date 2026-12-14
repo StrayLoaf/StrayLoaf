@@ -71,9 +71,11 @@
 
 `build.script` 的单元把整套构建交给配方给的脚本：`mix` 在铺好的源码树里以
 `bash <脚本> <参数...>` 执行，工作目录为源码树根，环境由 `crumb.kernel_env()`、工具链与
-`build.env` 合并而成，日志写 `log/<单元>.log`。脚本以非零退出时终止并附日志尾部，`outputs`
-与 `build.cache` 的用法与其他单元相同。脚本路径先按配方目录、再按仓库根解析，
-`tools/host/qcom/edk2-build.sh` 这类仓库内共用的脚本因此不必复制进配方目录。脚本内容与
+`build.env` 合并之后叠在调用方的环境之上（`cargo` 与 `rustup` 靠 `HOME`、`CARGO_HOME`、
+`ANDROID_NDK_HOME` 找自己的东西），日志写 `log/<单元>.log`。脚本以非零退出时终止并附日志尾部，
+`outputs` 与 `build.cache` 的用法与其他单元相同。脚本路径先按配方目录、再按仓库根解析，
+`tools/host/qcom/edk2-build.sh` 这类仓库内共用的脚本因此不必复制进配方目录；
+`recipe/dby-w09/skyward/build.sh` 放在配方目录里，只服务那一份配方。脚本内容与
 `build.files` 的来源内容一起计入单元与阶段指纹，改一行脚本即重做 mix。
 
 声明 `build.cache: true` 的 make 类单元走 `cache/` 下的共享 ccache：`cache/ccache-bin/` 是伪装

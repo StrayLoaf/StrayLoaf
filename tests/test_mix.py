@@ -465,6 +465,7 @@ out=$1
 {
 	printf 'args=%s\\n' "$*"
 	printf 'epoch=%s\\n' "${SOURCE_DATE_EPOCH:-unset}"
+	printf 'probe=%s\\n' "${STRAYLOAF_SCRIPT_PROBE:-unset}"
 } > "$out"
 """
 
@@ -521,8 +522,23 @@ def test_脚本后端执行并收集产物(tmp_path: Path) -> None:
     assert [item["path"] for item in crumb["artifacts"]] == ["artifacts/tool/result.txt"]
 
 
+def test_脚本看得见调用方的环境(tmp_path: Path, monkeypatch) -> None:
+    """构建脚本是普通的 shell 程序：调用方定下的变量在它里面继续可见。"""
+    require("bash", "cp")
+    make_script_tree(tmp_path)
+    monkeypatch.setenv("STRAYLOAF_SCRIPT_PROBE", "seen")
+    assert bake(tmp_path) == 0
+
+    text = (tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool/result.txt").read_text(
+        encoding="utf-8"
+    )
+    assert "probe=seen" in text
+    # mix 自己定下的值仍然生效：未声明时构建时刻为 0
+    assert "epoch=0" in text
+
+
 def test_脚本内容变化时单元失效(tmp_path: Path, capsys) -> None:
-    """改脚本内容必须让单元与阶段指纹都变，否则旧产物会跟着新脚本一起复用。"""
+    """改脚本内容要让单元与阶段指纹都变，否则旧产物会跟着新脚本一起复用。"""
     require("bash", "cp")
     make_script_tree(tmp_path)
     assert bake(tmp_path) == 0

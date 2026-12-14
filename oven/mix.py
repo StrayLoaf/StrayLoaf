@@ -633,9 +633,13 @@ def _run_script(
 ) -> None:
     """构建脚本后端：在铺好的源码树里执行配方给的脚本。
 
-    源码铺设、files、占位值与环境与 make 单元一致，脚本自己完成配置、编译与安装，
-    mix 只在它退出之后收集 outputs。脚本路径先按配方目录、再按仓库根解析，仓库里共用的
-    构建脚本因此不必复制进每份配方。
+    源码铺设、files、占位值与环境均与 make 单元一致，脚本自己完成配置、编译与安装，
+    mix 只在它退出之后收集 outputs。脚本路径先按配方目录、再按仓库根解析，仓库里共用
+    的构建脚本因此只需一份。
+
+    调用方的环境在脚本里继续可见：脚本是一份普通的 shell 程序，cargo 与 NDK 这类工具
+    靠 HOME、CARGO_HOME、ANDROID_NDK_HOME 找自己的东西。混合顺序让 env 里定下的值生效，
+    可复现的构建时刻与工具链 PATH 因此仍然盖过调用方的那一份。
     """
     script = resolve_repo_file(layout, recipe, declared)
     args = [str(item) for item in (spec.get("args", []) or [])]
@@ -643,7 +647,7 @@ def _run_script(
     command.run(
         ["bash", str(script), *args],
         cwd=tree,
-        env=env,
+        env={**os.environ, **env},
         log_path=log_path,
         ui=ui,
         failure=f"构建脚本失败: {name} {declared}",

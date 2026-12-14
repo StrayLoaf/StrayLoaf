@@ -71,7 +71,10 @@
 
 `build.script` 把整套构建交给脚本：`mix` 铺好源码树之后执行 `bash <脚本> <args...>`，脚本自己
 完成配置、编译与安装，`outputs` 照常收集产物。脚本内容计入单元与阶段指纹，改一行脚本即重做
-mix。EDK2 固件使用这条途径，脚本为 `tools/host/qcom/edk2-build.sh`。
+mix。脚本是普通的 shell 程序，调用方的环境在它里面继续可见（`cargo`、`rustup` 与 NDK 靠
+`HOME`、`CARGO_HOME`、`ANDROID_NDK_HOME` 找自己的东西），配方 `env` 里定下的值与 `mix`
+注入的可复现变量仍然盖过调用方那一份。EDK2 固件使用这条途径，脚本为
+`tools/host/qcom/edk2-build.sh`；Skyward 的脚本为 `recipe/dby-w09/skyward/build.sh`。
 
 `build.dkms` 交叉编译树外模块：发行方内核不自行编译，板级差异落在七个树外包与一棵设备树。
 包目录（`source: local` 的 `path`）只放三样东西：`dkms.conf`（包名、版本与模块清单）、`Makefile`
