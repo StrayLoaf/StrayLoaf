@@ -1,33 +1,115 @@
-# HAL 的来源与许可证
+# DBY-W09 的 vendor HAL 单元
 
-更新时间：2026-12-05 22:42 +08:00
+更新时间：2026-12-13 09:11 +08:00
 
-本目录收各 HAL 的实现与配置，分两类来源：
+本目录是 `dby-w09` 上所有 Android 16 system 共用的自编 HAL 兼容层。这里的实现由硬件决定，
+更换 system 时保持不变。每个单元的实现、接口版本与已知限制写在该单元自己的 README 里；
+本文件说明来源与许可证、单元清单、目录约定、接口版本与框架兼容矩阵的对照，以及移植补丁
+的落点。
+
+## 来源与许可证
 
 | 目录 | 来源 | 许可证 |
 |:--|:--|:--|
 | `audio/` | AOSP `hardware/interfaces/audio/aidl/default`，`android-16.0.0_r4` | 上游 `Apache-2.0`，见各文件头 |
-| `video/` | AOSP Codec2 的 `v4l2_codec2` | 上游 BSD 式许可证，见该目录 `NOTICE` |
-| `lights/`、`vibrator/`、`wifi/`、`displayquality-se/`、`health-seh/`、`ssc/hal` 与 `ssc/src` | 本项目编写 | `GPL-3.0-or-later` |
-| `qtee/` | 本项目编写，与内核一起编译的驱动 | `GPL-2.0-only` |
+| `video/` | AOSP `external/v4l2_codec2`，`android-16.0.0_r4`（提交 `64b2515`） | 上游 BSD 式许可证，见该目录 `NOTICE` 与 `MODULE_LICENSE_BSD` |
+| `lights/`、`vibrator/`、`usb/`、`ssc/hal` 与 `ssc/src`、`wifi/` | 本项目编写 | `GPL-3.0-or-later` |
+| `qtee/` | 本项目编写，静态链接的 TEE 客户端库与探针 | `GPL-2.0-only` |
 | `ssc/third_party/protobuf-c` | protobuf-c | `BSD-2-Clause`，全文在该目录 `LICENSE` |
 
 `audio/` 与 `video/` 的文件头保留上游许可证，本项目新增与修改的部分按
 `GPL-3.0-or-later` 贡献。两种许可证可以合并，整棵 HAL 因此按 `GPL-3.0-or-later`
-一并分发。
+一并分发。`ssc/proto/` 的信封与传感器报文定义派生自 libssc（`GPL-3.0-or-later`），
+文件头保留原版权与许可证。
 
-`ssc/` 的信封与传感器报文结构派生自 libssc（`GPL-3.0-or-later`），`proto/` 下有说明。
+## 单元一览
+
+| 单元 | 内容 |
+|:--|:--|
+| [`lights/`](lights/README.md) | 多色通知灯，三盏逻辑灯合成一路 sysfs 写入 |
+| [`vibrator/`](vibrator/README.md) | ERM 转子马达，经 evdev 的力反馈接口通断 |
+| [`usb/`](usb/README.md) | 端口 HAL 与 gadget HAL，两个独立进程 |
+| [`ssc/`](ssc/README.md) | SSC 客户端与 sensors HAL，含 protobuf-c 运行时 |
+| [`audio/`](audio/README.md) | core 与 effect 两个可执行文件，ALSA 后端与 TFA9874 功放 |
+| [`video/`](video/PORTING.md) | Venus 的 Codec2 组件，设备化说明在这里；目录里的 `README.md` 是上游原文 |
+| [`qtee/`](qtee/README.md) | `/dev/qseecom` 客户端库与原始请求探针 |
+| [`wifi/`](wifi/README.md) | legacy `wifi_hal` 函数表，源码已收进仓库，还没有接进构建 |
+
+## 目录约定
+
+每个单元占一个子目录，内部的排布固定：
+
+| 项 | 位置 |
+|:--|:--|
+| 构建声明 | 单元根的 `Android.bp`；`video/` 的五个模块分在 `common/`、`components/`、`plugin_store/`、`service/`、`v4l2/` 各自的 `Android.bp` |
+| 注册入口 | 单元根的 `main.cpp`；`usb/` 另有 `gadget_main.cpp`，`audio/` 另有 `EffectMain.cpp`，`video/` 是 `service/service.cpp` |
+| 说明 | 单元根的 `README.md`；`video/` 的 `README.md` 保持上游原文，设备化内容写在 `PORTING.md` |
+| 接口版本 | VINTF 片段 `../vendor/vintf/<HAL 名>.xml` 的 `<version>`，与 `Android.bp` 链接的 `<HAL 名>-V<N>-ndk` 库用同一个版本号；`video/` 的声明是 HIDL 形态，写在 `../vendor/vintf/android.hardware.media.c2.xml` |
+| rc | `../vendor/` 下按单元一份，例如 `lights.rc`、`vibrator.rc`、`audio.rc` 与 `audio-effect.rc`、`sensors.rc`、`usb-port.rc` 与 `usb-gadget-hal.rc`；`video/` 的在单元内的 `service/dby-codec2.rc` |
+| SELinux | `../selinux/vendor_sepolicy.cil` 声明域与 exec 类型，`vendor_file_contexts` 与 `vendor_service_contexts` 登记路径与服务名 |
+| 清单 | `../lists/vendor-hal.list` 的对应段：镜像内路径、标签与产物根名 |
+| 产物根 | 配方的 `vendor.roots` 里一个 `@artifacts/<角色>`，清单第三列按名字引用 |
+
+树内暂存目录按单元分开：`build.soong.stage` 写作 `device/strayloaf/dby-w09/hals/<单元>`，
+`video/` 因 `libchrome` 的 visibility 只对 `//vendor` 开放，写作
+`vendor/strayloaf/dby-w09/hals/video`。
+
+`wifi/` 只有源码，没有 `Android.bp`，配方里也没有对应的 `build.soong` 单元；`qtee/` 用
+`Makefile` 交叉编译成静态 aarch64 程序，产物由设备侧的构建脚本收走，不经过 soong。
+
+## 接口版本与框架兼容矩阵
+
+下表列出各单元声明的接口版本，与两份日期命名的框架兼容矩阵（FCM，位于
+`/mnt/aosp/hardware/interfaces/compatibility_matrices/`）给出的版本范围：
+
+| 单元 | 声明 | Android 16（FCM 202504） | Android 17（FCM 202604） |
+|:--|:--|:--|:--|
+| `lights/` | `android.hardware.light` V2，`ILights/default` | 2 | 2 |
+| `vibrator/` | `android.hardware.vibrator` V3，`IVibrator/default` 与 `IVibratorManager/default` | 1 至 3 | 1 至 4 |
+| `usb/` | `android.hardware.usb` V3，`IUsb/default` | 1 至 3 | 1 至 3 |
+| `usb/` | `android.hardware.usb.gadget` V1，`IUsbGadget/default` | 条目不带版本 | 条目不带版本 |
+| `ssc/` | `android.hardware.sensors` V3，`ISensors/default` | 2 至 3 | 2 至 3 |
+| `audio/` | `android.hardware.audio.core` V3，`IModule/default` 与 `IConfig/default` | 1 至 3 | 1 至 4 |
+| `audio/` | `android.hardware.audio.effect` V3，`IFactory/default` | 1 至 3 | 1 至 3 |
+| `video/` | `android.hardware.media.c2` HIDL 1.2，`IComponentStore/default` | 只列 AIDL 形态的 V1 | 只列 AIDL 形态的 V1 |
+| `qtee/` | 无 HAL 接口 | 无 | 无 |
+| `wifi/` | legacy `wifi_hal` 函数表，无 VINTF 声明 | 无 | 无 |
+
+`android.hardware.light` 在两份矩阵里都是固定版本 2。`usb.gadget` 的矩阵条目不带
+`<version>`，任意版本的实例都接受。
+
+`vibrator/` 采用 V3：V4 相对 V3 只给回调参数加了 `@nullable` 标注，方法集与事务号相同，
+Android 16 的矩阵只声明到 3，V3 同时落在两个代次的范围内。各入口的行为见
+[`vibrator/README.md`](vibrator/README.md)。
+
+`audio/` 采用 V3：GSI（Android 16，`CP11.251209.009.A1`）的 audioserver 链接的是
+`android.hardware.audio.core-V3-ndk.so`，V4 新增的 `createMmapBuffer` 在 GSI 侧没有，链接
+V4 时 HAL 无法启动。两族的类型与主版本要一致，两份可执行文件一起编译、一起安装，见
+[`audio/README.md`](audio/README.md)。
+
+`media.c2` 用 HIDL 1.2 是已知的矩阵外偏差，有三处：
+
+- 日期命名的矩阵（202404、202504、202604）只列 AIDL 形态的
+  `android.hardware.media.c2`（V1），HIDL 条目只保留在旧的数字级别矩阵（level 6、7、8）里。
+- 本设备的 vendor 清单不写 target-level（`../vendor/vendor-manifest.xml`），libvintf 按
+  最老设备处理，矩阵外的条目只记录差异，引导期的兼容性检查因此仍然通过。
+- 框架的 `IsCodec2AidlHalSelected()` 读 `media.c2.hal.selection`，缺省值为 `hidl`；
+  Android 17 的参考实现 `external/v4l2_codec2` 仍只提供 HIDL 1.2 的 store。
+
+偏差的完整说明写在 [`../vendor/vintf/android.hardware.media.c2.xml`](../vendor/vintf/android.hardware.media.c2.xml)
+的文件头与 [`video/PORTING.md`](video/PORTING.md)。
 
 ## 移植自 gaokun3-dev 的三条补丁
 
 `video/components/` 里有三条补丁移植自 [gaokun3-dev/gaokun-android](https://github.com/gaokun3-dev/gaokun-android)
-（项目许可证 `GPL-3.0-or-later`，其中内核补丁为 `GPL-2.0-only`）：
+（项目许可证 `GPL-3.0-or-later`，其中内核补丁为 `GPL-2.0-only`）。每条要解决的问题与
+实现方式见 [`video/PORTING.md`](video/PORTING.md)，这里只列落点：
 
 | 上游补丁 | 落点 |
 |:--|:--|
-| `v4l2-codec2/0005` HEVC 的 CSD 并进第一帧 | `components/DecodeComponent.cpp` 的 `processCSDWork()` 与 `mergePendingCSD()` |
-| `v4l2-codec2/0006` GRALLOC 输出块按 dmabuf inode 取编号 | `components/VideoFramePool.cpp` 的 `getBufferIdFromGraphicBlock()` |
-| `v4l2-codec2/0015` 分辨率变化后回写画面尺寸 | `components/DecodeInterface.cpp` 的 `updatePictureSize()` |
+| `v4l2-codec2/0005` HEVC 的 CSD 并进第一帧 | `video/components/DecodeComponent.cpp` 的 `processCSDWork()` 与 `mergePendingCSD()` |
+| `v4l2-codec2/0006` GRALLOC 输出块按 dmabuf inode 编号 | `video/components/VideoFramePool.cpp` 的 `getBufferIdFromGraphicBlock()` |
+| `v4l2-codec2/0015` 分辨率变化后回写画面尺寸 | `video/components/DecodeInterface.cpp` 的 `updatePictureSize()` |
 
 `v4l2-codec2/0001`、`0002` 的做法在本仓库另行实现（`V4L2Queue::setFormat()` 沿用
 驱动当前格式、`getFormat()` 退回 `S_FMT` 的结果）。

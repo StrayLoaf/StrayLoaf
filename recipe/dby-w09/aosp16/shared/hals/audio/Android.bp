@@ -1,8 +1,8 @@
 // DBY-W09 的音频 HAL（android.hardware.audio.core IModule/default）。
 //
 // 源码是 AOSP 的 hardware/interfaces/audio/aidl/default 的复刻，设备化改动写在
-// 各自文件头部的 [AoLoA] 注释里。这份文件在构建时被 scripts/build-audio-hal.sh
-// 复制进 AOSP 树的 device/loaf/audio-hal/，由 soong 编译；模块名因此加了 dby
+// 各自文件头部的 [AoLoA] 注释里。配方把本目录铺到 AOSP 树的
+// device/strayloaf/dby-w09/hals/audio，由 soong 编译；模块名因此加了 dby
 // 前缀，避免与树里同名的参考实现模块冲突。
 //
 // 只用冻结的接口版本 V3：GSI（Android 16，CP11.251209.009.A1）的 audioserver
@@ -12,6 +12,7 @@
 cc_defaults {
     name: "dbyaudio_service_defaults",
     vendor: true,
+    cpp_std: "gnu++20",
     cflags: [
         "-DBACKEND_NDK",
         "-Wall",
@@ -135,6 +136,7 @@ cc_binary {
 cc_defaults {
     name: "dbyaudio_effect_defaults",
     vendor: true,
+    cpp_std: "gnu++20",
     cflags: [
         "-DBACKEND_NDK",
         "-Wall",

@@ -2,7 +2,7 @@
 /*
  * qtee-smoke：/dev/qseecom 的原始请求探针。
  *
- * 目的不是实现 TA 协议，而是把「命令字 + 参数」原样交给 TA，观察两件事：
+ * 目的在于把「命令字 + 参数」原样交给 TA，观察两件事：
  *   1. TA 是否接受某个命令，应答头几个字是什么；
  *   2. TA 在处理过程中是否通过监听者机制向用户态要安全存储服务（ssd/rpmb）。
  *
@@ -11,34 +11,34 @@
  *     Android 用户空间、SELinux 与 adbd，改探测脚本只需重打包 FIT，一次往返
  *     一两分钟。这种方式下没有人调用 init 的 LoadKernelModules()，UFS 又是
  *     模块，因此探针自己按 modules.load 装载一遍，见 modprobe.c。日志写
- *     /dev/kmsg，由 rawdump_log 落到 rawdump 分区。
- *   - 在已启动的终端里直接执行：DEV_QSEECOM 可用时即可，不挂载任何东西。
+ *     /dev/kmsg，由 rawdump_log 写入 rawdump 分区。
+ *   - 在已启动的终端里直接执行：DEV_QSEECOM 可用时即可，不挂载任何文件系统。
  *
  * 探测脚本（默认 /qtee-cmds.txt，可用 --script 指定）每行一条：
  *
- *   app <名字>                               按名字查 app id
+ *   app <名字>                               按名字查询 app id
  *   listener <id> [sb大小] [observe|ssd-ro:<设备>|ssd-rw:<设备>]
  *                                            注册监听者，默认 20480 字节、只观察
  *   probe <名字> <十六进制字...>             发送一次请求，字按小端字节序发出
  *   raw <名字> <十六进制字节串>             发送一次请求，两字符一字节，字数不限
- *   sweep <版本表> : <补丁表>                按网格试 0x116 配置，值用十进制或 0x 前缀
- *   prngclk on|off|status                    让 HLOS 持有或放开 PRNG 的 AHB 时钟，
- *                                            并打回时钟与 PRNG 状态寄存器
- *   clk                                      只打 clk_summary 里 PRNG/CE 相关行，
- *                                            不取时钟句柄，用来对照句柄本身的影响
- *   mmio read <地址>...                      经 /dev/mem 读物理地址，十六进制
- *   mmio write|or|and <地址> <值>            写、置位、清位，先读回旧值再写
+ *   sweep <版本表> : <补丁表>                按网格尝试 0x116 配置，值用十进制或 0x 前缀
+ *   prngclk on|off|status                    让 HLOS 持有或释放 PRNG 的 AHB 时钟，
+ *                                            并返回时钟与 PRNG 状态寄存器
+ *   clk                                      只输出 clk_summary 里 PRNG/CE 相关行，
+ *                                            不获取时钟句柄，用来对照句柄本身的影响
+ *   mmio read <地址>...                      经 /dev/mem 读取物理地址，十六进制
+ *   mmio write|or|and <地址> <值>            写、置位、清位，先读回旧值再写入
  *   ls <目录> [筛选词]                       列出目录项，可选按子串过滤
- *   cat <文件>                               逐行打出文本文件内容
- *   link <路径>                              打出一符号链接的目标
+ *   cat <文件>                               逐行输出文本文件内容
+ *   link <路径>                              输出符号链接的目标
  *   action halt|poweroff|reboot|exec-init    探测结束后的动作，默认 halt
  *
- * probe 的字列表里可以写 ?v 与 ?p，分别取 sweep 命中的版本号与补丁级别；没有
+ * probe 的字列表里可以写 ?v 与 ?p，分别引用 sweep 命中的版本号与补丁级别；没有
  * 命中时这两项按 0 发出。
  *
- * 监听者默认只把请求打进日志。ssd-ro / ssd-rw 按 libssd 的帧格式访问 ssd 分区
- * 开头的 8 KiB（0x202 读、0x203 写）；只读模式下写请求按失败回。开放写之前
- * 先跑 just backup-ssd 留一份分区镜像，试错之后可以 edl w ssd 原样写回。
+ * 监听者默认只把请求写入日志。ssd-ro / ssd-rw 按 libssd 的帧格式访问 ssd 分区
+ * 开头的 8 KiB（0x202 读、0x203 写）；只读模式下写请求按失败应答。开放写之前
+ * 先执行 just backup-ssd 留一份分区镜像，试错之后可以 edl w ssd 原样写回。
  */
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -70,15 +70,15 @@
 #define RSP_MAX (64 * 1024)
 #define LISTENER_MAX 16
 #define SSD_SECTOR 0x2000 /* libssd 固定读写的分区长度：8 KiB */
-/* TZ 日志缓冲的上限：旧版 1 MiB、新版 128 KiB，按大的取 */
+/* TZ 日志缓冲的上限：旧版 1 MiB、新版 128 KiB，按较大者取值 */
 #define TZLOG_MAX (1024 * 1024)
 /* 可打印片段的最短长度，用来滤掉二进制区的单字节碎片 */
 #define TZLOG_MIN_RUN 5
 
 enum listener_mode {
 	LISTENER_OBSERVE,
-	LISTENER_SSD_RO, /* 只应答读请求，写请求按失败回 */
-	LISTENER_SSD_RW, /* 读写都落地到分区 */
+	LISTENER_SSD_RO, /* 只应答读请求，写请求按失败应答 */
+	LISTENER_SSD_RW, /* 读写都写入分区 */
 };
 
 struct listener {
@@ -100,7 +100,7 @@ struct probe_ctx {
 
 static int kmsg_fd = -1;
 static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
-/* 只解析脚本、打出将要发送的字节，不碰 /dev/qseecom；主机上验证脚本用 */
+/* 只解析脚本、输出将要发送的字节，不访问 /dev/qseecom；主机上验证脚本用 */
 static bool dry_run;
 
 /* sweep 命中的配置值：0x116 一旦被接受，后续请求直接引用这两个数 */
@@ -150,8 +150,8 @@ static void wr32(uint8_t *p, uint32_t v)
 }
 
 /*
- * 把一段缓冲区按 32 位字打进日志。max_words 限制篇幅：应答缓冲区整块是 64 KiB，
- * 全打会把内核环形缓冲区冲掉，只看有意义的头部。
+ * 把一段缓冲区按 32 位字写入日志。max_words 限制篇幅：应答缓冲区整块是 64 KiB，
+ * 全部输出会占满内核环形缓冲区，因此只输出有意义的头部。
  */
 static void log_words(const char *label, const uint8_t *buf, uint32_t len,
 		      uint32_t max_words)
@@ -176,9 +176,9 @@ static void log_words(const char *label, const uint8_t *buf, uint32_t len,
 /*
  * SSD 监听者：按 libssd 的帧格式应答。请求为 {cmd, ?} 加 8 KiB 数据，0x202 读、
  * 0x203 写；分区只有一个 8 KiB 块，偏移恒为 0。应答为 {cmd, 0, 长度} 加数据，
- * 出错时第二个字放 libssd 用的错误码（读 3、写 2）。
+ * 出错时第二个字写入 libssd 用的错误码（读 3、写 2）。
  *
- * 写方向默认不开放：只读模式（ssd-ro）下写请求按失败回。开放写之前先跑
+ * 写方向默认不开放：只读模式（ssd-ro）下写请求按失败应答。开放写之前先执行
  * just backup-ssd，协议试错之后可以 edl w ssd 原样写回。
  */
 static bool serve_ssd(struct listener *lstnr, const uint8_t *req,
@@ -204,7 +204,7 @@ static bool serve_ssd(struct listener *lstnr, const uint8_t *req,
 		return false;
 	}
 
-	/* 首阶段没有 ueventd，分区节点得自己造；失败仍去试 open */
+	/* 首阶段没有 ueventd，分区节点需要自行创建；失败后仍尝试 open */
 	devnode_ensure(lstnr->ssd_path);
 	fd = open(lstnr->ssd_path, (is_write ? O_RDWR : O_RDONLY) | O_CLOEXEC);
 	if (fd < 0) {
@@ -223,7 +223,7 @@ static bool serve_ssd(struct listener *lstnr, const uint8_t *req,
 			close(fd);
 			return false;
 		}
-		/* 回读核对，确认 TA 看到的是它自己写下去的内容 */
+		/* 回读核对，确认 TA 读取到的是它自己写入的内容 */
 		got = pread(fd, check_buf, SSD_SECTOR, 0);
 		if (got != SSD_SECTOR || memcmp(check_buf, write_buf, SSD_SECTOR)) {
 			klogf("listener %u: ssd 回读与写入不一致", lstnr->id);
@@ -246,7 +246,7 @@ static bool serve_ssd(struct listener *lstnr, const uint8_t *req,
 	}
 	close(fd);
 
-	memcpy(rsp, req, 4); /* 原样回命令字 */
+	memcpy(rsp, req, 4); /* 原样返回命令字 */
 	wr32(rsp + 4, 0);
 	if (is_write)
 		*rsp_len = 12;
@@ -320,7 +320,7 @@ static int hex_words(const char *text, uint8_t *buf, uint32_t cap,
 		char *end = NULL;
 		unsigned long v;
 
-		/* ?v / ?p 取 sweep 命中的版本号与补丁级别 */
+		/* ?v / ?p 引用 sweep 命中的版本号与补丁级别 */
 		if (!strcmp(tok, "?v") || !strcmp(tok, "?p")) {
 			v = tok[1] == 'v' ? swept_os_version : swept_patch_level;
 		} else {

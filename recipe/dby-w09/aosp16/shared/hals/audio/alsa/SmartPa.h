@@ -16,13 +16,13 @@
 
 // [AoLoA] 四颗 TFA9874 扬声器功放的上电与槽位。
 //
-// 功放不在 ALSA 与 AIDL 的流模型里：芯片要在 TDM 时钟起来之后才保持上电
-// （AMPE 位），播放停下后要断电，槽位要随屏幕朝向改写 0x26。LoA 用
-// loaf-smartpa.py 做这三件事，这里搬进 HAL，判据与寄存器语义完全一致：
+// 功放不在 ALSA 与 AIDL 的流模型里：芯片要在 TDM 时钟运行之后才保持上电
+// （AMPE 位），播放停止后要断电，槽位要随屏幕朝向改写 0x26。LoA 用
+// loaf-smartpa.py 执行这三项操作，此处移入 HAL，判据与寄存器语义完全一致：
 //
-// - 上电时机：播放流送出第一帧之后（PCM 进入 RUNNING，TDM 时钟已在跑）。
-//   在此之前写 POWER_ON_L，芯片在下一次读取时就把 AMPE 清掉。
-// - 停机：最后一帧之后等半秒再断电，短的间歇不来回断电。
+// - 上电时机：播放流送出第一帧之后（PCM 进入 RUNNING，TDM 时钟已在运行）。
+//   在此之前写 POWER_ON_L，芯片在下一次读取时就会清掉 AMPE。
+// - 停机：最后一帧之后等待半秒再断电，短的间歇保持上电。
 // - 槽位：0x26 的 TDMSPKS 与 TDMDCS 两个字段，按内容朝向改写，其余位保留。
 //   两个字段取同一个槽时会报 TDMLUTER 并停掉扬声器输出。
 //
@@ -46,15 +46,15 @@ class SmartPa {
   public:
     static SmartPa& instance();
 
-    // 播放流送出第一帧后调用，只记时间戳：上电、监控与断电都在工作线程里做，
-    // 音频线程不做 I2C 访问。
+    // 播放流送出第一帧后调用，只记录时间戳：上电、监控与断电都在工作线程内
+    // 完成，音频线程不执行 I2C 访问。
     void notifyPlaybackRunning();
 
     // IModule::updateScreenRotation 的度数，取值 0、90、180、270。
     void notifyRotation(int degrees);
 
   private:
-    // 配置里的一行：mask 为 0 的行只带延时，不写寄存器。
+    // 配置里的一行：mask 为 0 的行只带延时，跳过寄存器写入。
     struct Row {
         uint8_t reg;
         uint16_t mask;
@@ -63,7 +63,7 @@ class SmartPa {
     };
     using Scene = std::vector<Row>;
 
-    // 每颗芯片要的三段场景，顺序与 kSceneNames 一致。
+    // 每颗芯片使用的三段场景，顺序与 kSceneNames 一致。
     static constexpr size_t kSceneIni = 0;
     static constexpr size_t kSceneOn = 1;
     static constexpr size_t kSceneOff = 2;
@@ -71,7 +71,7 @@ class SmartPa {
     SmartPa();
     ~SmartPa();
 
-    void prepare();  // 读配置、开总线，失败时只告警并停用功放
+    void prepare();  // 读取配置、打开总线，失败时只记录告警并停用功放
     void workerLoop();
     void powerOn();
     void powerOff();
@@ -82,10 +82,10 @@ class SmartPa {
     void write16(size_t chip, uint8_t reg, uint16_t value);
 
     std::thread mWorker;
-    std::mutex mMutex;  // 保护 I2C 访问与下面几个状态
+    std::mutex mMutex;  // 保护 I2C 访问与以下状态
     std::condition_variable mWake;
 
-    // 最后一次成功写出音频的时刻，steady_clock 的纳秒计数；0 表示还没出过声。
+    // 最后一次成功写出音频的时刻，steady_clock 的纳秒计数；0 表示尚未出声。
     std::atomic<int64_t> mLastRunningNs{0};
     std::atomic<bool> mStop{false};
 

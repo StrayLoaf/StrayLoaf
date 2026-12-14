@@ -28,12 +28,9 @@
 /** Default name of effect configuration file. */
 static const char* kDefaultConfigName = "audio_effects_config.xml";
 
-// [AoLoA] 上游这个文件是给 APEX 里的 effect 服务用的，配置路径先问 AApexInfo
-// 再去 /apex/<名字>/etc；本机是 vendor 二进制，没有那个 APEX，也链不上
-// libapexsupport，所以直接按配置文件的搜索顺序找。
-//
-// #include <android/apexsupport.h>
-//
+// [AoLoA] 上游这份入口面向 APEX 内的 effect 服务，配置路径先经 AApexInfo
+// 查询，再在 /apex/<名字>/etc 下查找；本机构建 vendor 二进制，缺少 APEX
+// 环境且无法链接 libapexsupport，因此沿用配置文件的默认搜索顺序。
 static inline std::string config_file_path() {
     return android::audio_find_readable_configuration_file(kDefaultConfigName);
 }

@@ -2,10 +2,10 @@
 /*
  * DBY-W09 的 vendor WiFi HAL：legacy wifi_hal 的函数表。
  *
- * 为什么自己写这一份：AOSP 的 libwifi-hal 只自带 fallback 表（init_wifi_vendor_hal_func_table
- * 返回 NOT_SUPPORTED），qcacld 的实现要 qcacld 的头文件与 vendor 命令，而本机无线走
- * mainline 的 ath11k。AIDL 的 android.hardware.wifi-service 在发现链接进来的表不可用
- * 时，会去 /vendor/etc/wifi/vendor_hals/*.xml 里找动态加载的库里找
+ * 自写这份实现的动机：AOSP 的 libwifi-hal 只自带 fallback 表（init_wifi_vendor_hal_func_table
+ * 返回 NOT_SUPPORTED），qcacld 的实现需要 qcacld 的头文件与 vendor 命令，而本机无线
+ * 使用 mainline 的 ath11k。AIDL 的 android.hardware.wifi-service 在发现链接进来的表
+ * 不可用时，会在 /vendor/etc/wifi/vendor_hals/*.xml 列出的动态加载库里查找
  * init_wifi_vendor_hal_func_table，本库就是那个入口。
  *
  * 实现范围只到 STA 所需：接口枚举、特性位、管制域、通道表。扫描、关联、密钥、
@@ -51,7 +51,7 @@ struct iface {
 
 struct hal {
 	struct nl80211 nl;
-	/* 停止事件循环用：poll 同时看这两个 fd，写一个字节即退出。 */
+	/* 停止事件循环用：poll 同时监听这两个 fd，写一个字节即退出。 */
 	int stop_fd[2];
 	pthread_mutex_t lock;
 	pthread_cond_t loop_done_cv;
@@ -195,8 +195,8 @@ static void do_cleanup(wifi_handle handle, wifi_cleaned_up_handler handler)
 	if (hal == NULL) {
 		return;
 	}
-	/* 先让 wifi_event_loop() 退出再拆 socket：AIDL 层的 stop 在事件循环返回之后
-	 * 才把等待条件置位，这里反过来的顺序会让两边对不上。 */
+	/* 先让 wifi_event_loop() 退出再关闭 socket：AIDL 层的 stop 在事件循环返回之后
+	 * 才把等待条件置位，顺序颠倒会让两侧状态不一致。 */
 	bool running;
 	pthread_mutex_lock(&hal->lock);
 	running = hal->loop_running && !hal->loop_done;
@@ -257,7 +257,7 @@ static void do_event_loop(wifi_handle handle)
 			break;
 		}
 		if ((fds[0].revents & (POLLIN | POLLERR)) != 0) {
-			/* 本 HAL 不订阅事件，收到报文时读掉即可。 */
+			/* 本 HAL 不订阅事件，收到报文时读取并丢弃即可。 */
 			rc = nl_recvmsgs_default(hal->nl.sock);
 	}
 
@@ -288,7 +288,7 @@ static wifi_error do_get_feature_set(wifi_interface_handle handle, feature_set *
 		return WIFI_ERROR_INVALID_ARGS;
 	}
 	/* 只有 STA 的物理接口：基础模式与 5G。P2P、NAN、RTT、APF 一类都不声明，
-	 * 框架侧按特性位关掉对应功能。 */
+	 * 框架侧按特性位关闭对应功能。 */
 	*set = WIFI_FEATURE_INFRA | WIFI_FEATURE_INFRA_5G;
 	return WIFI_SUCCESS;
 }
@@ -330,7 +330,7 @@ static wifi_error do_set_country_code(wifi_interface_handle iface,
 	if (entry == NULL || country_code == NULL || strlen(country_code) != 2) {
 		return WIFI_ERROR_INVALID_ARGS;
 	}
-	/* 接口本身不参与管制域设置，从接口的 back pointer 拿到 HAL 的 nl80211
+	/* 接口本身不参与管制域设置，从接口的 back pointer 取得 HAL 的 nl80211
 	 * socket。 */
 	struct hal *hal = entry->hal;
 	if (hal == NULL) {
@@ -384,8 +384,8 @@ static wifi_error do_get_driver_version(wifi_interface_handle iface, char *buffe
 	return WIFI_SUCCESS;
 }
 
-/* init_wifi_vendor_hal_func_table 由 AIDL 层动态加载本库后调用。stub 表已经给
- * 全部函数指针填过 NOT_SUPPORTED 的实现，这里只覆盖本机支持的部分。 */
+/* init_wifi_vendor_hal_func_table 由 AIDL 层动态加载本库后调用。stub 表已经为
+ * 全部函数指针写入 NOT_SUPPORTED 的实现，这里只覆盖本机支持的部分。 */
 wifi_error init_wifi_vendor_hal_func_table(wifi_hal_fn *fn)
 {
 	if (fn == NULL) {

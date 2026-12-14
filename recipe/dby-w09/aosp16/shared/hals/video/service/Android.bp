@@ -18,6 +18,7 @@ cc_defaults {
         "libcodec2-hidl-defaults",
     ],
     vendor: true,
+    cpp_std: "gnu++20",
     relative_install_path: "hw",
 
     srcs: [

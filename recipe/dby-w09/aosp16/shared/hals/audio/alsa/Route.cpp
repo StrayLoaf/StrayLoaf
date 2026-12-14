@@ -47,8 +47,8 @@ constexpr Control kPlaybackDisable[] = {
         {"PRIMARY_TDM_RX_0 Audio Mixer MultiMedia1", 0, 0, nullptr},
 };
 
-// 四路模拟麦：ADC1 用默认的 INP1，ADC2..4 的 MUX 切到 INP3、INP4、INP5；
-// DEC0..3 取 SWR_MIC，再经 TX_AIF1_CAP Mixer 进 TX_CODEC_DMA_TX_3。
+// 四路模拟麦：ADC1 用默认的 INP1，ADC2..4 的 MUX 切换到 INP3、INP4、INP5；
+// DEC0..3 选择 SWR_MIC，再经 TX_AIF1_CAP Mixer 进入 TX_CODEC_DMA_TX_3。
 constexpr Control kCaptureEnable[] = {
         {"ADC2 MUX", 1, 0, "INP3"},
         {"ADC3 MUX", 1, 0, "INP4"},
@@ -91,8 +91,8 @@ constexpr Control kCaptureDisable[] = {
         {"ADC4 Switch", 0, 0, nullptr},
 };
 
-// 逐条设置。控件缺席时只告警：内核的路由表随补丁版本略有差异，缺一条
-// 不应该把整条流拦下来，实机上按日志补齐。
+// 逐条设置。控件缺席时只记录告警：内核的路由表随补丁版本略有差异，缺少
+// 单条控件不应终止整条流的打开，实机上按日志补齐。
 bool applyControls(struct mixer* mixer, const Control* controls, size_t count) {
     bool allOk = true;
     for (size_t i = 0; i < count; ++i) {

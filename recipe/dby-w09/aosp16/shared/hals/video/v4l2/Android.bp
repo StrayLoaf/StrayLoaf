@@ -10,6 +10,7 @@ package {
 cc_library {
     name: "libdby_v4l2_codec2_v4l2",
     vendor: true,
+    cpp_std: "gnu++20",
 
     defaults: [
         "libcodec2-hidl-defaults",

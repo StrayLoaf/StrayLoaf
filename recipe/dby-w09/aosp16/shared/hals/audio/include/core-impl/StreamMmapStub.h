@@ -99,8 +99,8 @@ class StreamMmapStub : public StreamCommonImpl, public DriverMmapStubImpl {
                                            std::vector<VendorParameter>* _aidl_return) override;
     ndk::ScopedAStatus setVendorParameters(const std::vector<VendorParameter>& in_parameters,
                                            bool in_async) override;
-    // [AoLoA] AIDL V3 的 IStreamCommon 没有 createMmapBuffer 方法（V4 才加），这里
-    // 保留为普通成员，只给下面的 vendor parameter 用，不能标 override。
+    // [AoLoA] AIDL V3 的 IStreamCommon 没有 createMmapBuffer 方法（V4 才加入），
+    // 这里保留为普通成员，仅供下方 vendor parameter 使用，无法标记 override。
     ndk::ScopedAStatus createMmapBuffer(MmapBufferDescriptor* _aidl_return);
 
   private:

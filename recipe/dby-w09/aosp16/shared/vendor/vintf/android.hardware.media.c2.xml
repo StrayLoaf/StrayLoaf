@@ -1,6 +1,20 @@
 <manifest version="1.0" type="device">
     <!-- HIDL 形态的 Codec2 store。框架在 media.c2.hal.selection 默认为 hidl 时
-         枚举 hwservicemanager 里的 IComponentStore 实例，本服务注册为 default。 -->
+         枚举 hwservicemanager 里的 IComponentStore 实例，本服务注册为 default。
+
+         这条条目落在兼容矩阵之外，是有意保留的偏差：日期命名的框架矩阵
+         （202404、202504、202604）只列 AIDL 形态的
+         android.hardware.media.c2，HIDL 条目只保留在旧的数字级别矩阵
+         （level 6、7、8）里。设备清单因此声明了一个当前框架矩阵没有的 HAL。
+         之所以还能通过引导期的兼容性检查：本设备的清单不写 target-level
+         （见 ../vendor-manifest.xml），libvintf 按最老设备处理，对矩阵外的
+         条目只记录差异。
+
+         保留 HIDL 的理由：框架的 IsCodec2AidlHalSelected() 读
+         media.c2.hal.selection，缺省值为 hidl；Android 17 的参考实现
+         external/v4l2_codec2 仍只提供 HIDL 1.2 的 store。本机沿用同一份实现，
+         换成 AIDL 需要另写一个 IComponentStore，等框架侧切换到 AIDL 再处理。
+         矩阵外偏差的来龙去脉见 ../../hals/video/PORTING.md。 -->
     <hal format="hidl">
         <name>android.hardware.media.c2</name>
         <transport>hwbinder</transport>

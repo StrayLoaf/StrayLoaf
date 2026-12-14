@@ -54,19 +54,19 @@ constexpr char kSceneNames[kSceneCount][12] = {"INIT_CHIP", "POWER_ON_L", "POWER
 constexpr uint8_t kRegDeviceId = 0x03;
 constexpr uint16_t kDeviceId = 0x0c74;
 
-// 0x00 的 bit3 是 AMPE（功放使能后的标志位）。TDM 时钟一断，芯片自己退出
-// 上电状态并清掉这一位，因此播放期间要盯着它，掉了就重新上电。
+// 0x00 的 bit3 是 AMPE（功放使能后的标志位）。TDM 时钟中断后，芯片自行退出
+// 上电状态并清掉这一位，因此播放期间要持续检查该位，清零时重新上电。
 constexpr uint8_t kRegStatus = 0x00;
 constexpr uint16_t kAmpeMask = 0x0008;
 
 // 0x26 的低 3 位是扬声器槽位（TFA9874_BF_TDMSPKS），bit4 至 bit6 是 DCDC
 // 槽位（TFA9874_BF_TDMDCS）。两个字段取同一个槽时报 TDMLUTER 并停掉扬声器
-// 输出，因此改写槽位时必须同时给出一个不同的 DCDC 槽位。
+// 输出，因此改写槽位时要同时给出一个不同的 DCDC 槽位。
 constexpr uint8_t kRegTdmSlots = 0x26;
 constexpr uint16_t kSlotMask = 0x0077;
 
 // 0x53 至 0xc4 一带的模拟与校准寄存器受 KEY1 保护。配置里把解锁行写成固定值
-// 0x005a，直接写不进去：芯片要求 KEY1 = 读回 0xfb ^ 0x5a（NXP 驱动
+// 0x005a，该值直接写入无效：芯片要求 KEY1 = 读回 0xfb ^ 0x5a（NXP 驱动
 // tfa9874_specific() 的做法）。0x0f 写 0x5a6b 之后 0xa0 与 0xa1 可写，
 // KEY2 取固定值 0x5a。
 constexpr uint8_t kRegKey1 = 0xa0;
@@ -81,7 +81,7 @@ bool writeVerifySkipped(uint8_t reg) {
     return reg == 0x00 || reg == 0x10 || reg == 0x44;
 }
 
-// 停声之后保持上电的时长：短的间歇（按键音、通知音之间）不必来回断电上电。
+// 停声之后保持上电的时长：短的间歇（按键音、通知音之间）保持上电即可。
 constexpr auto kPowerOffDelay = std::chrono::milliseconds(500);
 // 工作线程的轮询间隔，也是槽位改写与 AMPE 检查的响应上限。
 constexpr auto kPollInterval = std::chrono::milliseconds(100);
@@ -92,8 +92,8 @@ constexpr auto kAmpeCheckInterval = std::chrono::milliseconds(500);
 // amp1 左下、amp2 右上、amp3 右下。
 //
 // 四张表按「内容上方在竖屏坐标系里指向哪一边」命名。取值来自 LoA：
-// right 是实机听感校准过的，另三张由同一套几何关系推得（内容左方为左，
-// 四个声道依次落到对应的物理角落）。实机上用四路回采逐面向核对。
+// right 是实机听感校准过的，另三张由同一套几何关系推导得出（内容左方为左，
+// 四个声道依次对应各自的物理角落）。实机上用四路回采逐面向核对。
 constexpr int kSlotsUp[kChipCount] = {0, 2, 1, 3};
 constexpr int kSlotsRight[kChipCount] = {2, 3, 0, 1};
 constexpr int kSlotsLeft[kChipCount] = {1, 0, 3, 2};
@@ -102,16 +102,16 @@ constexpr int kSlotsDown[kChipCount] = {3, 1, 2, 0};
 // IModule::ScreenRotation 到上表的对应关系。DEG_0 是设备自然朝向，本机自然
 // 朝向是横屏（面板原生扫描方向是竖屏，ro.surface_flinger.
 // primary_display_orientation=ORIENTATION_90），DEG_0 时内容上方指向竖屏坐标
-// 的右方。此后每转 90 度，内容上方在竖屏坐标系里逆时针挪一格。
+// 的右方。此后每转 90 度，内容上方在竖屏坐标系里逆时针移动一格。
 constexpr const int* kSlotsByRotation[] = {kSlotsRight, kSlotsUp, kSlotsLeft, kSlotsDown};
 
 int dcdcSlotFor(int slot) {
     return slot == 3 ? 2 : 3;
 }
 
-// XML 的 VALUE 属性里夹着 # 注释，而 XML 规范会把属性值中的换行折成空格，
-// 照直解析会让一条注释吞掉后面整段寄存器表。先按行把 # 到行尾去掉，
-// 再交给 tinyxml2。
+// XML 的 VALUE 属性里带有 # 注释，而 XML 规范会把属性值中的换行折成空格，
+// 直接解析时一条注释会连同其后整段寄存器表一起丢失。先按行把 # 至行尾的
+// 内容去掉，再交给 tinyxml2。
 std::string stripHashComments(const std::string& text) {
     std::string out;
     out.reserve(text.size());
@@ -191,7 +191,7 @@ SmartPa::~SmartPa() {
     mStop = true;
     mWake.notify_all();
     if (mWorker.joinable()) mWorker.join();
-    // 进程退出时线程已经停了，这里直接下电，不再经过工作线程。
+    // 进程退出时工作线程已经终止，这里直接下电，不再经过工作线程。
     std::lock_guard lock(mMutex);
     if (mPowered) powerOff();
     if (mFd >= 0) close(mFd);
@@ -258,8 +258,8 @@ void SmartPa::prepare() {
 void SmartPa::notifyPlaybackRunning() {
     const int64_t now = std::chrono::steady_clock::now().time_since_epoch().count();
     const int64_t previous = mLastRunningNs.exchange(now);
-    // 只在「从静音转为出声」的那一次叫醒工作线程，让它马上上电；播放中的
-    // 每个周期只更新时间戳，不再多叫一次。
+    // 只在「从静音转为出声」的那一次唤醒工作线程，让它立即上电；播放中的
+    // 每个周期只更新时间戳。
     if (previous == 0 || now - previous >
                                  std::chrono::duration_cast<std::chrono::nanoseconds>(
                                          kPowerOffDelay)
@@ -318,7 +318,7 @@ void SmartPa::powerOn() {
         mInitialized = true;
     }
     for (size_t chip = 0; chip < kChipCount; ++chip) applyScene(chip, mScenes[chip][kSceneOn]);
-    // 2 号的 POWER_ON_L 自己也写 0x26，槽位修正必须排在它之后。
+    // 2 号的 POWER_ON_L 自己也写 0x26，槽位修正要排在它之后。
     applySlots(mRotation);
     mPowered = true;
     LOG(INFO) << "功放已上电，屏幕朝向 " << mRotation << " 度";
@@ -353,7 +353,7 @@ void SmartPa::applyScene(size_t chip, const Scene& scene) {
             continue;
         }
         if (row.reg == kRegKey1) {
-            // 配置里的 0xa0 行写的是固定值，芯片要求按 0xfb 现算。
+            // 配置里的 0xa0 行写的是固定值，芯片要求按 0xfb 读回值现场计算。
             write16(chip, kRegKey1, static_cast<uint16_t>(read16(chip, kRegKey1Source) ^ kKey1Xor));
             write16(chip, kRegKey2, kKey2Value);
         } else {

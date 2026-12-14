@@ -236,10 +236,9 @@ ConversionResult<AudioDevice> createAudioDevice(
                                ? AudioDeviceAddress::make<AudioDeviceAddress::Tag::id>(
                                          xDevicePort.getAddress())
                                : AudioDeviceAddress{}};
-    // [AoLoA] IN_MICROPHONE 的默认地址 bottom 是上游「麦克风按位置寻址」的约定，
-    // 与本机策略里 CARD_<卡>_DEV_<PCM> 的 PCM 分配冲突：写出的地址会被覆盖成
-    // bottom，StreamPrimary::getCardAndDeviceId() 就解析不到该开的 PCM。只有策略
-    // 没写 address 时才使用默认值。
+    // [AoLoA] IN_MICROPHONE 的默认地址 bottom 是上游按麦克风位置寻址的约定，
+    // 与本机策略里 CARD_<卡>_DEV_<PCM> 的 PCM 分配冲突：地址被覆盖成 bottom 后，
+    // StreamPrimary::getCardAndDeviceId() 解析不到该开的 PCM。
     if (!xDevicePort.hasAddress()) {
         if (device.type.type == AudioDeviceType::IN_MICROPHONE &&
             device.type.connection.empty()) {

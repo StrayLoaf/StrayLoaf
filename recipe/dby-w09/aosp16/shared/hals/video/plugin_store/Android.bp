@@ -10,6 +10,7 @@ package {
 cc_library_shared {
     name: "libdby_c2plugin_store",
     vendor_available: true,
+    cpp_std: "gnu++20",
 
     defaults: [
         "libcodec2-impl-defaults",
