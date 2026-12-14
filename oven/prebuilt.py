@@ -11,7 +11,7 @@ from gloves.recipe import Recipe
 
 
 def require(recipe: Recipe, role: str, backend: str) -> str:
-    """读单元的预制来源串；未声明时终止。"""
+    """读取单元的预制来源串；未声明时终止。"""
     value = recipe.prebuilt_units().get(role)
     if not value:
         raise RecipeError(

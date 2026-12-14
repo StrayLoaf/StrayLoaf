@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """pantry 二进制材料：按配方声明的位置与步骤解出材料。
 
-pantry 存放设备分区、EDL 备份、官方 OTA、主机固件与普通文件。挑哪块材料、封装里哪个
-文件、切哪一段，皆由配方声明；材料目录里没有目标文件时在终端询问，脚本化运行用
+pantry 存放设备分区、EDL 备份、官方 OTA、主机固件与普通文件。采用哪块材料、封装里的哪个
+文件、切出哪一段，皆由配方声明；材料目录里没有目标文件时在终端询问，脚本化运行用
 ``--material <key>=<路径>`` 预置。
 """
 
@@ -71,7 +71,7 @@ class Destination:
 
 
 def destination(layout: Layout, recipe: Recipe, item: dict) -> Destination:
-    """解析条目的输出位置，并把越界写法挡在写入之前。"""
+    """解析条目的输出位置，越界写法在写入之前即被拒绝。"""
     raw = str(item.get("target") or item.get("id") or "").strip()
     if not raw:
         raise RecipeError("pantry 条目缺少 id 与 target，无从确定输出位置")
@@ -87,7 +87,7 @@ def destination(layout: Layout, recipe: Recipe, item: dict) -> Destination:
 def entry_destinations(layout: Layout, recipe: Recipe) -> dict[str, Path]:
     """显式写了 ``target`` 的条目的 id 到输出位置索引。
 
-    后续条目用 ``file:<id>`` 引用前一条时，pantry 根下的旧产物会抢在真正的输出前面被选中。
+    后续条目用 ``file:<id>`` 引用前一条时，pantry 根下的旧产物会先于真正的输出被选中。
     """
     index: dict[str, Path] = {}
     for item in recipe.inputs.get("pantry", []) or []:
@@ -106,7 +106,7 @@ def extract(
     materials: dict[str, Path] | None = None,
     entries: dict[str, Path] | None = None,
 ) -> Path:
-    """按步骤把材料抽成普通文件或一棵树，返回 workdir 内的结果或目标目录。"""
+    """按步骤从材料解出普通文件或一棵树，返回 workdir 内的结果或目标目录。"""
     workdir.mkdir(parents=True, exist_ok=True)
     current = _locate(layout, recipe, item, ui, materials or {}, entries or {})
     steps = item.get("steps", []) or []
@@ -393,7 +393,7 @@ def _roots(
     roots: list[Path] = []
     if materials and key in materials:
         roots.append(Path(materials[key]).expanduser())
-    # file: 与 archive: 先查已抓到的 blob，再查配方声明的目录与仓库根
+    # file: 与 archive: 先检索已抓取的 blob，再检索配方声明的目录与仓库根
     if key == "files":
         roots.append(layout.pantry_dir(recipe.device))
     declared = (recipe.inputs.get("material") or {}).get(key)
@@ -441,7 +441,7 @@ def _search(root: Path, name: str) -> Path | None:
 
 
 def _find_dir(layout: Layout, recipe: Recipe, name: str, materials: dict[str, Path] | None) -> Path:
-    """按 ``file:`` 的同一组目录找一棵树；目录缺失时直接终止，不再询问路径。"""
+    """按 ``file:`` 的同一组目录定位一棵树；目录缺失时直接终止，不再询问路径。"""
     candidate = Path(name).expanduser()
     if candidate.is_absolute() and candidate.is_dir():
         return candidate.resolve()
@@ -494,7 +494,7 @@ def _request_path(name: str, key: str, roots: list[Path], ui: Ui | None) -> Path
 
 
 def _sniff(path: Path) -> str:
-    """按内容识别材料类型，让配方只需写 file: 而不必关心包装。"""
+    """按内容识别材料类型，让配方只需写 file:，包装形式由识别结果决定。"""
     with path.open("rb") as handle:
         head = handle.read(8)
     if head[:2] == b"PK":
@@ -504,8 +504,8 @@ def _sniff(path: Path) -> str:
     if head[:6] in CPIO_MAGIC:
         # 未压缩的 cpio 交给 bsdtar 解出成员，与压缩 ramdisk 同一流程
         return "ramdisk"
-    # 分区镜像常以普通文件出现（从归档里解出的 system.img），按文件系统魔数认。
-    # 这一条要先于 tar 判定：ext4 的 uuid 字段偶尔在 257 字节处碰出 ustar，
+    # 分区镜像常以普通文件出现（从归档里解出的 system.img），按文件系统魔数判定。
+    # 这一条要先于 tar 判定：ext4 的 uuid 字段偶尔在 257 字节处与 ustar 特征重合，
     # tarfile.is_tarfile() 会把它当成归档
     if _fs_kind(path) is not None:
         return "image"
@@ -556,7 +556,7 @@ def _extract(
 def _archive_member(archive: Path, member: str, workdir: Path, item: dict) -> Path:
     """解出归档内的单个成员。
 
-    成员可能大到数 GB（OTA 里的分区镜像），按块写入目标文件，不整份读进内存。
+    成员可能大到数 GB（OTA 里的分区镜像），按块写入目标文件，不整份读入内存。
     """
     target = workdir / f"{item.get('id')}.member"
     if zipfile.is_zipfile(archive):
@@ -599,7 +599,10 @@ def _ramdisk_member(ramdisk: Path, member: str, workdir: Path, item: dict) -> Pa
 
 
 def _ota_partition(ota: Path, partition: str, workdir: Path, item: dict, ui: Ui) -> Path:
-    """OTA 材料解出分区镜像：zip 包先找 payload.bin，其次找现成分区镜像；非 zip 按 payload 处理。"""
+    """OTA 材料解出分区镜像：zip 包先查找 payload.bin，其次查找现成分区镜像。
+
+    非 zip 的输入按 payload 处理。
+    """
     if not zipfile.is_zipfile(ota):
         return _payload_partition(ota, partition, workdir, item, ui)
 
@@ -924,7 +927,7 @@ def _command(
 ) -> Blob:
     """执行主机脚本，设备特例留在 ``tools/host/``。
 
-    占位符：``{in}`` 当前材料、``{out}`` 输出路径、``{aux:<材料 id>}`` 已抓到的条目。
+    占位符：``{in}`` 当前材料、``{out}`` 输出路径、``{aux:<材料 id>}`` 已抓取的条目。
     """
     run = step.get("run")
     if not isinstance(run, list) or not run:

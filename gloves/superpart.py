@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """EDL 按 LBA 写入：整分区写、super 内部逻辑分区的局部写与 ESP 的差异写。
 
-逻辑分区在 super 内的起点由 liblp 元数据现读现算，写入之后整段回读比对。局部写要求
+逻辑分区在 super 内的起点由 liblp 元数据即时读取并推算，写入之后整段回读比对。局部写要求
 目标分区是单一连续 extent；三处单位不同，换算集中在 ``plan`` 一处。ESP 里的文件要在设备
 已有的 FAT32 上追加或更新，数据因此从设备读回、在本地组装、只把变更段写回去。
 """
@@ -82,7 +82,7 @@ class WritePlan:
 def parse_gpt(text: str) -> dict[str, GptEntry]:
     """解析 ``edl printgpt`` 的输出，按分区名索引。
 
-    只认带 ``edl`` 字样与 ``Parsing Lun`` 分节的行，工具的其余打印会随版本变化。
+    只匹配带 ``edl`` 字样与 ``Parsing Lun`` 分节的行，工具的其余打印会随版本变化。
     """
     entries: dict[str, GptEntry] = {}
     lun = 0

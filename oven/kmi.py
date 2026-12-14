@@ -15,7 +15,7 @@ SYMVERS_FIELD = 1
 
 
 def read_list(path: Path) -> set[str]:
-    """读一份符号表：段名与注释行跳过。"""
+    """读取一份符号表：段名与注释行跳过。"""
     symbols: set[str] = set()
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -26,7 +26,7 @@ def read_list(path: Path) -> set[str]:
 
 
 def read_exported(symvers: Path) -> set[str]:
-    """读 Module.symvers 里的导出符号名。"""
+    """读取 Module.symvers 里的导出符号名。"""
     exported: set[str] = set()
     for line in symvers.read_text(encoding="utf-8").splitlines():
         fields = line.split("\t")

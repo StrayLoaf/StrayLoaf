@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """串口传输层：候选端口枚举、raw 打开、按条件收集输出与交互会话。
 
-`gloves console` 的底层。这里不做终端交互：调用方给出命令与停止条件，模块负责在
-raw 模式下收发字节。设备侧把控制台内容写成 ANSI 字节流，主机因此只做透明搬运，
-不做行编辑、回显与换行转换；`session` 只把本机终端与串口对接，`exec_framed`
+`gloves console` 的底层。这里不处理终端交互：调用方给出命令与停止条件，模块负责在
+raw 模式下收发字节。设备侧把控制台内容写成 ANSI 字节流，主机因此只负责透明搬运，
+不处理行编辑、回显与换行转换；`session` 只把本机终端与串口对接，`exec_framed`
 负责把回显、提示符与结束标记从会话记录里拆开。
 
 端口不按厂商 ID 识别：`/dev/serial/by-id` 给出稳定别名，`ttyACM*` 与 `ttyUSB*`
@@ -32,7 +32,7 @@ SETTLE = 0.2
 SLICE = 0.05
 # Shell 的提示符：缺省是 "Shell> "，cd 之后变成 "FS0:\> "，按行首的相对形态匹配
 PROMPT = re.compile(r"(?:^|[\r\n])(?:Shell|[A-Za-z0-9]+:[^\r\n>]*)> ?")
-# 结束标记：命令跑完之后由 Shell 自己打印 lasterror 的十六进制值
+# 结束标记：命令运行完毕后由 Shell 自己打印 lasterror 的十六进制值
 MARKER = "__GLOVES_RC__"
 STATUS = re.compile(MARKER + r"(0x[0-9A-Fa-f]+)")
 # ANSI 控制序列：Shell 的行编辑逐字符重画，回显里夹着光标定位
@@ -143,7 +143,7 @@ def set_raw(fd: int) -> list:
     cc[termios.VMIN] = 0
     cc[termios.VTIME] = 0
     termios.tcsetattr(fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc])
-    # 明确拉起 DTR/RTS：设备侧按主机的 DTR 判断是否接管控制台，部分驱动在
+    # 明确置位 DTR/RTS：设备侧按主机的 DTR 判断是否接管控制台，部分驱动在
     # CLOCAL 下打开端口时不会自动置位，不能把门控建立在驱动的默认行为上。
     # pty 与没有调制解调器线的串口不支持这两个控制请求，保持打开状态即可。
     with contextlib.suppress(OSError):
@@ -277,7 +277,7 @@ def exec_command(fd: int, command: str, *, expect: str | None, timeout: float) -
 
 
 def await_prompt(fd: int, timeout: float) -> bool:
-    """发送回车并等到 Shell 重新打出提示符，设备侧还没有 Shell 时返回 False。
+    """发送回车并等待 Shell 重新给出提示符，设备侧还没有 Shell 时返回 False。
 
     回车既是唤醒也是探测：Shell 在提示符处收到空行会立刻重画一次提示符；Shell 忙或
     不在时只能等到超时。调用方据此在发送命令之前判定通道是否可用。
@@ -303,7 +303,7 @@ def exec_framed(fd: int, command: str, timeout: float) -> Executed:
 
     结束标记带在第二条命令行上：Shell 执行完第一条命令之后才读它，``%lasterror%``
     因此在那一刻展开成前一条命令的状态。标记与命令一起先写出去，设备侧在命令执行
-    期间不会读输入，只要两行合计不超出口缓冲就能赶上本轮。
+    期间不会读取输入，只要两行合计不超出口缓冲就能赶上本轮。
     """
     write_all(fd, (command + "\r").encode())
     write_all(fd, (f"echo {MARKER}%lasterror%\r").encode())
@@ -343,8 +343,8 @@ def clean_transcript(text: str, command: str) -> str:
 def session(fd: int, stdin: int = 0, stdout: int = 1) -> None:
     """把本机终端与串口对接，直到按下 Ctrl-] 或任一侧断开。
 
-    本机终端切到 raw：回车、退格、Ctrl-C 一律原样交给设备侧，Shell 自己负责行编辑
-    与中断。退出时恢复终端属性，调用方因此不必关心异常路径。
+    本机终端切到 raw：回车、退格、Ctrl-C 全部原样交给设备侧，Shell 自己负责行编辑
+    与中断。退出时恢复终端属性，异常路径同样得到处理。
     """
     interactive = os.isatty(stdin)
     attrs = termios.tcgetattr(stdin) if interactive else None

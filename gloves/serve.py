@@ -260,11 +260,11 @@ def _extra_keys(action: str) -> set[str]:
 def _payload(
     layout: Layout, recipe: Recipe, where: str, payloads: dict[str, Path], declared: str
 ) -> Path:
-    """flash 与 boot 的来源：先认 loaf 里的切片名，再按配方目录与 pantry 解析固件件。
+    """flash 与 boot 的来源：先核对 loaf 里的切片名，再按配方目录与 pantry 解析固件件。
 
-    原厂 ``ramdisk`` 分区的镜像由 ABL 做 AVB 校验，必须原样写回，这类厂商固件按约定留在
-    pantry，不随搬运进 loaf。解析顺序与材料的 ``files`` 一致，切片名仍然优先，因此同名时
-    以本次烤出的产物为准。
+    原厂 ``ramdisk`` 分区的镜像由 ABL 执行 AVB 校验，写回时保持原样，这类厂商固件按约定
+    留在 pantry，不随搬运进 loaf。解析顺序与材料的 ``files`` 一致，切片名仍然优先，因此
+    同名时以本次烤出的产物为准。
     """
     if declared in payloads:
         return payloads[declared]
@@ -494,7 +494,7 @@ _BUILDERS = {
     "boot": _boot,
 }
 # 每个 builder 的签名统一为 (layout, recipe, channel, where, 原始步骤, 切片表)，
-# 各自只用到其中需要的几项：签名一致才能共用 _BUILDERS 这一张表。
+# 各自只用到其中需要的几项：签名一致才能共用 _BUILDERS 这一份表。
 
 
 def _as_list(value) -> list[str]:
@@ -508,7 +508,7 @@ def _as_list(value) -> list[str]:
 def _loader(layout: Layout, recipe: Recipe, declared: dict) -> Path:
     """programmer 的落点：按设备目录、材料目录、仓库根的顺序用第一个存在的。
 
-    缺件时不在这里终止，``--dry-run`` 要能打出计划，文件是否存在由执行前的通道核对报告。
+    缺件时不在这里终止，``--dry-run`` 要能给出计划，文件是否存在由执行前的通道核对报告。
     """
     relative = str(declared.get("loader") or "")
     if not relative:

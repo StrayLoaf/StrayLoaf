@@ -10,9 +10,9 @@ from gloves import command, place
 from gloves.errors import GlovesError
 from gloves.ui import Ui
 
-# modules.builtin 记的是安装路径，带 kernel/ 前缀；构建树里的 ko 按源码树路径落盘
+# modules.builtin 记录的是安装路径，带 kernel/ 前缀；构建树里的 ko 按源码树路径落盘
 INSTALL_PREFIX = "kernel/"
-# 生成索引与加载顺序都要用的附件，平铺后原样带过去
+# 生成索引与加载顺序都要用的附件，平铺后原样保留
 INDEX_FILES = ("modules.order", "modules.builtin", "modules.builtin.modinfo")
 
 
@@ -41,7 +41,7 @@ def collect(tree: Path, out: Path, names: list[str], ui: Ui) -> dict:
     for relative in ordered:
         place.place_file(staged / relative, flat / Path(relative).name)
     _copy_index(tree, flat)
-    # 平铺后的路径与索引都已变化，索引需按新布局重算，modules.load 才与它对得上
+    # 平铺后的路径与索引都已变化，索引需按新布局重算，modules.load 才与它相互匹配
     _depmod(out, release)
     # modules.load 列清单里的模块名，依赖顺序交给 libmodprobe 按 modules.dep 处理
     (flat / "modules.load").write_text("".join(f"{name}.ko\n" for name in names), encoding="utf-8")
@@ -57,7 +57,7 @@ def prune_stale(tree: Path, ui: Ui) -> int:
     """删除已改为内建、却被历史构建留在输出目录里的 ko。
 
     ``make modules`` 不清理上一个配置的产物：符号从 m 改成 y 之后旧 ko 仍在，depmod 把
-    它编进 modules.dep，闭包于是把它带进 ramdisk。判据为 ``modules.builtin``。
+    它写进 modules.dep，闭包于是把它带进 ramdisk。判据为 ``modules.builtin``。
     """
     builtin_file = tree / "modules.builtin"
     if not builtin_file.is_file():
@@ -75,7 +75,7 @@ def prune_stale(tree: Path, ui: Ui) -> int:
 
 
 def read_names(path: Path) -> list[str]:
-    """读模块清单：每行一个模块名，``#`` 之后是注释。"""
+    """读取模块清单：每行一个模块名，``#`` 之后是注释。"""
     names: list[str] = []
     for raw in path.read_text(encoding="utf-8").splitlines():
         name = raw.split("#", 1)[0].strip()

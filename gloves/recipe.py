@@ -33,8 +33,8 @@ SLICE_EXTENSIONS = {
     "super": "img",
     "edk2": "img",
 }
-# EDK2 引导镜像的头版本：ABL 对两个分区的口径不同——`recovery` 收头版本 1（设备树接在 gzip
-# 流之后），`boot` 只认头版本 2（设备树进独立 dtb 段）。配方显式声明，缺省沿用 1
+# EDK2 引导镜像的头版本：ABL 对两个分区的处理不同——`recovery` 收头版本 1（设备树接在 gzip
+# 流之后），`boot` 只接受头版本 2（设备树进独立 dtb 段）。配方显式声明，缺省沿用 1
 EDK2_HEADER_VERSIONS = (1, 2)
 EDK2_HEADER_VERSION = 1
 SLICE_FORMATS = tuple(SLICE_EXTENSIONS)
@@ -638,7 +638,7 @@ def _check_build(role: str, spec: dict, path: Path) -> None:
     if script is not None and not (isinstance(script, str) and script):
         raise RecipeError(f"ingredient/{role} 的 build.script 须为路径: {path}")
     if script is not None:
-        # 脚本自己完成配置与编译，再叠 make 系字段时就弄不清哪套结果是产物
+        # 脚本自己完成配置与编译，再叠加 make 系字段时便难以判定哪套结果是产物
         clash = [key for key in MAKE_KEYS if key in build]
         if clash:
             raise RecipeError(

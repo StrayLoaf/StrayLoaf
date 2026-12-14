@@ -3,7 +3,7 @@
 
 Linux 侧不再自行编译内核，板级差异改为树外模块。包目录只放 ``dkms.conf``、``Makefile``
 与取源清单，驱动源码在每轮构建时从内核源码原料里取出：板级补丁仍是唯一来源，仓库里
-不必存第二份驱动代码，发行版内核升版时也只改内核原料的版本与补丁。
+只保留一份驱动代码，发行版内核升版时也只改内核原料的版本与补丁。
 
 编译对内核原料的构建树进行。那棵树由发行版 rootfs 的 ``.config``、``Module.symvers``
 与 ``localversion`` 文件准备成 ``modules_prepare`` 形态，版本串与导出符号因此与设备上
@@ -37,7 +37,7 @@ KDIR_MARKER = Path("include/config/kernel.release")
 # 编译中间物：包源码入库与入镜像之前按这些模式清掉
 PRODUCTS = ("*.o", "*.ko", "*.cmd", ".*.cmd", "*.mod", "*.mod.c", "modules.order", "Module.symvers")
 # 树外构建不经过内核的 Kconfig 与 Makefile 注册，补丁里的登记段与绑定文档随排除项跳过。
-# 包自己的 Makefile 就是构建入口，登记段在树外世界里不参与任何一步。
+# 包自己的 Makefile 就是构建入口，登记段在树外构建中不参与任何步骤。
 # 模式按 git apply 的 pathspec 语义写：`*` 不跨目录、`**` 跨目录。
 PATCH_EXCLUDES = ("*.yaml", "**/Kconfig", "**/Makefile")
 
@@ -91,7 +91,7 @@ def build(
     jobs: int,
     env: dict[str, str],
 ) -> list[dict]:
-    """铺源码、叠补丁、交叉编译，产物落 ``mix/artifacts/<角色>/``。"""
+    """铺设源码、叠加补丁、交叉编译，产物写入 ``mix/artifacts/<角色>/``。"""
     kernel = str(spec["kernel"])
     env = _kernel_env(recipe, kernel, env, jobs)
     kdir = stage_dir / "build" / kernel
@@ -109,7 +109,7 @@ def build(
     if tree.exists():
         shutil.rmtree(tree)
     tree.mkdir(parents=True)
-    # 先铺从内核源码取来的驱动源码，再铺包目录：包目录里的 Makefile 与清单优先，
+    # 先铺设从内核源码取来的驱动源码，再铺设包目录：包目录里的 Makefile 与清单优先，
     # 镜像源码树的包因此可以用自己的 Makefile 覆盖上游那份
     _stage_sources(role, kernel_src, tree, source / SOURCES)
     place.place_tree(source, tree)
@@ -143,8 +143,8 @@ def _kernel_env(recipe: Recipe, kernel: str, env: dict[str, str], jobs: int) -> 
     """继承内核原料的编译环境。
 
     树外模块与内核是同一个目标架构，``ARCH`` 与 ``CROSS_COMPILE`` 写在内核单元的
-    ``build.env`` 里。这两项缺席时 kbuild 不会报错，而是安静地改用宿主 gcc 与宿主头文件
-    目录，直到编译阶段才以缺 ``asm/compiler.h`` 一类错误暴露。
+    ``build.env`` 里。这两项缺席时 kbuild 静默改用宿主 gcc 与宿主头文件目录，
+    直到编译阶段才以缺 ``asm/compiler.h`` 一类错误暴露。
     """
     spec = recipe.inputs["ingredient"][kernel]
     inherited = (spec.get("build") or {}).get("env") or {}
@@ -174,9 +174,9 @@ def _require_files(role: str, tree: Path) -> None:
 
 
 def _conf_values(tree: Path, role: str) -> tuple[str, str]:
-    """按 shell 求值读 dkms.conf 的包名与版本。
+    """按 shell 求值读取 dkms.conf 的包名与版本。
 
-    dkms.conf 本身是 shell 赋值文件，交给 ``sh`` 读比自写一份解析器更贴近 DKMS 的
+    dkms.conf 本身是 shell 赋值文件，交给 ``sh`` 求值比自写一份解析器更贴近 DKMS 的
     行为；两个值都是字面量，构建期变量在这里求值为空也不影响结果。
     """
     out = command.capture(
@@ -194,7 +194,7 @@ def _conf_values(tree: Path, role: str) -> tuple[str, str]:
 def read_manifest(path: Path) -> list[tuple[str, str]]:
     """读取源清单：每行 ``<内核源码树里的路径> <包内落点>``，``#`` 之后是注释。
 
-    落点写 ``.`` 表示按原路径铺在包根，目录与文件都按整棵复制；写别的路径时照写，
+    落点写 ``.`` 表示按原路径复制到包根，目录与文件都按整棵复制；写别的路径时照写，
     因此镜像源码树路径的包（msm、音频）与平铺的包用同一份清单格式。
     """
     if not path.is_file():
@@ -212,7 +212,7 @@ def read_manifest(path: Path) -> list[tuple[str, str]]:
 
 
 def _stage_sources(role: str, kernel_src: Path, tree: Path, manifest: Path) -> None:
-    """按清单从内核源码树取源，落点照清单写。"""
+    """按清单从内核源码树获取源码，落点按清单填写。"""
     for relative, target in read_manifest(manifest):
         origin = kernel_src / relative
         if not origin.exists():
@@ -233,7 +233,7 @@ def _apply_patches(
     stage_dir: Path,
     ui: Ui,
 ) -> None:
-    """把板级补丁叠在取来的源码上：补丁仍是驱动改动的唯一来源。"""
+    """把板级补丁叠加在获取的源码上：补丁仍是驱动改动的唯一来源。"""
     log_path = stage_dir / "log" / f"{role}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     for pattern in spec.get("patches", []):
@@ -306,7 +306,7 @@ def _collect(
 
 
 def _strip_products(tree: Path) -> None:
-    """清掉编译中间物：目标机只拿源码，``.o`` 与 ``.ko`` 在这棵树之外。"""
+    """清除编译中间物：目标机只需要源码，``.o`` 与 ``.ko`` 在这棵树之外。"""
     for pattern in PRODUCTS:
         for path in tree.rglob(pattern):
             if path.is_file():

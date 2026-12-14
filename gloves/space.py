@@ -19,7 +19,7 @@ from .progress import human_size
 from .recipe import DEFAULT_IMAGE_SIZE, Recipe, parse_size, slice_formats, slice_names
 from .ui import Ui
 
-# 编译树的实测倍率：内核源码约 1.8 GiB，编译产物与配置铺进树里之后约 4.5 GiB
+# 编译树的实测倍率：内核源码约 1.8 GiB，编译产物与配置写进树里之后约 4.5 GiB
 BUILD_FACTOR = 2.5
 # 归档体积按 payload 的一半估：稀疏 ext4 与已压缩的 ramdisk 都能压到这个量级
 ARCHIVE_RATIO = 0.5

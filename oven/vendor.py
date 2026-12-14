@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""vendor 段：把分散的切片来源铺成一棵 /vendor 树，并生成标签映射。
+"""vendor 段：把分散的切片来源组装成一棵 /vendor 树，并生成标签映射。
 
 ``file_contexts`` 与 ``labels`` 出自同一份声明；权限与属主由 e2fsdroid 按 libcutils 的
 fs_config 表决定。
@@ -23,7 +23,7 @@ from gloves.ui import Ui
 from . import crumb as crumb_mod
 from . import prebuilt as prebuilt_mod
 
-# 通用规则写在前，逐项规则写在后：libselinux 用最后一条匹配的规则，精确路径因此压过
+# 通用规则写在前，逐项规则写在后：libselinux 用最后一条匹配的规则，精确路径因此优先于
 # (/.*)? 这一层。基础类型固定成 vendor 策略里的名字，所以挂载点只能是 /vendor。
 BASE_CONTEXTS = (
     ("/vendor", "vendor_file"),
@@ -115,7 +115,7 @@ def inputs(layout: Layout, recipe: Recipe, ui: Ui) -> list[dict]:
 
 
 def assemble(layout: Layout, recipe: Recipe, ui: Ui) -> dict:
-    """铺树、写映射，返回写进 mix crumb 的记录。"""
+    """组装目录树并生成映射文件，返回 mix crumb 里的记录。"""
     spec = declared(recipe)
     if spec is None:
         raise RecipeError("配方未声明 vendor 段")

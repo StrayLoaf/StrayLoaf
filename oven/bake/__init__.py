@@ -132,7 +132,7 @@ def _bake_slice(
         elif fmt == "super":
             extra["super"] = members.build(layout, recipe, spec, payload, built, stage_dir, ui)
         elif fmt == "android-boot":
-            boot.android_boot(layout, recipe, spec, payload, built, ui)
+            boot.android_boot(layout, recipe, spec, payload, built, stage_dir, ui)
         elif fmt == "edk2":
             boot.edk2(layout, recipe, spec, payload, built, stage_dir, ui)
         elif fmt == "vendor_boot":

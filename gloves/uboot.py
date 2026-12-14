@@ -116,7 +116,7 @@ def boot(fastboot: Fastboot, spec: BootSpec, ui: Ui) -> None:
         write_env(fastboot, spec, ui)
 
     ui.task(f"启动 FIT: 0x{spec.addr:x}")
-    # 内核接管之后会话断开，回包拿不到属预期
+    # 内核接管之后会话断开，收不到回包属预期
     fastboot.oem(f"run:bootm 0x{spec.addr:x}", timeout=30, check=False)
 
 

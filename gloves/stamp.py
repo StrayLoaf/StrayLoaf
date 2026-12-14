@@ -123,7 +123,7 @@ def seal(crumb: dict, stamp: Stamp, summary: dict) -> dict:
 def verify_crumb(crumb: dict, root: Path) -> list[str]:
     """核对一份 crumb 的印章，返回问题清单；crumb 未签名时返回空清单。
 
-    公钥按 crumb 记录的 ``key_path`` 读，同时复算指纹，密钥被换掉时记录与实件对不上。
+    公钥按 crumb 记录的 ``key_path`` 读取，同时复算指纹，密钥被换掉时记录与实件对不上。
     """
     entry = crumb.get("stamp")
     if not isinstance(entry, dict):

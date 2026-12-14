@@ -6,8 +6,8 @@ ESP 上放着引导固件的启动配置、Android 的 boot.img 与 Windows 的 
 用 ``depends`` 或 ``esp.table`` 引用它。
 
 三件事在这里定下来：分区名与卷标（serve 据此定位并核对读回结果）、目录归属（两个系统写到
-同一位置时在开写之前终止）、本系统的条目（写入哪些文件、取哪一份来源）。表是文本，不依赖
-任何配方烤出的 loaf，所以引导固件那一侧无须知道存在哪些系统。
+同一位置时在开写之前终止）、本系统的条目（写入哪些文件、来源指向哪一份）。表是文本，
+不依赖任何配方烤出的 loaf；新增系统时引导固件一侧的配置因此保持不变。
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ MODES = ("replace", "keep")
 DEFAULT_MODE = "replace"
 # FAT 卷标的字节上限，超过时 mkfs 静默截断
 MAX_VOLUME = 11
-# 条目里的路径一律相对卷根书写，只允许绝对路径与普通分量
+# 条目里的路径均相对卷根书写，只允许绝对路径与普通分量
 NAME = re.compile(r"^/(?:[A-Za-z0-9][A-Za-z0-9._+-]*/?)*$")
 
 
@@ -53,7 +53,7 @@ class Owner:
 
 @dataclass(frozen=True)
 class Table:
-    """esp 的权威声明：分区名、卷标、容量与目录归属。"""
+    """esp 的规范声明：分区名、卷标、容量与目录归属。"""
 
     path: Path
     partition: str
@@ -233,7 +233,7 @@ def entries(recipe: Recipe, table: Table) -> tuple[Entry, ...]:
 
 
 def declared_table(recipe: Recipe) -> bool:
-    """配方是否声明了 esp 段。serve 的 sync 步骤据此判断该不该展开。"""
+    """配方是否声明了 esp 段。serve 的 sync 步骤据此判断是否展开。"""
     return isinstance(recipe.data.get("esp"), dict)
 
 

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """gloves console：把设备暴露的串口当作调试通道使用。
 
-三种用法：不带参数（或 ``--shell``）时把本机终端接到设备侧的 UEFI Shell 上，等价于
+三种用法：未提供参数（或 ``--shell``）时把本机终端接到设备侧的 UEFI Shell 上，等价于
 ``adb shell``；``--exec`` 执行一条命令并取回输出与退出码；``--read`` 只采集一段时间的
 输出，供脚本判断设备当下在做什么。
 
-设备侧的 Shell 是固件卷里的 EFI Shell，行编辑与提示符都由它负责。``--exec`` 因此靠
-两条命令行取状态：第一条是用户的命令，第二条 ``echo <标记>%lasterror%`` 在命令结束之后
+设备侧的 Shell 是固件卷里的 EFI Shell，行编辑与提示符都由它负责。``--exec`` 因此借助
+两条命令行取得状态：第一条是用户的命令，第二条 ``echo <标记>%lasterror%`` 在命令结束之后
 才被读取，展开出的十六进制状态就是退出码。回显、ANSI 与提示符在这一层剥掉。
 """
 
@@ -73,13 +73,13 @@ def _choose(args) -> serial.Port:
         except NotAvailable:
             if time.monotonic() >= deadline:
                 raise
-            # 设备复位时 ttyACM 会先消失再出现，200ms 一轮足以接上
+            # 设备复位时 ttyACM 会先消失再出现，200ms 一轮足以重连
             time.sleep(0.2)
 
 
 def _exec(fd: int, port: serial.Port, args, ui: Ui) -> int:
     if args.expect:
-        # 给出停止条件时按正则收尾：调用方自己决定命中之后做什么，不取退出码
+        # 给出停止条件时按正则收尾：命中之后的处理由调用方决定，退出码由此忽略
         result = serial.exec_command(fd, args.command, expect=args.expect, timeout=args.timeout)
         _report(port, args, result, None)
         if not result.matched:

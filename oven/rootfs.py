@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """mix 的根文件系统组装：基础展开、装包、配置铺设、账户与密码。
 
-组装在无特权用户命名空间沙箱内完成，属主按包元数据落位；密码明文不入文件与 crumb。
+组装在无特权用户命名空间沙箱内完成，属主按包元数据落位；密码明文不写入文件与 crumb。
 """
 
 from __future__ import annotations
@@ -80,8 +80,8 @@ def resolve_answers(
 ) -> dict:
     """解出 rootfs 交互项的结果。
 
-    命令行上的答案里还有每机占位值那一类别的键，它们不归这一段管：先按声明的选项名筛一道，
-    拼错的项仍在 ``prompt.resolve`` 里报出来。
+    命令行上的答案里还有每机占位值那一类别的键，它们不属于这一段的范围：先按声明的
+    选项名筛选，拼错的项仍由 ``prompt.resolve`` 报出。
     """
     spec = declared(recipe)
     if spec is None:
@@ -97,7 +97,7 @@ def inputs(
 ) -> list[dict]:
     """rootfs 组装引入的额外输入：答案、覆盖目录与仓库数据库。
 
-    装包结果由仓库数据库的内容决定：同一个包名在不同数据库下会拿到不同版本。数据库缓存在
+    装包结果由仓库数据库的内容决定：同一个包名在不同数据库下会得到不同版本。数据库缓存在
     ``mix/pacman/db/sync/``，``refresh`` 为真时重新下载，为假时沿用缓存。
     """
     spec = declared(recipe)
@@ -203,7 +203,7 @@ def assemble(
 def _keyrings(layout: Layout, recipe: Recipe, spec: dict, ui: Ui) -> Path:
     """下载初始系统仓库的 keyring 并解出 ``/usr/share/pacman/keyrings``。
 
-    签名链从这里起头：先从仓库数据库读到 keyring 包的文件名，再下载并解包。keyring 包本身
+    签名链从这里起头：先从仓库数据库读取 keyring 包的文件名，再下载并解包。keyring 包本身
     是唯一不验签的输入，此后全部包都按 Required 校验。
     """
     pacman_dir = crumb_mod.stage_dir(layout, recipe.name, "mix") / "pacman"
@@ -279,7 +279,7 @@ def _sync_database(
 ) -> Path:
     """把仓库数据库放到 pacman 的 dbpath 下，返回位置。
 
-    放在 ``db/sync/`` 是因为 pacman 从这里读，``-Su`` 因此不必再带 ``-y``。
+    放在 ``db/sync/`` 是因为 pacman 从这里读取数据库，``-Su`` 因此省去 ``-y``。
     """
     path = crumb_mod.stage_dir(layout, recipe.name, "mix") / "pacman" / "db" / "sync"
     target = path / f"{repo}.db"
@@ -298,8 +298,8 @@ def _pacman_conf(stage: Path, spec: dict) -> Path:
         "Architecture = aarch64",
         "SigLevel = Required DatabaseOptional",
         "LocalFileSigLevel = Optional",
-        # 内核随仓库升版：树外包对着发行版头文件包编，两者的版本串必须一致，
-        # 把 linux-aarch64 放进 IgnorePkg 会让基线里的旧内核与新头文件并存
+        # 内核随仓库升版：树外包对着发行版头文件包编译，两者的版本串需要一致，
+        # 把 linux-aarch64 放进 IgnorePkg 会让基础包里的旧内核与新头文件并存
         "",
     ]
     for repo in repos:
@@ -338,13 +338,13 @@ def _install_packages(
     packages: list[str],
     ui: Ui,
 ) -> dict[str, str]:
-    """装包并返回实际版本映射：``-Su`` 直接读 ``db/sync/`` 的数据库，再由 ``pacman -Q``
-    读实际版本写进 mix crumb。"""
+    """装包并返回实际版本映射：``-Su`` 直接读取 ``db/sync/`` 的数据库，再由 ``pacman -Q``
+    读取实际版本写进 mix crumb。"""
     (pacman_dir / "db").mkdir(parents=True, exist_ok=True)
     (pacman_dir / "cache").mkdir(parents=True, exist_ok=True)
     _seed_local_db(root, pacman_dir / "db")
-    # GnuPG 的 unix socket 路径上限约 107 字节，密钥环家目录放到短路径下；它只是本次交易
-    # 期间的本地信任库
+    # GnuPG 的 unix socket 路径上限约 107 字节，密钥环家目录放到短路径下；它只在本次装包
+    # 过程中充当本地信任库
     gpg = Path(tempfile.mkdtemp(prefix="strayloaf-gpg-"))
     try:
         pacman = _pacman(root, pacman_dir, gpg, config)
@@ -394,7 +394,7 @@ def _install_packages(
 def _seed_local_db(root: Path, db: Path) -> None:
     """本地数据库来自初始系统。
 
-    pacman 用它判断哪些文件归已装的包所有；缺少它时，初始系统里已有的文件会被误当作
+    pacman 用它判断哪些文件归已安装的包所有；缺少它时，初始系统里已有的文件会被误当作
     文件系统中已存在而拒绝覆盖。
     """
     source = root / "var/lib/pacman/local"
@@ -418,7 +418,7 @@ def _versions(output: str, packages: list[str]) -> dict[str, str]:
 
 
 def _install_build_outputs(layout: Layout, recipe: Recipe, root: Path, ui: Ui, jobs: int) -> None:
-    """把 build.install 声明的内核模块与目录铺进 rootfs。"""
+    """把 build.install 声明的内核模块与目录安装进 rootfs。"""
     stage = crumb_mod.stage_dir(layout, recipe.name, "mix")
     for name, spec in (recipe.inputs.get("ingredient") or {}).items():
         if not isinstance(spec, dict):
@@ -464,10 +464,10 @@ def _install_build_outputs(layout: Layout, recipe: Recipe, root: Path, ui: Ui, j
 
 
 def _install_dkms(layout: Layout, recipe: Recipe, root: Path, ui: Ui) -> None:
-    """把树外包铺进 rootfs：预编译模块与源码分两处，并按新布局重算索引。
+    """把树外包安装进 rootfs：预编译模块与源码分两处，并按新布局重算索引。
 
-    模块只对得上一个内核版本：rootfs 里装的发行版内核与树外包的模块头不一致时，
-    模块加载会失败，因此在铺之前就把两边的版本串对一遍。
+    模块只匹配一个内核版本：rootfs 里安装的发行版内核与树外包的模块头不一致时，
+    模块加载会失败，因此在安装之前先核对两边的版本串。
     """
     stage = crumb_mod.stage_dir(layout, recipe.name, "mix")
     releases: dict[str, str] = {}

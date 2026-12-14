@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""soong 构建单元：在 AOSP 树里按 soong 的 ninja 只编指定模块。
+"""soong 构建单元：在 AOSP 树里按 soong 的 ninja 只编译指定模块。
 
 源码同步按内容比较，未变的文件保留旧 mtime；``Android.bp`` 的时间戳决定是否重新分析
 整树。
@@ -36,7 +36,7 @@ HOST_LIB64 = Path("out/host/linux-x86/lib64")
 INTERMEDIATES = "out/soong/.intermediates"
 # 只加载 soong 的 ninja 时缺 highmem_pool 的定义，补一条同名的空池声明
 POOL_HEADER = "pool highmem_pool\n  depth = 2\n"
-# 补 host 工具时的重试上限：一次分析能报出多少轮，逐轮补，补不够说明另有原因
+# 补 host 工具时的重试上限：一次分析能报出多少轮，逐轮补齐，多轮之后仍未补齐说明另有原因
 RETRIES = 10
 HOST_TOOLS = (
     "aconfig",
@@ -138,9 +138,9 @@ def tree_path(recipe: Recipe, spec: dict, ui: Ui | None = None) -> Path:
 def inputs(layout: Layout, recipe: Recipe, ui: Ui | None = None) -> list[dict]:
     """soong 一侧的输入指纹：构建途径、树状态或预制产物的内容。
 
-    树动辄上百 GB，逐文件算指纹不现实；``build_date.txt`` 由 soong 每次全量构建更新，
-    ``soong.aosp_arm64.variables`` 记着 lunch 的数值。选 ``prebuilt`` 时不碰树，算预制目录的
-    内容。
+    树动辄上百 GB，逐文件计算指纹不现实；``build_date.txt`` 由 soong 每次全量构建更新，
+    ``soong.aosp_arm64.variables`` 记录 lunch 的数值。选 ``prebuilt`` 时不读取树，只计算
+    预制目录的内容。
     """
     entries: list[dict] = []
     for role, spec in declared(recipe).items():
@@ -311,7 +311,7 @@ def _require_lunch(tree: Path) -> None:
 def _sync_sources(role: str, source: Path, spec: dict, tree: Path, ui: Ui) -> None:
     """把原料树同步进 AOSP 的阶段目录，按内容比较，改过的文件才更新 mtime。
 
-    ``sources`` 省略时整棵树铺进 ``stage``；写成空列表时一份不铺，直接编 AOSP 树里已有的模块。
+    ``sources`` 省略时整棵树复制进 ``stage``；写成空列表时一份不复制，直接编译 AOSP 树里已有的模块。
     """
     stage = tree / str(spec["stage"])
     entries = spec.get("sources")
@@ -361,7 +361,7 @@ def _sync_tree(origin: Path, destination: Path, ui: Ui) -> None:
 
 
 def _sync_file(origin: Path, destination: Path) -> None:
-    """单文件同步：内容相同的不碰时间戳，内容不同或缺失时复制并更新时间。"""
+    """单文件同步：内容相同的保持时间戳不变，内容不同或缺失时复制并更新时间。"""
     same_size = destination.is_file() and origin.stat().st_size == destination.stat().st_size
     if same_size and sha256_file(origin) == sha256_file(destination):
         return
@@ -380,7 +380,7 @@ def _targets(
 ) -> dict[str, str]:
     """在 soong 的 ninja 分片里找到每个模块的构建目标，缺目标时重新分析整树。"""
     # 阶段目录自己声明的模块只能在阶段目录下找：树里可能还留着别处同名模块的
-    # 旧目标（同一份源码曾铺在另一个暂存路径），不限范围会编出旧代码再拷进产物
+    # 旧目标（同一份源码曾铺设在另一个暂存路径），不限范围会编译出旧代码再复制进产物
     local = _stage_modules(tree, stage)
     found, missing = _find_targets(tree, modules, stage, local)
     if missing:
@@ -841,7 +841,7 @@ def _install_tool(tree: Path, source: str, path_in_bin: str) -> None:
 
 
 def _prebuild_host_tools(tree: Path, stage_dir: Path, ui: Ui, jobs: int) -> None:
-    """编译单元开工前补齐 host 工具与它们的动态库。"""
+    """编译单元开始之前补齐 host 工具与它们的动态库。"""
     env = {**os.environ, "OUT_DIR": "out"}
     log_path = stage_dir / "log" / "host-tools.log"
     missing: list[str] = []
@@ -858,7 +858,7 @@ def _prebuild_host_tools(tree: Path, stage_dir: Path, ui: Ui, jobs: int) -> None
         ui.task(f"soong: 预编 host 工具 {'、'.join(names)}")
         _patched_ninja(tree, ui)
         _resolve_tools(tree, missing, env, log_path, ui, jobs)
-    # 工具都已存在时也要查一次动态库：上次可能停在装完工具、没来得及补库
+    # 工具都已存在时也要查询一次动态库：上次可能终止在安装完工具、尚未补库的阶段
     _resolve_host_libs(tree, present, env, log_path, ui, jobs)
 
 
@@ -877,21 +877,21 @@ def _ninja_path(tree: Path, path: str) -> str:
 
 
 def _tool_spec(tree: Path, name: str) -> tuple[str, str] | None:
-    """按名字找 host 工具的来源：分片目标、testcases、bootstrap 或预编译文件。
+    """按名字查找 host 工具的来源：分片目标、testcases、bootstrap 或预编译文件。
 
     ``testcases/<工具>/<工具>`` 是 ``build/make/tools`` 一类的 host 工具落点：完整
-    构建时 kati 会把它们链进 ``bin/``，跳过 kati 时要自己补这一段。
+    构建时 kati 会把它们链接进 ``bin/``，跳过 kati 时需要自行补齐这一段。
     """
     escaped = re.escape(name)
     # 目标可能被 soong 折行写在 ``build $`` 的下一行，所以不按行首的 ``build `` 定锚；
-    # 只要目标后面紧跟 ``: `` 就是一条规则。返回的路径由调用方取 ``[/]`` 之后的部分
+    # 只要目标后面紧跟 ``: `` 就是一条规则。返回的路径由调用方截取 ``[/]`` 之后的部分
     for pattern, kind in (
         (rf"[^ :]*/linux_glibc_x86_64/{escaped}: ", "fragment"),
         (rf"[^ :]*/host/linux-x86/bin/{escaped}: ", "fragment"),
         (rf"[^ :]*/bin/{escaped}: ", "fragment"),
         (rf"[^ :]*/testcases/{escaped}/{escaped}: ", "soong"),
-        # java_binary_host 在跳过 kati 时没有安装规则，只能自己把 jar 与启动脚本
-        # 摆到 bin/ 与 framework/（与 soong 的 InstallExecutable 落点一致）
+        # java_binary_host 在跳过 kati 时没有安装规则，只能自行把 jar 与启动脚本
+        # 放置到 bin/ 与 framework/（与 soong 的 InstallExecutable 落点一致）
         (rf"[^ :]*/{escaped}/linux_glibc_common/combined/{escaped}\.jar: ", "jarbin"),
     ):
         hit = _rg_first(tree, pattern)
@@ -900,7 +900,7 @@ def _tool_spec(tree: Path, name: str) -> tuple[str, str] | None:
     bootstrap = tree / BOOT_NINJA
     if bootstrap.is_file():
         # 这条规则由 blueprint 生成，目标写成 ``build <树根>/bin/<工具>:``；
-        # 这里是子串比较，不能过 ``re.escape``（它会把空格与连字符转义掉）
+        # 这里是子串比较，不能经过 ``re.escape``（它会把空格与连字符转义掉）
         head = f"build {tree / HOST_BIN / name}: "
         if head.encode() in bootstrap.read_bytes():
             return "bootstrap", str(tree / HOST_BIN / name)
@@ -913,7 +913,7 @@ def _tool_spec(tree: Path, name: str) -> tuple[str, str] | None:
 def _rg_first(tree: Path, pattern: str) -> str | None:
     files = _soong_files(tree)
     if not files:
-        # 没有路径参数时 rg 会递归搜索当前目录，整棵树扫一遍比找不到更糟
+        # 没有路径参数时 rg 会递归搜索当前目录，整棵树扫描的开销比搜索失败更大
         return None
     result = subprocess.run(
         ["rg", "--no-filename", "-o", "-m1", "-e", pattern, *files],

@@ -66,9 +66,9 @@ def run(
     # 才能在核对里找到
     chain = toolchain.resolve(layout, recipe, ui)
     toolchain.preflight(recipe, stages, ui, pinned=answers, path=chain.path())
-    # 空间在动手之前算清
+    # 空间余量在执行前估算
     space.preflight(layout, recipe, stages, ui, pinned=answers)
-    # 每机占位值同样在动手之前问清：带着占位值编译出来的镜像不能用
+    # 每机占位值同样在执行前确认：带着占位值编译出的镜像无法使用
     values = placeholder_mod.resolve(recipe, answers or {}, ui)
     stages_run: list[dict] = []
     for stage in stages:
@@ -77,7 +77,7 @@ def run(
             raise NotAvailable(f"阶段 {stage} 尚未接入")
         options: dict = {"reuse": reuse, "jobs": jobs}
         if stage == "mix":
-            # 交互项只在组装根文件系统时可能被问到，其余阶段不接收答案
+            # 交互项只在组装根文件系统时可能被询问，其余阶段不接收答案
             options |= {
                 "answers": answers,
                 "passwords": passwords,

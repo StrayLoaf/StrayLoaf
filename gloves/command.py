@@ -3,12 +3,12 @@
 
 编译日志可达数十 MB，子进程的输出直接接到日志文件，失败提示只读最后一段。
 
-每条命令结算时取一次 ``os.wait4`` 的 rusage：退出码、子树峰值常驻内存与 CPU 时间都是
-准确值，无须按间隔采样。``ru_maxrss`` 取的是子树里最大的那一个进程（Linux 的
+每条命令结算时读取一次 ``os.wait4`` 的 rusage：退出码、子树峰值常驻内存与 CPU 时间都是
+准确值，不依赖采样间隔。``ru_maxrss`` 对应子树里最大的那一个进程（Linux 的
 ``RUSAGE_BOTH``），``make -j`` 的峰值因此落在编译器上而不在 make 自己身上。
 
-``Popen.communicate`` 自己回收子进程，回收之后的 rusage 再也取不到；需要回读输出的命令
-因此改用临时文件接住 stdout 与 stderr，既不撞管道缓冲区，也留得下 rusage。
+``Popen.communicate`` 自己回收子进程，回收之后的 rusage 再也读取不到；需要回读输出的命令
+因此改用临时文件存放 stdout 与 stderr，既避开管道缓冲区上限，也能留下 rusage。
 """
 
 from __future__ import annotations
@@ -104,8 +104,8 @@ def execute(
 ) -> Result:
     """执行一条命令并取回两个输出流与结算，退出码交给调用方判定。
 
-    输出经临时文件接住：管道与 ``wait4`` 不能并用，而构建命令的输出轻易超过管道缓冲区
-    （64 KiB），先读后等或先等后读都会卡死。
+    输出经临时文件存放：管道与 ``wait4`` 不能并用，而构建命令的输出轻易超过管道缓冲区
+    （64 KiB），先读后等或先等后读都会挂起。
     """
     with (
         tempfile.TemporaryFile() as out,
@@ -124,7 +124,7 @@ def execute(
 def _settle(process: subprocess.Popen, started: float) -> Result:
     """等子进程结束并取回它的结算。
 
-    ``os.wait4`` 的 rusage 是子树口径：峰值常驻内存取子孙里最大的一个进程，CPU 时间含已
+    ``os.wait4`` 的 rusage 按子树统计：峰值常驻内存对应子孙里最大的一个进程，CPU 时间含已
     被回收的孙进程。回收之后把退出码写回 Popen，免得它析构时再等一次。
     """
     _, status, usage = os.wait4(process.pid, 0)
@@ -172,7 +172,7 @@ def run_to_file(
 
 
 def _stdin(handle: TextIO, stdin_text: str | None) -> IO[Any] | int:
-    """命令的标准输入：给出文本时用临时文件顶上，缺省接 /dev/null。"""
+    """命令的标准输入：给出文本时经临时文件提供，缺省连接 /dev/null。"""
     if stdin_text is None:
         return subprocess.DEVNULL
     handle.write(stdin_text)

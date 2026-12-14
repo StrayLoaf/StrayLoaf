@@ -66,7 +66,7 @@ TOOLS: dict[str, Tool] = {
     "mdir": Tool("mdir", "查看 FAT 卷上的内容", "mtools"),
     "mkbootimg": Tool("mkbootimg", "生成 android-boot 与 vendor_boot 的 payload", "android-tools"),
     "mkdtboimg": Tool("mkdtboimg", "把设备树覆盖打成 dtbo 表", "android-tools"),
-    "avbtool": Tool("avbtool", "给镜像挂 AVB footer、组装 vbmeta", "android-tools"),
+    "avbtool": Tool("avbtool", "给镜像附上 AVB footer、组装 vbmeta", "android-tools"),
     "openssl": Tool("openssl", "签署 crumb 与导出印章公钥", "openssl"),
     "lpmake": Tool("lpmake", "组装 super 的动态分区", "android-tools"),
     "fastboot": Tool("fastboot", "经 fastboot 通道烧写与启动", "android-tools"),
@@ -120,7 +120,7 @@ def required(recipe: Recipe, stages: tuple[str, ...], pinned: dict | None = None
         isinstance(spec, dict) and isinstance((spec.get("build") or {}).get("soong"), dict)
         for spec in (recipe.inputs.get("ingredient") or {}).values()
     ):
-        # soong 单元在 AOSP 树里编，模块目标要靠 rg 在 ninja 分片里找
+        # soong 单元在 AOSP 树里编，模块目标要靠 rg 在 ninja 分片里检索
         names.append("rg")
     if "mix" in stages and any(
         isinstance(spec, dict) and isinstance((spec.get("build") or {}).get("apk"), dict)
@@ -228,7 +228,7 @@ def _needs_avbtool(recipe: Recipe) -> bool:
     """是否有切片声明了 AVB footer 或去 footer。
 
     ``vbmeta`` 的工具需求由 ``FORMAT_TOOLS`` 给出；附加在其他片上的 footer 不在格式表里，
-    光看 ``format`` 看不出需要 avbtool。
+    仅凭 ``format`` 判断不出需要 avbtool。
     """
     for spec in recipe.slices:
         if not isinstance(spec, dict):
@@ -284,7 +284,7 @@ def resolve(layout: Layout, recipe: Recipe, ui: Ui | None = None) -> Toolchain:
         dirs.append(_rust_dir(rust))
 
     chain = Toolchain(dirs=dirs)
-    # 版本要按定下的 PATH 读：系统 clang 与预编译包报的不是同一行
+    # 版本按定下的 PATH 读取：系统 clang 与预编译包给出的版本行不同
     for name in ("clang", "rustc"):
         binary = shutil.which(name, path=chain.path())
         if binary:
@@ -301,7 +301,7 @@ def _llvm_dir(layout: Layout, version: str) -> Path | None:
 
 
 def _rust_dir(version: str) -> Path:
-    """rustup 里对应 toolchain 的 bin 目录；找 rustc 而不是给 PATH 塞一套包装脚本。"""
+    """rustup 里对应 toolchain 的 bin 目录；在此定位 rustc 本体，避免向 PATH 注入一套包装脚本。"""
     result = subprocess.run(
         ["rustup", "which", "--toolchain", version, "rustc"],
         capture_output=True,

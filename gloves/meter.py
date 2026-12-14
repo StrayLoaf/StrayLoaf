@@ -1,21 +1,21 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """阶段度量：CPU 时间、进程树读写字节、内存峰值、排队等待与目录树的实占增量。
 
-口径与取舍：
+统计方式与取舍：
 
-- CPU 时间取 ``getrusage`` 的自身与全部已回收子进程，make、clang、mkfs 一类外部命令
+- CPU 时间读取 ``getrusage`` 的自身与全部已回收子进程，make、clang、mkfs 一类外部命令
   全算在内，这一项精确。
-- 读写字节与按进程的 CPU 时间按固定间隔采样本进程的进程树，用来把用量摊到具体的工具，
+- 读写字节与按进程的 CPU 时间按固定间隔采样本进程的进程树，用来把用量分摊到具体的工具，
   也用来画出时间曲线。``/proc/<pid>/io`` 的计数器随进程退出消失，存活期短于采样间隔的
-  进程因此漏记，数字偏小；看趋势合用，当容量预算用则过于乐观。单条外部命令的结算另走
+  进程因此漏记，数字偏小；看趋势合用，用作容量预算则过于乐观。单条外部命令的结算另经
   ``os.wait4`` 的 rusage，那一路是准确的。
-- 排队等待读本进程所在 cgroup 的 ``*.pressure``：``some`` 是至少有一个任务在等的累计
+- 排队等待读取本进程所在 cgroup 的 ``*.pressure``：``some`` 是至少有一个任务在等的累计
   时间，``full`` 是所有任务都在等的累计时间。IO 与内存的瓶颈最直接的证据就在这里。
 - 不按 cgroup 统计 CPU 与 IO 用量：普通用户会话的 ``cgroup.controllers`` 里通常没有
   ``io``（实测本机的 scope 只有 ``cpu memory pids``），``systemd-run -p IOAccounting=yes``
-  这条通路走不通。
-- ``read_bytes`` 与 ``write_bytes`` 是块层计数，经 iSCSI 或 NFS 挂载的原料树不进本地块层，
-  这类路径只体现在 ``rchar`` 与 ``wchar``。
+  这条通路无法使用。
+- ``read_bytes`` 与 ``write_bytes`` 是块层计数，经 iSCSI 或 NFS 挂载的原料树不会计入本地
+  块层，这类路径只体现在 ``rchar`` 与 ``wchar``。
 - 度量只用于观察：读不到的计数按 0 计，采样过程中的系统异常就地略过，构建照常进行。
 
 采集常开。汇总数字写进阶段 crumb 的 ``metrics``；明细写到阶段目录的 ``profile/``，含
@@ -67,7 +67,7 @@ PRESSURE_KINDS = ("cpu", "io", "memory")
 
 
 def _counters(proc: psutil.Process) -> dict[str, float]:
-    """一个进程这一次的读数，须在 ``proc.oneshot()`` 里调用，省下重复读 /proc。"""
+    """一个进程这一次的读数，调用前提是处于 ``proc.oneshot()`` 之内，借此省去重复读取 /proc。"""
     times = proc.cpu_times()
     io = proc.io_counters()
     return {
@@ -82,8 +82,8 @@ def _counters(proc: psutil.Process) -> dict[str, float]:
 class _Proc:
     """一个进程实例的读数：首次见到的值、上一次采样的读数与常驻内存峰值。
 
-    键取 ``(pid, create_time)``：pid 会被复用，只按 pid 归并会把两个进程的计数器加在
-    一起，存活时间短的编译器进程尤其容易撞上。计数器在进程内只增不减，阶段内的总量因此
+    键为 ``(pid, create_time)``：pid 会被复用，只按 pid 归并会把两个进程的计数器加在
+    一起，存活时间短的编译器进程尤其容易重合。计数器在进程内只增不减，阶段内的总量因此
     是末值与首次值之差，两次采样之差则是这一段的增量。
     """
 
@@ -110,8 +110,9 @@ class _Proc:
 class Pressure:
     """排队等待的累计读数。
 
-    本进程所在 cgroup 的 ``*.pressure`` 只覆盖这一个 scope，比系统级的 ``/proc/pressure``
-    干净：同一台机器上的其他任务不混进来。内核没有 ``CONFIG_PSI`` 时两者都缺，读数为空。
+    本进程所在 cgroup 的 ``*.pressure`` 只覆盖这一个 scope，同一台机器上其他任务的读数
+    不会计入，比系统级的 ``/proc/pressure`` 精确。内核没有 ``CONFIG_PSI`` 时两者都缺，
+    读数为空。
     """
 
     def __init__(self) -> None:
@@ -169,8 +170,8 @@ class Command:
     rss_peak_bytes: int
 
 
-# 当前阶段的度量器。外部命令落在 oven 各模块的深处，逐层传一个度量器会把签名单据化；
-# 用 ContextVar 登记，与 threading.local 相比在跨线程派生时也不会串到别的阶段上。
+# 当前阶段的度量器。外部命令落在 oven 各模块的深处，逐层传递度量器会把同一参数带进沿途
+# 所有签名；用 ContextVar 登记，与 threading.local 相比在跨线程派生时也不会混入别的阶段。
 _CURRENT: ContextVar[Meter | None] = ContextVar("gloves.meter", default=None)
 
 
@@ -215,7 +216,7 @@ class Meter:
         self._halt = threading.Event()
         self._result: dict | None = None
         self._sample()
-        # 守护线程：阶段异常终止时进程可能直接退出，采样线程不拦路
+        # 守护线程：阶段异常终止时进程可能直接退出，采样线程不阻塞退出
         self._thread = threading.Thread(target=self._loop, name="gloves-meter", daemon=True)
         self._thread.start()
 
@@ -245,7 +246,7 @@ class Meter:
             active += 1
             entry = self._procs.get(identity)
             if entry is None:
-                # 首次见到的进程以当前读数为基线，短命进程因此不进时序与归并
+                # 首次见到的进程以当前读数作为初始值，短命进程因此不进时序与归并
                 self._procs[identity] = _Proc(name, counters, rss)
             else:
                 for field, value in entry.advance(counters).items():
@@ -320,7 +321,7 @@ class Meter:
     def summaries(self) -> list[dict]:
         """按进程名归并的用量，按 CPU 时间降序。
 
-        同一名字的多个实例合并：``clang`` 一轮编几千次，逐次列出来无从看。内存取各实例
+        同一名字的多个实例合并：``clang`` 一轮编译几千次，逐次列出难以阅读。内存记各实例
         峰值的最大者，各次编译的峰值不同时出现，求和会夸大。
         """
         rows: dict[str, dict] = {}
@@ -351,8 +352,8 @@ class Meter:
     def write_profile(self, directory: Path, *, stage: str) -> dict:
         """把明细写进 ``<阶段目录>/profile/``，返回 crumb 里的引用。
 
-        调用方先取度量再调这里：``out_bytes`` 量的是阶段目录的实占增量，明细写在自己量的
-        目录里，写完再量会把它自己算成产物。复用路径不调这里，上一轮的明细因此留着。
+        调用方先收尾度量再调这里：``out_bytes`` 统计的是阶段目录的实占增量，明细写在自己
+        统计的目录里，写完再统计会把它自己算成产物。复用路径不调这里，上一轮的明细因此留着。
         采样行与命令清单在阶段内留在内存里，收尾时一次性写出：一轮几小时的阶段在内存里
         留到十 MB 量级，换来文件与 crumb 同时落盘。
         """
@@ -493,7 +494,7 @@ def report(ui: Ui, stages: Sequence[dict]) -> list[dict]:
         lines.append(f"  合计 {human_duration(total_wall)}，CPU {_cores(total_cpu, total_wall)}")
     else:
         lines.append("  各阶段均复用，本轮没有执行")
-    # 明细的位置放在最后：分析瓶颈时先看表，再按路径取时间曲线与命令清单
+    # 明细的位置放在最后：分析瓶颈时先看表，再按路径读取时间曲线与命令清单
     for item in stages:
         profile = item.get("profile") or {}
         if not profile or not item.get("dir"):
@@ -515,7 +516,7 @@ def _cores(cpu: float, wall: float) -> str:
 
 
 def _cpu_time(seconds: float) -> str:
-    """单个进程的 CPU 时间：不足一分钟写秒数，长任务的时长更好读。"""
+    """单个进程的 CPU 时间：不足一分钟写秒数，长任务的时长更便于阅读。"""
     if seconds < 60:
         return f"{seconds:.1f}s"
     return human_duration(seconds)
@@ -524,8 +525,8 @@ def _cpu_time(seconds: float) -> str:
 def _wait(metrics: dict) -> str:
     """IO 与内存的排队等待；内核没有 PSI 时注明缺记录。
 
-    IO 的 ``some`` 与内存的 ``full`` 是两条最要紧的读数：前者说明有任务在等磁盘，后者
-    说明整个进程树都被内存卡住；CPU 的 ``some`` 在编译里几乎总是满值，不上表。
+    IO 的 ``some`` 与内存的 ``full`` 是两条最要紧的读数：前者说明有任务在等待磁盘，后者
+    说明整个进程树都因内存压力而等待；CPU 的 ``some`` 在编译里几乎总是满值，不列入表内。
     """
     pressure = metrics.get("pressure") or {}
     if not pressure:

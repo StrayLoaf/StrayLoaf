@@ -82,7 +82,7 @@ def run(layout: Layout, ui: Ui, args) -> int:
     pantry_count = len(recipe.inputs.get("pantry", []) or [])
     stats.total = ingredient_count + pantry_count
     materials = _materials(recipe, args.material)
-    # 超时配置先解析：非法值在加锁之前就把错误摆出来
+    # 超时配置先解析：非法值在加锁之前即报告出来
     options = Options(
         force=args.force,
         allow_unpinned=args.allow_unpinned,
@@ -156,7 +156,7 @@ def _git(label: str, spec: dict, target: Path, ui: Ui, options: Options, stats: 
                 ["clone", "--progress", url, str(target)], ui, label, options.timeout
             )
             _git_or_fail(["-C", str(target), "checkout", "--quiet", ref])
-        # 子模组先补齐再量体积，下载量把它们的字节也算进去
+        # 子模组先补齐再统计体积，下载量把它们的字节也算进去
         _ensure_submodules(target, spec, ui, label, options.timeout)
         size = _dir_bytes(target)
         ui.task(f"{label}: 克隆完成（{human_size(size)}）")
@@ -183,7 +183,7 @@ def _git(label: str, spec: dict, target: Path, ui: Ui, options: Options, stats: 
 def _ensure_submodules(target: Path, spec: dict, ui: Ui, label: str, limit: int) -> bool:
     """检出之后补齐子模组，返回本轮是否真的拉取。
 
-    edk2-msm 一类树把整套构建依赖放在子模组里，缺一份就编不过。判定先在本地做：
+    edk2-msm 一类树把整套构建依赖放在子模组里，缺少一份即编译失败。判定先在本地做：
     ``git submodule status`` 里以 ``-`` 开头的行是尚未检出的项，全部就位时不访问远端。
     拉取沿用外层仓库的 ``--depth 1`` 与慢速中止参数，进度同样走 ``_git_stream``。
     """
@@ -206,7 +206,7 @@ def _fetch_ref(target: Path, ref: str, ui: Ui, label: str, limit: int) -> list[s
     """只挑声明的那一个 ref，返回随后的 checkout 参数。
 
     浅克隆里新 ref 不继承已有的浅边界，``--tags`` 会把远端全部 tag 背后的完整历史一并请求
-    （ACK 一类仓库即数百万个对象）。这里用一次 ``ls-remote`` 判定 ref 的种类，只挑它本身。
+    （ACK 一类仓库即数百万个对象）。这里用一次 ``ls-remote`` 判定 ref 的种类，仅同步它本身。
     """
     remote = _remote_ref(target, ref)
     if remote.startswith("refs/tags/"):
@@ -215,7 +215,7 @@ def _fetch_ref(target: Path, ref: str, ui: Ui, label: str, limit: int) -> list[s
     elif remote.startswith("refs/heads/"):
         tracking = f"refs/remotes/origin/{ref}"
         refspec = f"+{remote}:{tracking}"
-        # -B 把本地分支指到刚拉入的提交，下一次运行才能凭 HEAD 与本地 ref 判定无变化
+        # -B 把本地分支指向刚获取的提交，下一次运行才能凭 HEAD 与本地 ref 判定无变化
         checkout = ["checkout", "--quiet", "-B", ref, tracking]
     else:
         tracking = f"refs/remotes/origin/{ref}"
@@ -241,7 +241,7 @@ def _fetch_ref(target: Path, ref: str, ui: Ui, label: str, limit: int) -> list[s
 
 
 def _remote_ref(target: Path, ref: str) -> str:
-    """问一次远端，返回 ref 的全名；同名分支与 tag 并存时优先分支。"""
+    """查询一次远端，返回 ref 的全名；同名分支与 tag 并存时优先分支。"""
     result = _git_command(["-C", str(target), "ls-remote", "--exit-code", "--refs", "origin", ref])
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip()
@@ -389,7 +389,7 @@ def _tarball(
 def _remove_tree(path: Path) -> None:
     """删除目录树，遇到只读目录先补写权限。
 
-    归档里的目录可能不带写权限（``etc/ca-certificates/extracted/cadir`` 一类的 0555），
+    归档里的目录可能缺少写权限（``etc/ca-certificates/extracted/cadir`` 一类的 0555），
     而删除子项需要父目录可写。失败项与其父目录都补上属主写权限再重试；属主不是当前
     用户时重试会再次失败，错误照常上抛。
     """
@@ -430,7 +430,7 @@ def _declared_hash(label: str, spec: dict) -> tuple[str, str]:
 def _check_pins(recipe: Recipe, ui: Ui, allow_unpinned: bool) -> None:
     """tarball 来源须声明 sha256 或 hash，未固定的条目一次列全。
 
-    哈希是这份源码可复现的唯一依据：没有它，同一份配方在不同时间拉到的内容可以不同，
+    哈希是这份源码可复现的唯一依据：没有它，同一份配方在不同时间获取的内容可以不同，
     crumb 里的版本也就无从比对。滚动归档（例如 ALARM 的 latest）确实无法固定哈希，
     这类来源由 ``--allow-unpinned`` 显式放行，绕过校验这件事因此留在命令历史里。
     """
@@ -458,7 +458,7 @@ def _unpack(archive: Path, target: Path) -> None:
     """解包归档到 target。
 
     发行版 rootfs 里有指向绝对位置的符号链接（``/etc/mtab`` → ``/proc/mounts``），链接
-    目标因此不检查。要守住的是写入位置：成员名与硬链接目标都限制在 target 内，且后续
+    目标因此不检查。要约束的是写入位置：成员名与硬链接目标都限制在 target 内，且后续
     成员不得穿过包内符号链接写到外面（绝对链接在 target 之外时，``link/子项`` 这类成员
     会把内容写到链接指向的真实目录）。
     """
@@ -484,7 +484,7 @@ def _member_filter(
             _reject_escape(member.linkname.lstrip("/"), member, archive)
         if member.ischr() or member.isblk():
             raise GlovesError(f"归档含设备节点，拒绝解包: {member.name}（{archive}）")
-        # tarfile 给的 dest 是解包根目录（末尾带分隔符），成员目标要自己拼；先前的成员
+        # tarfile 给的 dest 是解包根目录（末尾带分隔符），成员目标要自行拼接；先前的成员
         # 已经写入，此处 resolve 会展开包内符号链接
         landing = Path(dest, name)
         parent = landing.parent.resolve()
@@ -509,7 +509,7 @@ def _unpack_zip(archive: Path, target: Path) -> None:
                     raise GlovesError(f"归档成员名越界: {info.filename}（{archive}）")
                 bundle.extract(info, target)
     except zipfile.BadZipFile as exc:
-        # tarfile 与 zipfile 都认不出的包装（例如 .tar.zst），提示到格式这一层
+        # tarfile 与 zipfile 都识别不出的包装（例如 .tar.zst），提示到格式这一层
         raise GlovesError(
             f"归档格式无法识别: {archive}，改用 tar.gz、tar.xz、tar.zst 或 zip"
         ) from exc
@@ -600,7 +600,7 @@ def _pantry(
                 others,
             )
             if produced.is_dir():
-                # 目录条目独占一个 target，先清空再铺，残留文件会让目录指纹对不上
+                # 目录条目独占一个 target，先清空再写入，残留文件会让目录指纹对不上
                 if dest.path.exists():
                     shutil.rmtree(dest.path)
                 place.place_tree(produced, dest.path)
@@ -622,8 +622,8 @@ def _pantry(
 def _reset_overlay(layout: Layout, recipe: Recipe, ui: Ui) -> None:
     """pantry 一侧的 ramdisk 覆盖层整目录重建。
 
-    那些树会原样合进 ramdisk。条目改名或删除后残留的旧文件既占体积也说不清来源，
-    因此每轮按声明的条目重新铺一遍。配方目录一侧的覆盖层由配方自己维护，不清理。
+    那些树会原样合进 ramdisk。条目改名或删除后残留的旧文件既占体积，来源也无从追溯，
+    因此每轮按声明的条目重新写入一遍。配方目录一侧的覆盖层由配方自己维护，不清理。
     """
     for name in oven.ramdisk.overlays(recipe):
         if (recipe.path.parent / name).is_dir():

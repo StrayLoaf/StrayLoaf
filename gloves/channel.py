@@ -75,7 +75,7 @@ def run(
 
 
 def combine(result: subprocess.CompletedProcess) -> str:
-    """外部工具有时把结果打在 stderr 上（fastboot、edl 都这样），两流合并再解析。"""
+    """外部工具有时把结果写在 stderr 上（fastboot、edl 都这样），两流合并再解析。"""
     return "\n".join(part for part in (result.stdout, result.stderr) if part)
 
 
@@ -131,7 +131,7 @@ class Fastboot:
         self.serial = select_serial("fastboot", serials, self.serial)
         self.selected = True
         # ABL 一类 bootloader 不实现 getvar:version，只回 product；两处任一有回包即说明
-        # gadget 在线，只拿 version 做判据会把真机当成失步
+        # gadget 在线，仅凭 version 判定会把真机当成失步
         if not (self.getvar("version") or self.getvar("product")):
             raise GlovesError(
                 "fastboot 设备已枚举但没有回包，gadget 处在失步状态：断电后重新进入 fastboot 模式"
@@ -209,7 +209,7 @@ class Fastboot:
             argv.append(target)
         run(self._target(*argv), purpose=f"复位到 {target}", ui=self.ui, timeout=self.timeout)
         if target == "fastbootd":
-            # userspace fastboot 起来之前 super 写不进去，等到它自报身份
+            # userspace fastboot 就绪之前 super 无法写入，等到它自报身份
             userspace = self.getvar("is-userspace", timeout=self.timeout)
             if userspace != "yes":
                 raise GlovesError(

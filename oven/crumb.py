@@ -101,7 +101,7 @@ def source_date_epoch() -> int:
 def repro_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """给子进程的环境：固定 SOURCE_DATE_EPOCH。
 
-    mkimage 把 timestamp 写进 FIT，mkfs 把 superblock 时间写成当前时刻。不固定住它，
+    mkimage 把 timestamp 写进 FIT，mkfs 把 superblock 时间写成当前时刻。缺少固定时，
     同一份输入每次产出的 payload 哈希都不同，``loaf_id`` 也就失去比对意义。
     """
     return {**os.environ, "SOURCE_DATE_EPOCH": str(source_date_epoch()), **(env or {})}
@@ -204,7 +204,7 @@ class Stage:
         )
 
     def finish(self, **extra: object) -> dict:
-        """写成功 crumb 并返回内容，调用方从中拿耗时与统计。"""
+        """写成功 crumb 并返回内容，调用方从中读取耗时与统计。"""
         metrics = self.metrics()
         payload = {
             "schema": SCHEMA,
@@ -217,7 +217,7 @@ class Stage:
             "metrics": metrics,
             "elapsed_s": round(time.monotonic() - self.started, 1),
         }
-        # 明细写在取度量之后：out_bytes 量的是阶段目录的实占增量，先写会把明细算成产物
+        # 明细写在读取度量之后：out_bytes 统计的是阶段目录的实占增量，先写会把明细算成产物
         profile = self.profile()
         if profile:
             payload["profile"] = profile
@@ -266,7 +266,7 @@ def stage_run(
         )
         raise
     finally:
-        # 复用路径不调 finish，采样线程与计数器在这里收尾；metrics 幂等
+        # 复用路径没有 finish，采样线程与计数器在这里收尾；metrics 幂等
         state.metrics()
 
 
@@ -291,8 +291,8 @@ def write_failure(
 ) -> None:
     """写一份失败 crumb，供下次 ``--resume`` 看出终止在哪个阶段、原因为何。
 
-    终止的现场也要度量：反复失败在同一处、又一个字节都没写进去，说明卡在等待而不是卡在
-    编译，这是排查时最先要看的一条。
+    终止的现场也要度量：反复失败在同一处、又一个字节都没写进去，说明构建停滞在等待
+    外部命令，尚未进入编译；排查时首先查看这条信息。
     """
     payload = {
         "schema": SCHEMA,

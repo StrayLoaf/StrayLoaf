@@ -87,7 +87,7 @@ def _answers(pairs: list[str] | None) -> dict[str, str]:
 
 def run(layout: Layout, ui: Ui, args) -> int:
     recipe = load_recipe(layout, args.recipe, hal=args.hal)
-    # dry-run 也要过一遍校验，让配方错误在开烤前显出来
+    # dry-run 也要过一遍校验，让配方错误在开烤前暴露
     oven.validate(layout, recipe)
     answers = _answers(args.answer)
     passwords = Path(args.passwords).expanduser() if args.passwords else None

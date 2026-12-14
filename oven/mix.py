@@ -54,7 +54,7 @@ def run(
     cache: bool = True,
 ) -> bool:
     jobs = jobs or os.cpu_count() or 1
-    # 工具链先定下来：版本快照按实际装进 PATH 的那一套定，缺件在开工之前报出来
+    # 工具链先确定：版本快照按实际装进 PATH 的那一套记录，缺件在执行之前报出
     chain = chain or toolchain_mod.resolve(layout, recipe, ui)
     tools = _tools(recipe, ui, chain)
     with crumb_mod.stage_run(layout, recipe.name, "mix", tools) as stage:
@@ -75,7 +75,8 @@ def run(
             return True
 
         units = _build_units(recipe)
-        # 树外包的跨原料约束在开工之前核对：内核角色必须存在，包目录与补丁拼写错误也不拖到编译
+        # 树外包的跨原料约束在执行之前核对：内核角色需要存在，包目录与补丁的拼写错误
+        # 在此报出，不会推迟到编译阶段
         dkms_mod.declared(recipe)
         if recipe.hal == "prebuilt":
             ui.info("构建途径 prebuilt：自编 HAL 用预制产物，不在 AOSP 树里编译")
@@ -121,7 +122,7 @@ def run(
                 shutil.rmtree(target)
             ui.task(f"mix: 编译 ingredient/{role}/{recipe.ingredient_version(role)}（-j{jobs}）")
             started = time.monotonic()
-            # 缓存计数只对声明 cache 的单元取，两次 ``ccache --print-stats`` 的差就是该单元的量
+            # 缓存计数只针对声明 cache 的单元统计，两次 ``ccache --print-stats`` 的差就是该单元的量
             stats_before = _ccache_stats(layout) if cache and role in cached else {}
             found, check = _build_one(
                 layout, recipe, role, spec_unit, stage.dir, ui, jobs, chain, values, cache
@@ -173,7 +174,7 @@ def run(
         if vendor_mod.declared(recipe) is not None:
             extra["vendor"] = vendor_mod.assemble(layout, recipe, ui)
         if soong_mod.declared(recipe) or apk_mod.declared(recipe):
-            # 溯源记录这一轮用的是哪条途径；输入指纹里另有 prebuilt 目录的内容
+            # 溯源记录这一轮采用的构建途径；输入指纹里另有 prebuilt 目录的内容
             extra["hal"] = recipe.hal
         record = _cache_record(layout, cached, cache, before_stats) if cached else {}
         if record:
@@ -268,7 +269,7 @@ def _cache_delta(before: dict[str, int], after: dict[str, int]) -> dict[str, int
 def _report_units(ui: Ui, built: list[dict], reused: int) -> None:
     """单元耗时排序：只在 ``-v`` 下输出，完整记录在 mix 目录的 ``units.json``。
 
-    一次烘焙的耗时集中在少数几个单元上，逐个列全不如按耗时降序列前几项。
+    一次烘焙的耗时集中在少数几个单元上，按耗时降序输出前几项。
     """
     if not ui.verbose or not (built or reused):
         return
@@ -304,7 +305,7 @@ def _prepare_units(layout: Layout, recipe: Recipe) -> dict[str, str]:
     recorded = output.get("units")
     if isinstance(recorded, dict) and recorded:
         return {str(role): str(digest) for role, digest in recorded.items()}
-    # 旧 crumb 只记整树指纹：现算一遍按原料的指纹，不把整棵树当成每个单元的输入
+    # 旧 crumb 只记录整树指纹：现场计算按原料的指纹，不把整棵树当成每个单元的输入
     src = prepare_dir / str(output.get("path", "src"))
     return {
         role: tree_digest(src / role / recipe.ingredient_version(role), content=True)
@@ -316,9 +317,9 @@ def _unit_sources(layout: Layout, recipe: Recipe, spec: dict) -> dict[str, str]:
     """单元自己引用的外部文件：内容指纹按配方里写的相对路径索引。
 
     build 段的 files、fragments 与 modules.list 是路径，只把路径字符串放进指纹时，
-    内容改了单元依旧被判为未变。改一条 Kconfig 片段、换一份设备树之后内核继续复用
-    上一轮的产物，这正是“改片段没生效”的来源。取内容哈希，索引用配方里的写法而不是
-    解析后的绝对路径，指纹因此与仓库位置无关。
+    内容改了单元依旧被判为未变：改一条 Kconfig 片段、换一份设备树之后内核继续复用
+    上一轮的产物，这正是「改片段未生效」问题的来源。指纹记录内容哈希，索引采用配方里
+    写的相对路径，与仓库位置无关。
     """
     sources: dict[str, str] = {}
     for item in spec.get("files", []) or []:
@@ -334,11 +335,11 @@ def _unit_sources(layout: Layout, recipe: Recipe, spec: dict) -> dict[str, str]:
         sources[f"modules/{relative}"] = sha256_file(_resolve_source(layout, recipe, relative))
     script = spec.get("script")
     if isinstance(script, str):
-        # 索引取配方里的写法而不是解析后的绝对路径，指纹与仓库位置无关
+        # 索引采用配方里写的相对路径，指纹与仓库位置无关
         sources[f"script/{script}"] = sha256_file(resolve_repo_file(layout, recipe, script))
     dkms = spec.get("dkms")
     if isinstance(dkms, dict):
-        # 树外包把板级补丁叠在取来的源码上：补丁内容变了，模块必须重编
+        # 树外包把板级补丁叠加在获取的源码上：补丁内容变了，模块随之重编
         patterns = dkms.get("patches") or []
         for pattern in [patterns] if isinstance(patterns, str) else patterns:
             for patch in sorted(recipe.path.parent.glob(str(pattern))):
@@ -367,7 +368,7 @@ def _unit_digest(
     sources = _unit_sources(layout, recipe, spec)
     if sources:
         payload["sources"] = sources
-    # 树外包的源码从内核原料的 prepare 产物里取，那棵树变了就要重编
+    # 树外包的源码从内核原料的 prepare 产物里获取，那棵树变了就需要重编
     dkms = spec.get("dkms")
     if isinstance(dkms, dict):
         kernel = dkms.get("kernel")
@@ -442,14 +443,14 @@ def _recipe_inputs(layout: Layout, recipe: Recipe, values: dict[str, str]) -> li
     """mix 实际消费的配方内容：build 段、工具链声明与 rootfs 段。
 
     只挑 mix 读到的字段，并把 build 引用到的文件（铺入源码树的配置、Kconfig 片段、
-    模块清单）一并计入；整体配方的哈希会让无关修改清掉编译缓存。
+    模块清单）一并计入；整体配方的哈希会让无关修改使编译缓存失效。
     """
     consumed = {
         "hardware": recipe.data.get("hardware") or {},
         "ingredient": recipe.inputs.get("ingredient") or {},
         "toolchain": recipe.inputs.get("toolchain") or {},
         "rootfs": recipe.data.get("rootfs") or {},
-        # 每机占位值也进指纹：换一个蓝牙地址就要重打一遍镜像
+        # 每机占位值也进指纹：换一个蓝牙地址就需要重新生成镜像
         "placeholders": values,
     }
     payload = json.dumps(consumed, sort_keys=True, ensure_ascii=False).encode()
@@ -496,8 +497,8 @@ def _build_units(recipe: Recipe) -> dict[str, dict]:
 def _ordered(units: dict[str, dict]) -> dict[str, dict]:
     """把被引用的单元排到引用的单元前面。
 
-    dkms 单元以另一个单元的构建树为模块头，顺序反过来时编出来的模块头版本对不上，
-    这里按 ``build.dkms.kernel`` 做一次拓扑排序。其余单元保持配方里的声明顺序。
+    dkms 单元以另一个单元的构建树为模块头，顺序颠倒时编出来的模块头版本无法匹配，
+    这里按 ``build.dkms.kernel`` 执行一次拓扑排序。其余单元保持配方里的声明顺序。
     """
     ordered: dict[str, dict] = {}
 
@@ -538,19 +539,19 @@ def _build_one(
     if not prepared.is_dir():
         raise GlovesError(f"prepare 产物缺失: {prepared}")
 
-    # soong 单元在 AOSP 树里编，不经 make，源码同步与产物归置由 ``oven.soong`` 负责
+    # soong 单元在 AOSP 树里编译，不经 make，源码同步与产物归置由 ``oven.soong`` 负责
     if isinstance(spec.get("soong"), dict):
         records = soong_mod.build(
             layout, recipe, name, spec["soong"], prepared, stage_dir, ui, jobs
         )
         return records, None
 
-    # apk 单元只过 aapt2 与 apksigner，源码与产物归置由 ``oven.apk`` 负责
+    # apk 单元只经过 aapt2 与 apksigner，源码与产物归置由 ``oven.apk`` 负责
     if isinstance(spec.get("apk"), dict):
         records = apk_mod.build(layout, recipe, name, spec["apk"], prepared, stage_dir, ui, jobs)
         return records, None
 
-    # dkms 单元自己铺源码与叠补丁，对另一个单元的构建树交叉编译
+    # dkms 单元自己铺设源码并叠加补丁，对另一个单元的构建树交叉编译
     if isinstance(spec.get("dkms"), dict):
         env = _unit_env(layout, recipe, spec, chain, jobs, cache, ui)
         records = dkms_mod.build(
@@ -774,7 +775,7 @@ def _collect_artifacts(
         source = tree / str(entry.get("from", ""))
         destination = target_dir / str(entry.get("to") or source.name)
         if source.is_dir():
-            # 目录产物按整目录复制：GKI 的 modules/ 一类由它进 artifacts
+            # 目录产物按整目录复制：GKI 的 modules/ 一类产物由此进入 artifacts
             place.place_tree(source, destination)
             record = {
                 "ingredient": name,

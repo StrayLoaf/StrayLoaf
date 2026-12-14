@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""pack 阶段：把 bake 的 payload 组装成 loaf，写 crumb、算 loaf_id、归档。
+"""pack 阶段：把 bake 的 payload 组装成 loaf，写入 crumb、计算 loaf_id、归档。
 
 归档按固定顺序与时间戳写出，同一份 loaf 重复归档得到相同字节。
 """
@@ -28,7 +28,7 @@ def run(
 ) -> bool:
     tools = crumb_mod.tools_snapshot()
     with crumb_mod.stage_run(layout, recipe.name, "pack", tools, watch=[layout.loaves]) as stage:
-        # 印章在开工前定下来：密钥缺失或权限过宽时一个文件都不写
+        # 印章在执行之前确定：密钥缺失或权限过宽时不写入任何文件
         stamp = stamp_mod.declared(layout, recipe)
         bake_crumb = crumb_mod.read_crumb(
             crumb_mod.stage_dir(layout, recipe.name, "bake") / crumb_mod.CRUMB_NAME
@@ -85,7 +85,7 @@ def _intact(target: Path, archive: Path) -> bool:
     """复用的成色核对：目录、归档、crumb 与尺寸。
 
     内容哈希交给 ``gloves verify``：每片 payload 动辄数 GB，``--resume`` 每次重读会把复用
-    省下的时间还回去。这里察觉目录被改名、payload 被截断、单片 crumb 与顶层不一致。
+    省下的时间消耗回去。这里察觉目录被改名、payload 被截断、单片 crumb 与顶层不一致。
     """
     if not target.is_dir() or not archive.is_file():
         return False
@@ -116,7 +116,7 @@ def _assemble(
     built_at = _timestamp()
     sources = _sources(layout, recipe)
     bake_dir = crumb_mod.stage_dir(layout, recipe.name, "bake")
-    # 未声明 stamp 时保留无印章的标记，读者一眼看出这份 loaf 没有签名
+    # 未声明 stamp 时保留无印章的标记，读者据此看出这份 loaf 没有签名
     summary = stamp.summary(layout.root) if stamp is not None else {"algorithm": "none"}
     written: list[dict] = []
 
@@ -133,7 +133,7 @@ def _assemble(
         payload = slice_dir / source.name
         # 与 bake 阶段共享数据块：后续盖章改写 loaf 副本时由 reflink 完成写时复制
         place.place_file(source, payload)
-        # 逐片哈希已在 bake 阶段算过，复制只可能改变尺寸；这里不重读数 GB 的 payload
+        # 逐片哈希已在 bake 阶段计算过，复制只可能改变尺寸；这里不重读数 GB 的 payload
         size = payload.stat().st_size
         declared = int(item.get("bytes", -1))
         if declared >= 0 and size != declared:
@@ -192,8 +192,8 @@ def _assemble(
 def _sources(layout: Layout, recipe: Recipe) -> dict:
     """slice crumb 里的来源摘要：原料版本、来源、pantry 条目与 oven 版本。
 
-    ``source`` 与 ``url``/``ref``/``sha256`` 一并记下，拿到 loaf 就能回答「这份内核从哪来」。
-    自编单元选 ``prebuilt`` 时条目改用 ``pick`` 与 ``prebuilt`` 描述，并记下预制目录的内容
+    ``source`` 与 ``url``/``ref``/``sha256`` 一并记录，得到 loaf 就能回答「这份内核来自哪里」。
+    自编单元选 ``prebuilt`` 时条目改用 ``pick`` 与 ``prebuilt`` 描述，并记录预制目录的内容
     指纹；``hal`` 写在顶层。
     """
     active = recipe.active_ingredients()
