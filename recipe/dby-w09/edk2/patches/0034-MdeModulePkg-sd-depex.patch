@@ -1,0 +1,33 @@
+diff --git a/Common/edk2/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf b/Common/edk2/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
+--- a/Common/edk2/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
++++ b/Common/edk2/MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
+@@ -48,3 +48,7 @@
+   gEdkiiNonDiscoverableUfsDeviceGuid        ## CONSUMES ## GUID
+   gEdkiiNonDiscoverableUhciDeviceGuid       ## CONSUMES ## GUID
+   gEdkiiNonDiscoverableXhciDeviceGuid       ## CONSUMES ## GUID
++
++# 入口处 LocateProtocol 必须成功，非一致性 DMA 也要用它做缓存维护
++[Depex]
++  gEfiCpuArchProtocolGuid
+diff --git a/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHcDxe.inf b/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHcDxe.inf
+--- a/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHcDxe.inf
++++ b/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHcDxe.inf
+@@ -72,3 +72,7 @@
+ 
+ [Pcd]
+   gEfiMdeModulePkgTokenSpaceGuid.PcdSdMmcGenericTimeoutValue  ## CONSUMES
++
++# 控制器句柄上的 PciIo 由 NonDiscoverablePciDeviceDxe 装出
++[Depex]
++  gEfiPciIoProtocolGuid
+diff --git a/Common/edk2/MdeModulePkg/Bus/Sd/SdDxe/SdDxe.inf b/Common/edk2/MdeModulePkg/Bus/Sd/SdDxe/SdDxe.inf
+--- a/Common/edk2/MdeModulePkg/Bus/Sd/SdDxe/SdDxe.inf
++++ b/Common/edk2/MdeModulePkg/Bus/Sd/SdDxe/SdDxe.inf
+@@ -64,3 +64,7 @@
+ 
+ [UserExtensions.TianoCore."ExtraFiles"]
+   SdDxeExtra.uni
++
++# 槽位由 SdMmcPciHcDxe 在绑定控制器时装出
++[Depex]
++  gEfiSdMmcPassThruProtocolGuid

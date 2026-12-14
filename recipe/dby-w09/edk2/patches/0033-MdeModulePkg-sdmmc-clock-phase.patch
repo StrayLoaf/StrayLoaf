@@ -1,0 +1,172 @@
+diff --git a/Common/edk2/MdeModulePkg/Include/Protocol/SdMmcOverride.h b/Common/edk2/MdeModulePkg/Include/Protocol/SdMmcOverride.h
+--- a/Common/edk2/MdeModulePkg/Include/Protocol/SdMmcOverride.h
++++ b/Common/edk2/MdeModulePkg/Include/Protocol/SdMmcOverride.h
+@@ -16,7 +16,7 @@
+ #define EDKII_SD_MMC_OVERRIDE_PROTOCOL_GUID \
+   { 0xeaf9e3c1, 0xc9cd, 0x46db, { 0xa5, 0xe5, 0x5a, 0x12, 0x4c, 0x83, 0x23, 0x23 } }
+ 
+-#define EDKII_SD_MMC_OVERRIDE_PROTOCOL_VERSION  0x3
++#define EDKII_SD_MMC_OVERRIDE_PROTOCOL_VERSION  0x4
+ 
+ typedef struct _EDKII_SD_MMC_OVERRIDE EDKII_SD_MMC_OVERRIDE;
+ 
+@@ -90,10 +90,32 @@
+   EdkiiSdMmcInitHostPost,
+   EdkiiSdMmcUhsSignaling,
+   EdkiiSdMmcSwitchClockFreqPost,
+-  EdkiiSdMmcGetOperatingParam
++  EdkiiSdMmcGetOperatingParam,
++  //
++  // 追加在末尾，已有取值的含义保持不变。部分控制器（Qualcomm SDCC）不用
++  // SDHCI 的分频字段，只能由平台在每次换频之前直接把基频调到目标值，因此需
++  // 要在写 Clock Control 之前拿到目标频率的回调。
++  //
++  EdkiiSdMmcSetClockPre
+ } EDKII_SD_MMC_PHASE_TYPE;
+ 
+ /**
++  Phase data of EdkiiSdMmcSetClockPre.
++
++  ClockFreq is the frequency the core is about to run at, in Hz. A platform that
++  owns the base clock (for example through a clock controller that feeds the SD
++  host directly) programs it in this callback and sets PlatformClock to TRUE;
++  the driver then enables the internal clock without programming the SDHCI
++  divider. Platforms that leave PlatformClock FALSE keep the generic divider
++  path.
++**/
++typedef struct {
++  UINT64           ClockFreq;
++  SD_MMC_BUS_MODE  BusTiming;
++  BOOLEAN          PlatformClock;
++} EDKII_SD_MMC_CLOCK_SETTING;
++
++/**
+   Override function for SDHCI capability bits
+ 
+   @param[in]      ControllerHandle      The EFI_HANDLE of the controller.
+diff --git a/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHci.c b/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHci.c
+--- a/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHci.c
++++ b/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHci.c
+@@ -820,14 +820,15 @@
+   IN UINT64                  ClockFreq
+   )
+ {
+-  EFI_STATUS           Status;
+-  UINT32               SettingFreq;
+-  UINT32               Divisor;
+-  UINT32               Remainder;
+-  UINT16               ClockCtrl;
+-  UINT32               BaseClkFreq;
+-  UINT16               ControllerVer;
+-  EFI_PCI_IO_PROTOCOL  *PciIo;
++  EFI_STATUS                  Status;
++  UINT32                      SettingFreq;
++  UINT32                      Divisor;
++  UINT32                      Remainder;
++  UINT16                      ClockCtrl;
++  UINT32                      BaseClkFreq;
++  UINT16                      ControllerVer;
++  EFI_PCI_IO_PROTOCOL         *PciIo;
++  EDKII_SD_MMC_CLOCK_SETTING  ClockSetting;
+ 
+   PciIo         = Private->PciIo;
+   BaseClkFreq   = Private->BaseClkFreq[Slot];
+@@ -837,36 +838,79 @@
+     return EFI_INVALID_PARAMETER;
+   }
+ 
+-  if (ClockFreq > (BaseClkFreq * 1000)) {
+-    ClockFreq = BaseClkFreq * 1000;
+-  }
+-
+   //
+-  // Calculate the divisor of base frequency.
++  // 平台在写 Clock Control 之前把基频调到目标值的通道。Qualcomm SDCC 这类控制器不用
++  // SDHCI 的分频字段，GCC 的输出直接送给卡，分频改由平台一侧完成；回调把
++  // PlatformClock 置真之后，下面的分频计算整段跳过。
+   //
+-  Divisor     = 0;
+-  SettingFreq = BaseClkFreq * 1000;
+-  while (ClockFreq < SettingFreq) {
+-    Divisor++;
+-
+-    SettingFreq = (BaseClkFreq * 1000) / (2 * Divisor);
+-    Remainder   = (BaseClkFreq * 1000) % (2 * Divisor);
+-    if ((ClockFreq == SettingFreq) && (Remainder == 0)) {
+-      break;
++  ClockSetting.ClockFreq     = ClockFreq * 1000;
++  ClockSetting.BusTiming     = BusTiming;
++  ClockSetting.PlatformClock = FALSE;
++  if ((mOverride != NULL) && (mOverride->NotifyPhase != NULL)) {
++    Status = mOverride->NotifyPhase (
++                          Private->ControllerHandle,
++                          Slot,
++                          EdkiiSdMmcSetClockPre,
++                          &ClockSetting
++                          );
++    if (EFI_ERROR (Status)) {
++      DEBUG ((
++        DEBUG_ERROR,
++        "%a: SD/MMC pre clock notifier callback failed - %r\n",
++        __FUNCTION__,
++        Status
++        ));
++      return Status;
++    }
++  }
++
++  if (ClockSetting.PlatformClock) {
++    Divisor = 0;
++  } else {
++    if (ClockFreq > (BaseClkFreq * 1000)) {
++      ClockFreq = BaseClkFreq * 1000;
+     }
+ 
+-    if ((ClockFreq == SettingFreq) && (Remainder != 0)) {
+-      SettingFreq++;
++    //
++    // Calculate the divisor of base frequency.
++    //
++    Divisor     = 0;
++    SettingFreq = BaseClkFreq * 1000;
++    while (ClockFreq < SettingFreq) {
++      Divisor++;
++
++      SettingFreq = (BaseClkFreq * 1000) / (2 * Divisor);
++      Remainder   = (BaseClkFreq * 1000) % (2 * Divisor);
++      if ((ClockFreq == SettingFreq) && (Remainder == 0)) {
++        break;
++      }
++
++      if ((ClockFreq == SettingFreq) && (Remainder != 0)) {
++        SettingFreq++;
++      }
+     }
+   }
+ 
+-  DEBUG ((DEBUG_INFO, "BaseClkFreq %dMHz Divisor %d ClockFreq %dKhz\n", BaseClkFreq, Divisor, ClockFreq));
++  DEBUG ((
++    DEBUG_INFO,
++    "BaseClkFreq %dMHz Divisor %d ClockFreq %dKhz platform clock %d\n",
++    BaseClkFreq,
++    Divisor,
++    ClockFreq,
++    ClockSetting.PlatformClock
++    ));
+ 
+   //
+   // Set SDCLK Frequency Select and Internal Clock Enable fields in Clock Control register.
+   //
+-  if ((ControllerVer >= SD_MMC_HC_CTRL_VER_300) &&
+-      (ControllerVer <= SD_MMC_HC_CTRL_VER_420))
++  if (ClockSetting.PlatformClock) {
++    //
++    // 平台接管分频时 SDHCI 的分频字段整段不用，控制器版本号与这段计算无关：
++    // SDCC5 上报的版本号不在下面的取值范围内，放行这条路径让它照常工作。
++    //
++    ClockCtrl = 0;
++  } else if ((ControllerVer >= SD_MMC_HC_CTRL_VER_300) &&
++             (ControllerVer <= SD_MMC_HC_CTRL_VER_420))
+   {
+     ASSERT (Divisor <= 0x3FF);
+     ClockCtrl = ((Divisor & 0xFF) << 8) | ((Divisor & 0x300) >> 2);

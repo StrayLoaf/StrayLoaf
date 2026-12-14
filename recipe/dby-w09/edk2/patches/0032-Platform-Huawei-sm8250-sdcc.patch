@@ -1,0 +1,40 @@
+diff --git a/Platform/Huawei/sm8250/dby-w09.dsc b/Platform/Huawei/sm8250/dby-w09.dsc
+--- a/Platform/Huawei/sm8250/dby-w09.dsc
++++ b/Platform/Huawei/sm8250/dby-w09.dsc
+@@ -64,6 +64,16 @@
+   MdeModulePkg/Bus/Scsi/ScsiBusDxe/ScsiBusDxe.inf
+   MdeModulePkg/Bus/Scsi/ScsiDiskDxe/ScsiDiskDxe.inf
+ 
++  # SD 卡：本驱动准备 SDCC2 的时钟、SDC2 焊盘与寄存器窗口，把控制器的 4 KiB 窗口
++  # 以 NonDiscoverable SDHCI 交给通用栈；SdMmcPciHcDxe 完成枚举，SdDxe 装出块设备
++  Platform/Huawei/sm8250/Drivers/SdccQcomDxe/SdccQcomDxe.inf
++  MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
++  MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHcDxe.inf
++  MdeModulePkg/Bus/Sd/SdDxe/SdDxe.inf
++
++  # SD 探针：在 Shell 里读 SDHCI 寄存器、SDC2 焊盘与 PM8150L 的 LDO 状态
++  Platform/Huawei/sm8250/Applications/SdProbe/SdProbe.inf
++
+   # 串口通道门控：DXE 派发时把 SerialShell 插到 BootOrder 第一位；主机打开串口
+   # 时应用接管控制台，否则应用立即返回、SimpleInit 照常启动
+   Platform/Huawei/sm8250/Drivers/ChannelBootDxe/ChannelBootDxe.inf
+diff --git a/Platform/Huawei/sm8250/dby-w09.fdf.inc b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+--- a/Platform/Huawei/sm8250/dby-w09.fdf.inc
++++ b/Platform/Huawei/sm8250/dby-w09.fdf.inc
+@@ -9,6 +9,16 @@
+   SECTION UI = "ButtonsDxe"
+ }
+ 
++// SD 卡控制器：SM8250 的 SDCC2 由平台驱动准备时钟、焊盘与寄存器窗口，控制器窗口
++// 按 NonDiscoverable SDHCI 交给通用的 SdMmcPciHcDxe；枚举与块设备由 SdDxe 完成
++INF Platform/Huawei/sm8250/Drivers/SdccQcomDxe/SdccQcomDxe.inf
++INF MdeModulePkg/Bus/Pci/NonDiscoverablePciDeviceDxe/NonDiscoverablePciDeviceDxe.inf
++INF MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHcDxe.inf
++INF MdeModulePkg/Bus/Sd/SdDxe/SdDxe.inf
++
++// SD 探针：在 Shell 里读 SDHCI 寄存器、SDC2 焊盘与 PM8150L 的 LDO 状态
++INF Platform/Huawei/sm8250/Applications/SdProbe/SdProbe.inf
++
+ // USB 设备模式：厂商 UsbInitDxe 的实例接口在入口处装出，本驱动按设备模式启动主核心
+ INF Platform/Huawei/sm8250/Drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.inf
+ 

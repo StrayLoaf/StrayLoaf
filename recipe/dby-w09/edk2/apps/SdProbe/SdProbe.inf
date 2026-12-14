@@ -1,0 +1,51 @@
+## @file
+#  SD 探针：在 UEFI Shell 里观察 SDCC2、伪 PCI 设备、SdMmcPciHcDxe 与块设备。
+#
+#  只读命令有 `status`、`regs`、`clk`、`pins`、`vreg read`、`spmi`、`rpmh`、`log`；
+#  `clk <hz>`、`pins <hex>`、`rpmh on|off`、`reinit` 与 `logclear` 会改变设备状态。
+#
+#  SPDX-License-Identifier: GPL-2.0-only
+##
+
+[Defines]
+  INF_VERSION                    = 0x00010019
+  BASE_NAME                      = SdProbe
+  FILE_GUID                      = 4b7d2e01-8c53-4f6a-91b0-3e5d7a2c8f64
+  MODULE_TYPE                    = UEFI_APPLICATION
+  VERSION_STRING                 = 1.0
+  ENTRY_POINT                    = SdProbeMain
+
+[Sources]
+  SdProbe.c
+  QcomRpmhVreg.c
+  QcomRpmhVreg.h
+
+[Packages]
+  MdeModulePkg/MdeModulePkg.dec
+  MdePkg/MdePkg.dec
+  Silicon/Qualcomm/QcomPkg/QcomPkg.dec
+
+[LibraryClasses]
+  BaseLib
+  BaseMemoryLib
+  DevicePathLib
+  DxeServicesTableLib
+  IoLib
+  MemoryAllocationLib
+  PrintLib
+  UefiApplicationEntryPoint
+  UefiBootServicesTableLib
+  UefiLib
+
+[Protocols]
+  gEfiBlockIoProtocolGuid
+  gEfiClockProtocolGuid
+  gEfiDevicePathProtocolGuid
+  gEfiLoadedImageProtocolGuid
+  gEfiPciIoProtocolGuid
+  gEfiSdMmcPassThruProtocolGuid
+  gEdkiiNonDiscoverableDeviceProtocolGuid
+  gQcomPmicVregProtocolGuid
+
+[Guids]
+  gEdkiiNonDiscoverableSdhciDeviceGuid

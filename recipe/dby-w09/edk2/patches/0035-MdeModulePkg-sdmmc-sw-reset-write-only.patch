@@ -1,0 +1,81 @@
+SDCC5 的 SDHCI 软复位寄存器只能写，读回无效
+
+Qualcomm SDCC5（mci_removed 变体）把 SDHCI 的 Software Reset 寄存器放在 0x2F。
+写入之后复位照常发生，读回则从总线收到同步外部中止（ESR EC=0x25、DFSC=0x10），
+缓冲区保持旧值。原来「先 OR 读、再写、再轮询到清零」的流程因此有两处问题：
+OR 之前的那次读会中止，轮询的每次读也会中止，读回的值永远清不了零，于是
+十几秒之后报一次与实际结果相反的 Time out。
+
+实测依据：复位之后 VENDOR_SPEC 回到 POR 值 0x0A0C、POWER_CONTROL 被清成 0x00，
+说明复位本身执行成功；随后对该偏移的读一律中止。
+
+同一条寄存器在两个函数里被轮询：SdMmcHcReset 的「复位全部」，以及
+SdMmcSoftwareReset 在命令超时之后的命令行复位与数据线复位。两处都改成只写，
+按硬件的复位完成时间留一段固定延时。SdMmcSoftwareReset 这一处占引导时长的大部分：
+SD 槽上的 eMMC 探测与 SDIO 探测各自触发一次错误恢复，每次在轮询上停 11 秒，
+整段引导因此多花 22 秒。2026-12-14 02:56 的日志里，+0.611 与 +11.631 各有一条
+Error interrupt status = 1，随后各有一次 TRB failed with Time out。
+
+平台侧（SdccQcomDxe 的 EdkiiSdMmcResetPre 相位）也会补一次同样的复位，两次写入
+同一个「复位全部」位没有副作用。
+
+--- a/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHci.c
++++ b/Common/edk2/MdeModulePkg/Bus/Pci/SdMmcPciHcDxe/SdMmcPciHci.c
+@@ -507,26 +507,18 @@
+ 
+   PciIo   = Private->PciIo;
+   SwReset = BIT0;
+-  Status  = SdMmcHcOrMmio (PciIo, Slot, SD_MMC_HC_SW_RST, sizeof (SwReset), &SwReset);
++  //
++  // SDCC5 的软复位寄存器只能写，读回会触发外部中止，因此不走 OR 写，
++  // 也不做读回轮询：写入之后按复位的最短完成时间留一段固定延时。
++  //
++  Status = SdMmcHcRwMmio (PciIo, Slot, SD_MMC_HC_SW_RST, FALSE, sizeof (SwReset), &SwReset);
+ 
+   if (EFI_ERROR (Status)) {
+     DEBUG ((DEBUG_ERROR, "SdMmcHcReset: write SW Reset for All fails: %r\n", Status));
+     return Status;
+   }
+ 
+-  Status = SdMmcHcWaitMmioSet (
+-             PciIo,
+-             Slot,
+-             SD_MMC_HC_SW_RST,
+-             sizeof (SwReset),
+-             BIT0,
+-             0x00,
+-             SD_MMC_HC_GENERIC_TIMEOUT
+-             );
+-  if (EFI_ERROR (Status)) {
+-    DEBUG ((DEBUG_INFO, "SdMmcHcReset: reset done with %r\n", Status));
+-    return Status;
+-  }
++  gBS->Stall (1000);
+ 
+   //
+   // Enable all interrupt after reset all.
+@@ -2419,19 +2411,12 @@
+   if (EFI_ERROR (Status)) {
+     return Status;
+   }
+ 
+-  Status = SdMmcHcWaitMmioSet (
+-             Private->PciIo,
+-             Slot,
+-             SD_MMC_HC_SW_RST,
+-             sizeof (SwReset),
+-             0xFF,
+-             0,
+-             SD_MMC_HC_GENERIC_TIMEOUT
+-             );
+-  if (EFI_ERROR (Status)) {
+-    return Status;
+-  }
++  //
++  // 与「复位全部」同理：这个偏移只能写，读回拿到的是旧值，轮询永远等不到清零。
++  // 这一处由命令超时之后的错误恢复进入，每次恢复在轮询上多花 11 秒。
++  //
++  gBS->Stall (1000);
+ 
+   return EFI_SUCCESS;
+ }

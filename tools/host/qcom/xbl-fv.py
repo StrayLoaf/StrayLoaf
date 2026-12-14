@@ -14,17 +14,18 @@ xbl.img 是 AArch64 ELF64，一个 PT_LOAD 段里放着固件卷；FV 中
     <config-dir>/<文件名>            # FREEFORM + UI + RAW 的配置档
 
 配置档是厂商栈在运行时按 **UI 名**查找的 FREEFORM 文件：loader 枚举全部固件卷句柄，
-读每个文件的 UI 节（类型 0x15）与请求的名字比对，命中后再取 RAW 节（类型 0x19）。
+读每个文件的 UI 节（类型 0x15）与请求的名字比对，命中后再读取 RAW 节（类型 0x19）。
 厂商固件卷里有四项，本仓库的 FDF 此前一项都没有打进；缺少 ``SecParti.cfg`` 时 UFSDxe 的
 ``ConfigStorPartitions`` 会在 ``OpenParser failed`` 处失败，其余三项留给后续打包的厂商模块。
 名字与 GUID 一并校验，打进 FDF 的 ``FILE FREEFORM`` 沿用厂商 GUID。
 
 期望清单来自 edk2-msm ``e1952621f419`` 的 ``Platform/Qualcomm/sm8250/dxe.fdf.inc`` 28 项，
-加上 ``Platform/Huawei/sm8250/dby-w09.fdf.inc`` 里的 ``ButtonsDxe``、``UsbInitDxe`` 与
-``ChargerExDxe``。``UsbInitDxe`` 负责把 USB 核心配置成设备模式，``ChargerExDxe`` 提供
-``UsbConfigDxe`` 在入口处查询的 ``gChargerExProtocolGuid``；两者在 edk2-msm 的 sm8250 清单里
-都没有，本机 XBL 的固件卷里有。清单写在下面，导出时逐条比对，缺项或 GUID 不符时终止并列出差异；
-配置档按同一原则核对名字与 GUID。
+加上 ``Platform/Huawei/sm8250/dby-w09.fdf.inc`` 里的 ``ButtonsDxe``、``UsbInitDxe``、
+``ChargerExDxe`` 与 ``SdccDxe``。``UsbInitDxe`` 负责把 USB 核心配置成设备模式，
+``ChargerExDxe`` 提供 ``UsbConfigDxe`` 在入口处查询的 ``gChargerExProtocolGuid``；
+``SdccDxe`` 是 SD 卡控制器驱动，SimpleInit 靠它读到卡上 rootfs 里的内核与 initramfs。
+几项在 edk2-msm 的 sm8250 清单里都没有，本机 XBL 的固件卷里有。清单写在下面，导出时逐条
+比对，缺项或 GUID 不符时终止并列出差异；配置档按同一原则核对名字与 GUID。
 
 内容未变时不重写目标文件，同一份 xbl.img 反复提取的产物 mtime 与字节都不变，构建结果因此
 与执行次数无关。配方以 ``python3`` 直接调用本脚本，依赖只有标准库。
@@ -109,6 +110,7 @@ DRIVERS: tuple[tuple[str, str], ...] = (
     ("ResetRuntimeDxe", "3AE17DB7-3CC5-4B89-9304-9549211057EF"),
     ("RpmhDxe", "CB29F4D1-7F37-4692-A416-93E82E219766"),
     ("ScmDxe", "2D7A83E3-E343-4FFB-9109-631F2EE11694"),
+    ("SdccDxe", "F10F76DB-42C1-533F-34A8-69BE24653110"),
     ("ShmBridgeDxe", "9C1EB71F-DD6C-4ED5-9F6A-5CC0CA789F16"),
     ("SmemDxe", "F541D663-4A48-40AA-AABF-FF158CCAE34C"),
     ("SPMI", "2A7B4BEF-80CD-49E1-B473-374BA4D673FC"),
