@@ -3,7 +3,7 @@
 StrayLoaf 是一套镜像构建工具，按配方为设备产出内核与系统镜像，并把镜像写入设备、在设备上执行检查项。
 
 项目处于早期开发阶段，接口、配方与文档仍会调整，升级前宜核对变更记录。更多发行版与设备
-支持将随版本逐步补齐，敬请期待并关注后续版本。问题与建议请提交到
+支持将随版本逐步补齐。问题与建议请提交到
 [GitHub issue](https://github.com/StrayLoaf/StrayLoaf/issues)，报告要点参见
 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -109,8 +109,7 @@ StrayLoaf 会写入设备分区并替换系统镜像。刷写过程存在风险�
 
 感谢 protobuf-c、liblp、avbtool 与 soong 的项目与维护者。
 
-StrayLoaf 建立在这些工作之上，在此一并致谢。
-具体内容可以参考 `ACKNOWLEDGEMENTS.md`。
+详见 `ACKNOWLEDGEMENTS.md`。
 
 版本：0.0.1
 
