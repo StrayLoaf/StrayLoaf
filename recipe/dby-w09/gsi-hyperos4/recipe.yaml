@@ -49,7 +49,7 @@ inputs:
       url: https://android.googlesource.com/kernel/common
       ref: android17-6.18
       # 应用顺序按文件名，与 ../aosp16/shared/patches/series 的列出顺序一致；series 保留下来
-      # 作为每条补丁的缘由说明，glob 只挑 *.patch，不会把它当成补丁
+      # 作为每条补丁的缘由说明，glob 只选取 *.patch，不会把它当成补丁
       patches: ../aosp16/shared/patches/*.patch
       build:
         env:
@@ -95,7 +95,7 @@ inputs:
     # 音频 HAL：AOSP 的 AIDL 参考实现（android.hardware.audio.core IModule/default）
     # 的设备化复刻，流由它的 ALSA 后端（libtinyalsautils）打开本机声卡。core 与
     # effect 两族要成对：Framework 的 createPreferredImpl() 要求类型与主版本一致，
-    # 缺一族即拿到空指针，audioserver 死在 onFirstRef()。后九个库是这两个可执行
+    # 缺一族即得到空指针，audioserver 在 onFirstRef() 崩溃。后九个库是这两个可执行
     # 文件的 NEEDED 闭包，GSI 的 /system/lib64 对 vendor 命名空间只开放 LLNDK 那一批，
     # 所以按 vendor 变体各编一份。
     audio:
@@ -174,8 +174,8 @@ inputs:
 
     # 设备侧的框架配置覆盖包（RRO）：源码收在 ../aosp16/shared/overlays/，由 aapt2 编资源、
     # apksigner 用 AOSP 的平台测试密钥签名（与 GSI 的 framework-res 同一份，
-    # OverlayManagerService 才认）。两包共用的启用表归自动亮度包，随 files 铺进
-    # overlay/config/。--hal prebuilt 时从 pantry 的导入产物拿，两份声明并存。
+    # OverlayManagerService 才接受）。两包共用的启用表归自动亮度包，随 files 铺进
+    # overlay/config/。--hal prebuilt 时从 pantry 的导入产物读取，两份声明并存。
     display-overlay:
       version: dby-w09
       source: local
@@ -217,8 +217,8 @@ inputs:
       hash: sha256:a4c0cbafc102998805679a2947aa82dd3b0abf1a1c0b372f1630b8ea327e2e8a
 
     # Adreno 650：原厂 a650_sqe.fw 的版本字低 12 位是 0x093，低于
-    # a6xx_ucode_check_version() 对 a650 的门限 0x095，驱动直接拒绝加载，因此只挑上游；
-    # a650_gmu.bin 原厂与上游逐字节一致，用原厂那份
+    # a6xx_ucode_check_version() 对 a650 的门限 0x095，驱动直接拒绝加载，因此只选用上游；
+    # a650_gmu.bin 原厂与上游逐字节一致，采用原厂那份
     - id: a650-sqe
       from: upstream:qcom/a650_sqe.fw
       target: firmware/lib/firmware/qcom/a650_sqe.fw
@@ -260,7 +260,7 @@ inputs:
       hash: sha256:a415e5452fa8f597670a6e51010e97bfabca7d20fbce8044caed64d9d5873113
 
     # 无线：QCA6391 经 PCIe0，ath11k 按 hw2.0 目录加载。板级校准数据是本机专用的：
-    # 厂商源码包里的裸 BDF dby_lx9 不包 ELF 时 ath11k 会去请求 caldata，而 QCA6390
+    # 厂商源码包里的裸 BDF dby_lx9 缺少 ELF 容器时 ath11k 会去请求 caldata，而 QCA6390
     # 不支持 caldata，probe 因此失败。board.bin 按原厂 bdwlan.eXX 的布局从头包成单段
     # ELF，board-2.bin 只含本机条目
     - id: ath11k-amss
@@ -341,7 +341,7 @@ inputs:
 
     # GSI 的 system 镜像：Xiaomi Pad 9 Pro Max（yingtian）OS4.0.15.0.XBMCNXM 官方
     # OTA 经 MysticGSI 合成，system_ext、product、mi_ext 已并入 system 根目录，
-    # 裸 ext4 直接当 super 的成员。vendor 侧要的平台策略与系统私有库从它拿。
+    # 裸 ext4 直接当 super 的成员。vendor 侧要的平台策略与系统私有库从它读取。
     # target 与来源同路径：材料本身就是产物，fetch 校验 hash 后原样复用。
     - id: gsi-system
       from: file:gsi-hyperos4/system.img
@@ -444,7 +444,7 @@ ramdisk:
     - {from: ../aosp16/shared/boot/fstab.qcom, to: fstab.qcom}
   # 固件覆盖层由 pantry 条目的 target 铺成：单文件进 firmware/，三棵整树各占一个目录，
   # 按这里的顺序合入。模块都在首阶段从 ramdisk 的 /lib/modules 加载，此时 /vendor 还没
-  # 挂载，venus、SLPI 与 ADSP 的固件因此要从这里进镜像，vendor 段再铺一份供 SSR 后重请。
+  # 挂载，venus、SLPI 与 ADSP 的固件因此要从这里进镜像，vendor 段再铺一份供 SSR 后重新请求。
   overlay: [firmware, firmware-slpi, firmware-adsp, firmware-venus]
   compress: gzip
   debug:
@@ -521,8 +521,8 @@ vendor:
     - {from: ../aosp16/shared/vendor/vintf/android.hardware.audio.core.xml, to: etc/vintf/manifest/android.hardware.audio.core.xml, label: vendor_configs_file}
     - {from: ../aosp16/shared/vendor/vintf/android.hardware.audio.effect.xml, to: etc/vintf/manifest/android.hardware.audio.effect.xml, label: vendor_configs_file}
     - {from: ../aosp16/shared/vendor/audio_policy_configuration.xml, to: etc/audio_policy_configuration.xml, label: vendor_configs_file}
-    # 音效 HAL 的配置需要存在，否则 EffectMain 直接退出；框架侧找的是
-    # audio_effects_sec.xml 这个名字，读不到就在第一次 startOutput 里 abort
+    # 音效 HAL 的配置需要存在，否则 EffectMain 直接退出；框架侧查找
+    # audio_effects_sec.xml 这个名字，读取失败时在第一次 startOutput 里 abort
     - {from: ../aosp16/shared/vendor/audio_effects_config.xml, to: etc/audio_effects_config.xml, label: vendor_configs_file}
     - {from: ../aosp16/shared/vendor/audio_effects_sec.xml, to: etc/audio_effects_sec.xml, label: vendor_configs_file}
 
@@ -558,7 +558,7 @@ vendor:
 
   # 内核固件：首阶段 ramdisk 里的 /lib/firmware 在切换根之后不可见，第二阶段仍可能
   # 请求的固件（触摸 AFE、蓝牙 NVM、DSP、venus 与音频校准块）再铺一份到 /vendor/firmware，
-  # 内核命令行用 firmware_class.path 指到这里。只在首阶段 probe 时请一次的（GPU 与
+  # 内核命令行用 firmware_class.path 指到这里。只在首阶段 probe 时请求一次的（GPU 与
   # ath11k）留在 ramdisk，不重复占镜像空间。标签用 vendor 策略里自建的
   # vendor_firmware_file：平台策略没有固件类型，而 kernel 域对 vendor_file 没有读许可
   trees:
@@ -586,7 +586,7 @@ slices:
     format: fit
     its: ../aosp16/shared/boot/fit.its
     data:
-      # incbin 名与 fit.its 里的写法一一对应，gzip 级别 1 换速度
+      # incbin 名与 fit.its 里的写法一一对应，gzip 级别 1 换取速度
       - {name: Image.gz, from: "@artifacts@/kernel/Image", gzip: true}
       - {name: board.dtb, from: "@artifacts@/kernel/dby-w09.dtb"}
       - {name: ramdisk.cpio.gz, from: "@ramdisk@"}
@@ -610,7 +610,7 @@ slices:
     pagesize: "4096"
     os_version: "17.0.0"
     os_patch_level: "2026-08"
-    # 板级设备树放 vendor_boot：内核是 GKI 通用镜像，设备树随设备提供
+    # 板级设备树置于 vendor_boot：内核是 GKI 通用镜像，设备树随设备提供
     dtb:
       - "@artifacts@/kernel/dby-w09.dtb"
     # 同一棵 ramdisk 树的 lz4 legacy 帧形态，与 boot 的 gzip 形态字节不同、内容一致
@@ -640,7 +640,7 @@ slices:
       - {partition: system, group: main, source: "file:gsi-hyperos4/system.img"}
       - {partition: vendor, group: main, source: "@slice:vendor"}
 
-# 下发：写 super 经 EDL，送 FIT 经 U-Boot 的 fastboot，两者要求设备停在不同的模式，
+# 下发：super 经 EDL 写入，FIT 经 U-Boot 的 fastboot 装载，两者要求设备停在不同的模式，
 # 因此分成两节，一次只执行一节（gloves serve --channel）。一轮 vendor 改动只需要
 # edl 那一节：写 super 的 vendor 逻辑分区后复位，启动由 U-Boot 的 boot_linux 完成；
 # 改内核、ramdisk 或 vendor_boot 时执行 fastboot 那一节。
@@ -672,5 +672,5 @@ taste:
     - {name: super-by-name, run: ls -l /dev/block/by-name/super, expect_nonempty: true}
     # vendor 由 fs_mgr 从 super 展开后挂载
     - {name: vendor-mounted, run: "mount | grep ' /vendor '", expect_contains: "/vendor", timeout: 30}
-    # system_server 的 BatteryService 要等这个服务注册
+    # system_server 的 BatteryService 需要等待这个服务注册
     - {name: hal-health, run: "service list | grep IHealth/default", expect_nonempty: true, timeout: 30}

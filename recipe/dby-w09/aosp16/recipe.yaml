@@ -5,8 +5,7 @@ system: aosp16
 description: 华为 MatePad 11 2021（SM8250）上的 Android 16 AOSP GSI，ACK 6.18 GKI 内核
 
 # ESP 由多套系统共用，表的归属在引导固件那一侧：依赖 dby-w09/edk2 的 esp.yaml，本配方
-# 只声明自己写入的那几项。表面上看是引导固件在依赖链上先一步，实际上读到的只是一份文本，
-# 不需要对方先烤出 loaf。
+# 只声明自己写入的那几项。这份依赖只在解析阶段读取 esp.yaml 文本，与 edk2 的 loaf 无关。
 depends: [dby-w09/edk2]
 
 # 共享材料放在 shared/：内核补丁、设备树、Kconfig 片段、模块清单与命令行属于硬件，
@@ -56,7 +55,7 @@ inputs:
       url: https://android.googlesource.com/kernel/common
       ref: android17-6.18
       # 应用顺序按文件名，与 shared/patches/series 的列出顺序一致；series 保留下来
-      # 作为每条补丁的缘由说明，glob 只挑 *.patch，不会把它当成补丁
+      # 作为每条补丁的缘由说明，glob 只选取 *.patch，不会把它当成补丁
       patches: shared/patches/*.patch
       build:
         env:
@@ -78,7 +77,7 @@ inputs:
         defconfig: gki_defconfig
         # 板级 Kconfig 片段叠在 gki_defconfig 之上，其余符号由 olddefconfig 补齐；
         # 诊断用的片段（debug、lockup、trace、qcomtee、tzmem-shmbridge）按需临时声明，
-        # 不进这一行。diag-panel 与补丁 0038 成组，本轮排在后面。
+        # 不列入本行。diag-panel 与补丁 0038 成组，本轮排在后面。
         fragments: [shared/fragments/board.fragment,
                     shared/fragments/diag-panel.fragment]
         # dtbs 不能省：设备树改动不触发 Image 重编，漏掉这一步会沿用上一轮的板级 dtb
@@ -104,7 +103,7 @@ inputs:
     # 音频 HAL：AOSP 的 AIDL 参考实现（android.hardware.audio.core IModule/default）
     # 的设备化复刻，流由它的 ALSA 后端（libtinyalsautils）打开本机声卡。core 与
     # effect 两族要成对：Framework 的 createPreferredImpl() 要求类型与主版本一致，
-    # 缺一族即拿到空指针，audioserver 死在 onFirstRef()。后九个库是这两个可执行
+    # 缺一族即得到空指针，audioserver 在 onFirstRef() 崩溃。后九个库是这两个可执行
     # 文件的 NEEDED 闭包，GSI 的 /system/lib64 对 vendor 命名空间只开放 LLNDK 那一批，
     # 所以按 vendor 变体各编一份。
     audio:
@@ -161,7 +160,7 @@ inputs:
             - {name: libdby_v4l2_codec2_common, to: lib64/libdby_v4l2_codec2_common.so}
             - {name: libdby_c2plugin_store, to: lib64/libdby_c2plugin_store.so}
             # 依赖闭包：GSI 的 /system/lib64 对 vendor 命名空间只开放 LLNDK，
-            # 这些库全部要落 /vendor/lib64。清单由产物 NEEDED 与设备现有库的差集生成。
+            # 这些库全部放进 /vendor/lib64。清单由产物 NEEDED 与设备现有库的差集生成。
             - {name: android.hardware.graphics.bufferqueue@1.0,
                to: lib64/android.hardware.graphics.bufferqueue@1.0.so}
             - {name: android.hardware.graphics.bufferqueue@2.0,
@@ -287,8 +286,8 @@ inputs:
 
     # 设备侧的框架配置覆盖包（RRO）：源码收在 shared/overlays/，由 aapt2 编资源、
     # apksigner 用 AOSP 的平台测试密钥签名（与 GSI 的 framework-res 同一份，
-    # OverlayManagerService 才认）。两包共用的启用表归自动亮度包，随 files 铺进
-    # overlay/config/。--hal prebuilt 时从 pantry 的导入产物拿，两份声明并存。
+    # OverlayManagerService 才接受）。两包共用的启用表归自动亮度包，随 files 铺进
+    # overlay/config/。--hal prebuilt 时从 pantry 的导入产物读取，两份声明并存。
     display-overlay:
       version: dby-w09
       source: local
@@ -308,8 +307,8 @@ inputs:
         apk:
           to: overlay/StrayLoafDeviceConfig.apk
   pantry:
-    # ABL 启动时对 ramdisk 分区跑 avb_slot_verify，缺签名 footer 就判 Unbootable 并落
-    # fastboot；这份两兆的原厂镜像带 footer，与服务其余步骤一并写回
+    # ABL 启动时对 ramdisk 分区运行 avb_slot_verify，缺签名 footer 就判定 Unbootable 并
+    # 进入 fastboot；这份两兆的原厂镜像带 footer，与服务其余步骤一并写回
     - id: ramdisk.img
       from: file:ramdisk-partition.img
       hash: sha256:50d9ec0eaeaac1b9dbd57cd47cc0e4f4722a67228ca4f25f13a578ae9e7a3c65
@@ -348,8 +347,8 @@ inputs:
       hash: sha256:a4c0cbafc102998805679a2947aa82dd3b0abf1a1c0b372f1630b8ea327e2e8a
 
     # Adreno 650：原厂 a650_sqe.fw 的版本字低 12 位是 0x093，低于
-    # a6xx_ucode_check_version() 对 a650 的门限 0x095，驱动直接拒绝加载，因此只挑上游；
-    # a650_gmu.bin 原厂与上游逐字节一致，用原厂那份
+    # a6xx_ucode_check_version() 对 a650 的门限 0x095，驱动直接拒绝加载，因此只选用上游；
+    # a650_gmu.bin 原厂与上游逐字节一致，采用原厂那份
     - id: a650-sqe
       from: upstream:qcom/a650_sqe.fw
       target: firmware/lib/firmware/qcom/a650_sqe.fw
@@ -391,7 +390,7 @@ inputs:
       hash: sha256:a415e5452fa8f597670a6e51010e97bfabca7d20fbce8044caed64d9d5873113
 
     # 无线：QCA6391 经 PCIe0，ath11k 按 hw2.0 目录加载。板级校准数据是本机专用的：
-    # 厂商源码包里的裸 BDF dby_lx9 不包 ELF 时 ath11k 会去请求 caldata，而 QCA6390
+    # 厂商源码包里的裸 BDF dby_lx9 缺少 ELF 容器时 ath11k 会去请求 caldata，而 QCA6390
     # 不支持 caldata，probe 因此失败。board.bin 按原厂 bdwlan.eXX 的布局从头包成单段
     # ELF，board-2.bin 只含本机条目
     - id: ath11k-amss
@@ -478,8 +477,8 @@ inputs:
       hash: sha256:12076c69b3adb28e1d13cc9690a331dddb987b4e17558f66e7cb1c8a9276d468
 
     # GSI 的 system 镜像：AOSP 模拟器包的 system.img 是裸 ext4，直接当 super 的
-    # 成员，也从它拿 vendor 侧要的平台策略与系统私有库。它和 ramdisk-init 用的
-    # 那份模拟器包不是同一个：前者是 AOSP 的 aosp_arm64 产物，后者是带 vendor
+    # 成员，也从它读取 vendor 侧要的平台策略与系统私有库。它和 ramdisk-init 用的
+    # 那份模拟器包来源不同：前者是 AOSP 的 aosp_arm64 产物，后者是带 vendor
     # 分区的可启动系统包。改掉这里指向的档案，下面两条 command 条目按定义变化在
     # 下一轮 fetch 重生成策略文件；同名档案换了内容时用 fetch --force。
     - id: gsi-system
@@ -568,7 +567,7 @@ ramdisk:
   dirs: shared/ramdisk-dirs.txt
   modules: kernel
   files:
-    # 首阶段的挂载表：首阶段 init 读 ramdisk 根的 /fstab.qcom，vendor 镜像里另有一份
+    # 首阶段的挂载表：首阶段 init 读取 ramdisk 根的 /fstab.qcom，vendor 镜像里另有一份
     # 供第二阶段的 mount_all
     - {from: shared/boot/fstab.qcom, to: fstab.qcom}
   # 固件覆盖层由 pantry 条目的 target 铺成：单文件进 firmware/，三棵整树各占一个目录，
@@ -652,12 +651,12 @@ vendor:
     - {from: shared/vendor/vintf/android.hardware.audio.core.xml, to: etc/vintf/manifest/android.hardware.audio.core.xml, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.audio.effect.xml, to: etc/vintf/manifest/android.hardware.audio.effect.xml, label: vendor_configs_file}
     - {from: shared/vendor/audio_policy_configuration.xml, to: etc/audio_policy_configuration.xml, label: vendor_configs_file}
-    # 音效 HAL 的配置需要存在，否则 EffectMain 直接退出；框架侧找的是
-    # audio_effects_sec.xml 这个名字，读不到就在第一次 startOutput 里 abort
+    # 音效 HAL 的配置需要存在，否则 EffectMain 直接退出；框架侧查找
+    # audio_effects_sec.xml 这个名字，读取失败时在第一次 startOutput 里 abort
     - {from: shared/vendor/audio_effects_config.xml, to: etc/audio_effects_config.xml, label: vendor_configs_file}
     - {from: shared/vendor/audio_effects_sec.xml, to: etc/audio_effects_sec.xml, label: vendor_configs_file}
 
-    # Venus 的 Codec2 组件。rc 与 VINTF 片段随本仓库提供；组件清单放 /vendor/etc
+    # Venus 的 Codec2 组件。rc 与 VINTF 片段随本仓库提供；组件清单置于 /vendor/etc
     # 根，框架按 media_codecs_c2.xml 这个名字在 /vendor/etc 下查找。seccomp 策略
     # 是服务启动时 minijail 读的那一份，缺文件时服务直接 LOG(FATAL) 退出。
     - {from: shared/hals/video/service/dby-codec2.rc, to: etc/init/dby-codec2.rc, label: vendor_configs_file}
@@ -665,7 +664,7 @@ vendor:
     - {from: shared/vendor/media_codecs_c2.xml, to: etc/media_codecs_c2.xml, label: vendor_configs_file}
     - {from: shared/hals/video/service/seccomp_policy/dby-codec2.policy, to: etc/seccomp_policy/dby-codec2.policy, label: vendor_configs_file}
 
-    # 无线：wifi HAL 的 rc 随清单从模拟器镜像解出，wpa_supplicant 的 rc 由本项目提供
+    # 无线：wifi HAL 的 rc 随清单从模拟器镜像提取，wpa_supplicant 的 rc 由本项目提供
     - {from: shared/vendor/wifi.rc, to: etc/init/wifi.rc, label: vendor_configs_file}
 
     # power：参考实现只以 APEX 形式发布，APEX 自带的 rc 指向
@@ -691,12 +690,12 @@ vendor:
     # VINTF 设备清单。libvintf 只在这份文件存在时才去合并 etc/vintf/manifest/ 下的片段，
     # 缺它时 servicemanager 报 NULL VINTF MANIFEST
     - {from: shared/vendor/vendor-manifest.xml, to: etc/vintf/manifest.xml, label: vendor_configs_file}
-    # 设备兼容矩阵。引导后 verifyBuildAtBoot() 缺这份文件时返回 -19，弹「There's an
+    # 设备兼容矩阵。引导后 verifyBuildAtBoot() 缺这份文件时返回 -19，屏幕显示「There's an
     # internal problem with your device」
     - {from: shared/vendor/vintf/compatibility_matrix.xml, to: etc/vintf/compatibility_matrix.xml, label: vendor_configs_file}
 
     # vendor 侧 SELinux 策略输入：首阶段挂好 /vendor 之后，SetupSelinux() 在设备内
-    # 编译策略，这几份文件就是它的输入，缺一份都过不去
+    # 编译策略，这几份文件就是它的输入，缺少任何一份即编译失败
     - {from: shared/selinux/plat_sepolicy_vers.txt, to: etc/selinux/plat_sepolicy_vers.txt, label: vendor_configs_file}
     - {from: shared/selinux/genfs_labels_version.txt, to: etc/selinux/genfs_labels_version.txt, label: vendor_configs_file}
     - {from: shared/selinux/vendor_file_contexts, to: etc/selinux/vendor_file_contexts, label: vendor_configs_file}
@@ -707,7 +706,7 @@ vendor:
   # 内核固件：首阶段 ramdisk 里的 /lib/firmware 在切换根之后不可见，第二阶段仍可能
   # 请求的固件（触摸 AFE、蓝牙 NVM、DSP、venus、音频校准块与 ath11k）再铺一份到
   # /vendor/firmware，内核命令行用 firmware_class.path 指到这里。只在首阶段 probe 时
-  # 请求一次的 GPU 固件留在 ramdisk，不重复占镜像空间。venus 只走这条路：驱动是
+  # 请求一次的 GPU 固件留在 ramdisk，不重复占镜像空间。venus 只经这条通路：驱动是
   # vendor_dlkm 模块，probe 时 /vendor 已挂载，ramdisk 里不需要副本。标签用 vendor
   # 策略里自建的 vendor_firmware_file：平台策略没有固件类型，而 kernel 域对
   # vendor_file 没有读许可
@@ -717,8 +716,8 @@ vendor:
        to: firmware, list: shared/lists/firmware-vendor.list,
        label: vendor_firmware_file}
 
-  # 整目录里只挑一部分文件：SSC 的配置只认 *.json，功放只认 tfa9874_*_configs.xml，
-  # 同目录的其它文件不能进镜像
+  # 整目录里只选取一部分文件：SSC 的配置只接受 *.json，功放只接受 tfa9874_*_configs.xml，
+  # 同目录的其它文件不进入镜像
   globs:
     - {from: "pantry:sensors-config", pattern: "*.json",
        to: etc/hexagonrpc/dby-w09/sensors/config, label: vendor_configs_file}
@@ -726,7 +725,7 @@ vendor:
        to: etc/audio/nxp, label: vendor_configs_file}
 
   links:
-    # 传感器注册表是活的，固件写回校准时落到 persist，vendor 镜像不参与
+    # 传感器注册表是活数据，固件写回的校准值写入 persist，vendor 镜像不参与
     - {to: etc/hexagonrpc/dby-w09/sensors/persist,
        target: /mnt/vendor/persist/sensors/registry, label: vendor_configs_file}
 
@@ -749,14 +748,13 @@ slices:
       - shared/boot/bootconfig
       - shared/boot/bootconfig-debug
 
-  # 载荷二：板级 DTB 的裸文件，落在 esp 的 /aosp/dby-w09.dtb。SimpleInit 的 dtb 项先对
+  # 载荷二：板级 DTB 的裸文件，写入 esp 的 /aosp/dby-w09.dtb。SimpleInit 的 dtb 项先对
   # 整块缓冲区做 fdt_check_header，要求首字节就是 FDT 魔数；AOSP 的 dtbo 表以表头开头，
   # 扫描器在比对魔数之前就返回失败（日志里是 fdt: invalid dtb head: FDT_ERR_BADMAGIC），
-  # 因此选择器吃的是单文件。
+  # 因此选择器接受的是单文件。
   # dtbo 分区保持原厂镜像：ABL 按 vbmeta 的 chain 描述符校验这一块，换成我们的表会让
-  # 整机落 fastboot，实测补签名 footer 也不放行。AOSP16 的内核由这一片的完整 DTB 描述，
-  # 分区里的表不参与装载。将来做 base 与 overlay 的拆分时，把表放 esp 交给 SimpleInit，
-  # 不要改写 dtbo 分区。
+  # 整机进入 fastboot，实测补签名 footer 也不放行。AOSP16 的内核由这一片的完整 DTB 描述，
+  # 分区里的表不参与装载。将来做 base 与 overlay 的拆分时，把表写进 esp 交给 SimpleInit。
   - name: dtb
     format: image
     source: "@artifacts@/kernel/dby-w09.dtb"
@@ -779,7 +777,7 @@ slices:
     format: super
     members:
       - {partition: system, group: main, source: "file:gsi/system.img"}
-      # 容量写死：按内容推算的尺寸随 vendor 每次改动浮动，super 的成员布局跟着变，
+      # 容量固定：按内容推算的尺寸随 vendor 每次改动浮动，super 的成员布局跟着变，
       # super:metadata 的 128 KiB 局部写会因布局不一致而终止。256 MiB 对当前 109 MiB
       # 的 vendor 镜像留出足够余量，布局在后续轮次里保持不变。
       # readonly: false 让 lpmake 写 none 属性：dm 设备可写，进系统后按 DBY-W09 文档
@@ -798,7 +796,7 @@ esp:
 
 # 下发：只剩 EDL 一节。EDK2 的 SimpleInit 没有 fastboot 后端，boot.img 与板级 DTB
 # 都按 GPT 名定位，复位后由菜单装载。步骤顺序固定为 esp、super、misc；dtbo 分区
-# 放原厂镜像供 ABL 使用，本配方不写它。
+# 保留原厂镜像供 ABL 使用，本配方不写入这一项。
 serve:
   # Firehose programmer，按 pantry/dby-w09/、材料目录、仓库根的顺序查找
   loader: Huawei865870_devprg.elf
@@ -813,11 +811,11 @@ serve:
     # 局部写：只覆盖 super 内 vendor 的 extent，元数据与 system 保持原样。写入后整段
     # 回读比对，回读来自设备而不是工具自报
     - {flash: vendor, partition: "super:vendor"}
-    # ABL 只校验 boot 之外的 ramdisk 分区：它的 AVB footer 一旦被盖掉，复位后就停在
-    # fastboot。esp 与 super 都不碰这块，但换过分区表或旧实验可能留下坏内容，每轮都写
+    # ABL 只校验 boot 之外的 ramdisk 分区：它的 AVB footer 一旦被覆盖，复位后就停在
+    # fastboot。esp 与 super 都不写入这块分区，换过分区表或旧实验可能留下坏内容，每轮都写
     - {flash: ramdisk.img, partition: ramdisk}
     # 进入 EDL 时 misc 里往往存着 bootonce-bootloader 一类 BCB，复位后引导器会照着它
-    # 去加载别的镜像，停在 recovery 或者弹回 fastboot。整区抹掉，BCB 由系统重新写入
+    # 去加载别的镜像，停在 recovery 或者回到 fastboot。整区抹掉，BCB 由系统重新写入
     - {erase: misc}
     - {reboot: system}
 
@@ -827,20 +825,20 @@ taste:
   checks:
     # 首阶段挂载与切换根完成之后，init 才会把这一项置 1
     - {name: boot-complete, run: getprop sys.boot_completed, expect_contains: "1", timeout: 180}
-    # super 的块设备由首阶段 init 按 androidboot.boot_devices 建出
+    # super 的块设备由首阶段 init 按 androidboot.boot_devices 创建
     - {name: super-by-name, run: ls -l /dev/block/by-name/super, expect_nonempty: true}
     # vendor 由 fs_mgr 从 super 展开后挂载
     - {name: vendor-mounted, run: "mount | grep ' /vendor '", expect_contains: "/vendor", timeout: 30}
-    # system_server 的 BatteryService 要等这个服务注册
+    # system_server 的 BatteryService 需要等待这个服务注册
     - {name: hal-health, run: "service list | grep IHealth/default", expect_nonempty: true, timeout: 30}
     # venus 是 vendor_dlkm 模块，节点比 HAL 晚一些；解码器与编码器各一个，名字是
-    # qcom-venus-decoder 与 qcom-venus-encoder。这一项与下一项都要 adbd 以 root
+    # qcom-venus-decoder 与 qcom-venus-encoder。这一项与下一项都要求 adbd 以 root
     # 运行（adb root）：shell 域对 vendor_sysfs_video4linux_file 与
-    # vendor_firmware_file 都没有读许可，直接读会得到 Permission denied。
+    # vendor_firmware_file 都没有读许可，直接读取会得到 Permission denied。
     - {name: venus-device, run: "grep -i -l venus /sys/class/video4linux/video*/name", expect_nonempty: true, timeout: 60}
-    # 固件只在 /vendor/firmware：驱动 probe 时按 firmware-name 取同一目录的分片。
-    # 输出取字节数，确认这是固件表而不是空文件。
+    # 固件只在 /vendor/firmware：驱动 probe 时按 firmware-name 读取同一目录的分片。
+    # 核对字节数，确认这是固件表而不是空文件。
     - {name: venus-firmware, run: "stat -c %s /vendor/firmware/qcom/sm8250/dby-w09/venus.mdt", expect_nonempty: true}
     # Codec2 store 以 HIDL 注册，同一个进程同时应答 1.0、1.1、1.2；lshal 的 pid
-    # 列能看出它来自 dby.hardware.media.c2-service，而不是平台自带的 software store
+    # 列显示它来自 dby.hardware.media.c2-service，区别于平台自带的 software store
     - {name: media-c2-store, run: "lshal | grep 'android.hardware.media.c2@1.2::IComponentStore/default'", expect_nonempty: true, timeout: 30}

@@ -1,13 +1,13 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# system_server 崩溃证据采集。adb 未通时，把 logd 里与崩溃有关的日志写进内核日志，
-# adb 起来之后用 dmesg 读取。内核侧没有落盘通道（0011 的 rawdump_log 已归档，命令行里
+# system_server 崩溃证据采集。adb 未连通时，把 logd 里与崩溃有关的日志写进内核日志，
+# adb 启动之后用 dmesg 读取。内核侧没有落盘通道（0011 的 rawdump_log 已归档，命令行里
 # 也不再写 rawdump_log.partuuid），环形缓冲随复位一起消失，这条通道只对同一轮开机的诊断
 # 有用；连续复位的现场靠 EDK2 的串口 Shell 在下一轮引导开始时观察。
 #
 # 时机：本服务在 on boot 起，此时 zygote 已重启一到两次，崩溃前的日志都在 logd
 # 的环形缓冲里。等 25 秒让 system_server 再崩溃一轮，缓冲区里就有完整的现场。
-# 第二轮在 50 秒时只收 events 与 crash，赶在 bootchecker 的救援重启（约 120 秒）之前。
+# 第二轮在 50 秒时只采集 events 与 crash，赶在 bootchecker 的救援重启（约 120 秒）之前。
 #
 # 逐行写 /dev/kmsg：整段重定向会得到 `fwrite failed: Invalid argument`，内核的
 # /dev/kmsg 只接受逐条消息。超长行按 900 字节截断，留出前缀的位置。
