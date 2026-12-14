@@ -2,49 +2,61 @@
 // android.hardware.usb.gadget.IUsbGadget/default 的实现。
 //
 // 框架把功能组合以位图交到这里，本实现负责 configfs 的全部操作：清空旧组合、
-// 按组合链接函数、等 FunctionFS 端点就位、写 UDC 完成绑定。函数目录与
-// functionfs 挂载由 usb-gadget.rc 在 on fs 建好，本服务不创建它们。
+// 按组合链接函数、等待 FunctionFS 端点就位、写 UDC 完成绑定。函数目录与
+// functionfs 挂载由 usb-gadget.rc 在 on fs 建立，本服务不创建它们。
 //
-// 与 init.usb.configfs.rc 的差别：那边由属性触发器按固定组合写死链接与 UDC，
-// 每加一种组合就要加一段动作；这里按 GadgetFunction 的位图现算，midi、rndis
+// 与 init.usb.configfs.rc 的差别：该文件由属性触发器按固定组合写死链接与 UDC，
+// 每加一种组合就要加一段动作；这里按 GadgetFunction 的位图即时计算，midi、rndis
 // 与两者的 ,adb 组合因此不需要各自的触发器。
+//
+// configfs 的写入统一经 writeConfigfs()：unique_fd 管理描述符，TEMP_FAILURE_RETRY
+// 吸收信号中断，errno 在描述符关闭之后仍留给调用者。写 UDC 的 EBUSY 重试依赖这个
+// 错误码，回调失败只记录日志，不改变本服务的返回状态。
 #include "UsbGadget.h"
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
 #include <android-base/strings.h>
+#include <android-base/unique_fd.h>
 
-#include <dirent.h>
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <string>
+#include <system_error>
 #include <thread>
 
 namespace aidl::android::hardware::usb::gadget {
 
 namespace {
 
+// 以下路径与常量集中在这里，来源是 usb-gadget.rc 的目录创建动作与上游参考实现。
 constexpr char kGadgetDir[] = "/config/usb_gadget/g1";
 constexpr char kUdcClassDir[] = "/sys/class/udc";
 constexpr char kFfsRoot[] = "/dev/usb-ffs";
+// Google 的通用 VID，GSI 的 init.usb.configfs.rc 与 Pixel 的 gadget HAL 同值。
 constexpr char kVendorId[] = "0x18D1";
-// 配置里最多链几个函数：MTP/PTP/MIDI/RNDIS 中最多取一个，再加 ADB。
-// 拆解时按这个上限清链接，多余的一格写不到就报 ENOENT。
+// 配置里最多链接的函数数：MTP/PTP/MIDI/RNDIS 中最多选择一个，再加 ADB。
+// 拆解时按这个上限清理链接，多余的一格写不到时返回 ENOENT。
 constexpr int kMaxFunctions = 4;
-// 框架给 setCurrentUsbFunctions 的预算是 2500 ms，回调须在此之前返回。
+// 框架在 UsbService 里给 setCurrentUsbFunctions 的预算是 2500 ms
+// （SET_USB_FUNCTIONS_TIMEOUT_MS），内部留 500 ms 余量用于回调与拆装。
 constexpr int64_t kDefaultTimeoutMs = 2000;
-// 轮询端点与 UDC 的间隔。
+// 轮询端点与 UDC 的间隔，沿用 Pixel gadget HAL 的 50 ms。
 constexpr auto kPollInterval = std::chrono::milliseconds(50);
 // 拆下 gadget 与重新绑定之间留出的时间，让主机观察到断开。
 constexpr auto kDisconnectWait = std::chrono::milliseconds(100);
-// 写 UDC 的重试次数与间隔：解绑是异步完成的，紧接着的绑定偶尔拿到 EBUSY。
+// 写 UDC 的重试次数与间隔：解绑是异步完成的，紧接着的绑定偶尔得到 EBUSY。
+// 20 次、每次 60 ms 合计 1200 ms，落在 2000 ms 的内部预算内。
 constexpr int kUdcWriteRetries = 20;
 constexpr auto kUdcRetryInterval = std::chrono::milliseconds(60);
 
 // 一条函数实例的描述。ffs_prefix 非空的函数由用户态进程写描述符，端点文件出现
-// 之后才能绑 UDC；midi 与 rndis 是内核函数，链接后立即可绑。
+// 之后才能绑定 UDC；midi 与 rndis 是内核函数，链接后立即可绑定。
 struct FunctionSpec {
     int64_t bit;
     const char* instance;
@@ -52,8 +64,9 @@ struct FunctionSpec {
     int endpoints;
 };
 
-// 链接顺序决定主机看到的接口顺序：mtp/ptp 与 midi 在前，adb 在后。与 GSI 的
-// init.usb.configfs.rc 以及 Pixel 的 gadget HAL 一致，宿主侧的驱动绑定不受影响。
+// 函数表与链接顺序取自 GSI 的 init.usb.configfs.rc 与 Pixel 的 gadget HAL：
+// mtp/ptp 与 midi 在前，adb 在后。链接顺序决定主机看到的接口顺序，宿主侧的
+// 驱动绑定不受影响。
 constexpr FunctionSpec kFunctions[] = {
     {GadgetFunction::MTP, "ffs.mtp", "mtp", 3},
     {GadgetFunction::PTP, "ffs.ptp", "ptp", 3},
@@ -88,25 +101,44 @@ std::string gadgetPath(const std::string& relative) {
     return std::string(kGadgetDir) + "/" + relative;
 }
 
-bool writeFile(const std::string& path, const std::string& value) {
-    if (::android::base::WriteStringToFile(value, path)) {
-        return true;
+// configfs 的唯一写入入口。返回值只表达成功与否，失败时 errno 原样保留：
+// 描述符在局部作用域内关闭，随后再把调用时的 errno 写回，close 不会覆盖它。
+bool writeConfigfs(const std::string& path, const std::string& value) {
+    int saved = 0;
+    bool ok = false;
+    {
+        ::android::base::unique_fd fd(
+                TEMP_FAILURE_RETRY(open(path.c_str(), O_WRONLY | O_CLOEXEC)));
+        if (fd.get() < 0) {
+            saved = errno;
+        } else {
+            const ssize_t written =
+                    TEMP_FAILURE_RETRY(write(fd.get(), value.data(), value.size()));
+            if (written < 0) {
+                saved = errno;
+            } else if (static_cast<size_t>(written) != value.size()) {
+                // configfs 的单次写入应当覆盖整个值，短写按内核拒绝处理
+                saved = EIO;
+            } else {
+                ok = true;
+            }
+        }
     }
-    PLOG(ERROR) << "写 " << path << " 失败，值 " << value;
-    return false;
+    if (!ok) {
+        errno = saved;
+    }
+    return ok;
 }
 
-// 与 writeFile 相同，但保留 errno 给调用者：写 UDC 要按错误码判断是否重试。
-bool writeFileErrno(const std::string& path, const std::string& value) {
-    int fd = TEMP_FAILURE_RETRY(open(path.c_str(), O_WRONLY | O_CLOEXEC));
-    if (fd < 0) {
-        return false;
+// 大多数属性只需要成败与日志；需要按错误码决策的调用点直接用 writeConfigfs。
+bool writeFile(const std::string& path, const std::string& value) {
+    if (writeConfigfs(path, value)) {
+        return true;
     }
-    ssize_t written = TEMP_FAILURE_RETRY(write(fd, value.c_str(), value.size()));
-    int saved = errno;
-    close(fd);
-    errno = saved;
-    return written >= 0;
+    const int error = errno;
+    LOG(ERROR) << "写 " << path << " 失败: " << strerror(error) << "，值 " << value;
+    errno = error;
+    return false;
 }
 
 bool unlinkIfExists(const std::string& path) {
@@ -117,28 +149,30 @@ bool unlinkIfExists(const std::string& path) {
     return false;
 }
 
-// 枚举 /sys/class/udc 取唯一的控制器名。dwc3 的 probe 晚于本服务启动，调用点
-// 因此都带等待预算，拿不到就等到超时。
+// 枚举 /sys/class/udc 读取唯一的控制器名。dwc3 的 probe 晚于本服务启动，调用点
+// 因此都带等待预算，读取不到时一直等到超时。std::filesystem 全部带 error_code，
+// 目录缺失或条目失效时返回错误码而不是抛出异常。
 bool findUdc(std::string* name, std::chrono::steady_clock::duration budget) {
     const auto deadline = std::chrono::steady_clock::now() + budget;
     while (true) {
-        DIR* dir = opendir(kUdcClassDir);
-        if (dir != nullptr) {
-            bool found = false;
-            while (dirent* entry = readdir(dir)) {
-                if (entry->d_name[0] == '.') {
-                    continue;
-                }
-                *name = entry->d_name;
-                found = true;
-                break;
-            }
-            closedir(dir);
-            if (found) {
-                return true;
-            }
+        std::error_code error;
+        std::filesystem::directory_iterator entry(kUdcClassDir, error);
+        if (error) {
+            LOG(ERROR) << "枚举 " << kUdcClassDir << " 失败: " << error.message();
         } else {
-            PLOG(ERROR) << "打开 " << kUdcClassDir << " 失败";
+            const std::filesystem::directory_iterator end;
+            while (entry != end) {
+                const std::string candidate = entry->path().filename().string();
+                if (!candidate.empty() && candidate[0] != '.') {
+                    *name = candidate;
+                    return true;
+                }
+                entry.increment(error);
+                if (error) {
+                    LOG(ERROR) << "遍历 " << kUdcClassDir << " 失败: " << error.message();
+                    break;
+                }
+            }
         }
         if (std::chrono::steady_clock::now() >= deadline) {
             return false;
@@ -213,7 +247,7 @@ ndk::ScopedAStatus UsbGadget::setCurrentUsbFunctions(
     Status status = Status::SUCCESS;
     if (functions == GadgetFunction::NONE) {
         if (mFunctions == GadgetFunction::NONE && !mApplied) {
-            // 开机阶段框架会先要一次 NONE 再要实际组合，重复拆解没有意义
+            // 开机阶段框架会先请求一次 NONE 再请求实际组合，重复拆解没有意义
             LOG(INFO) << "gadget 已经是拆下状态";
         } else {
             status = tearDown();
@@ -222,7 +256,7 @@ ndk::ScopedAStatus UsbGadget::setCurrentUsbFunctions(
             }
         }
     } else if (functions == mFunctions && mApplied) {
-        // usbd 与框架在开机阶段各要一次同一组合，重复拆装只让主机多看到一轮枚举
+        // usbd 与框架在开机阶段各请求一次同一组合，重复拆装只让主机多看到一轮枚举
         LOG(INFO) << "组合没有变化，跳过重新装配";
     } else {
         status = applyFunctions(functions, timeoutMs);
@@ -279,7 +313,7 @@ Status UsbGadget::applyFunctions(int64_t functions, int64_t timeoutMs) {
         return Status::ERROR;
     }
 
-    // 只有 ffs 函数需要等描述符；midi 与 rndis 是内核函数，可以直接绑
+    // 只有 ffs 函数需要等待描述符；midi 与 rndis 是内核函数，可以直接绑定
     if (functionsHaveFfs(functions) && !endpointsReady(functions, budget)) {
         LOG(ERROR) << "端点未在超时内就位，放弃绑定";
         return Status::ERROR;
@@ -301,8 +335,8 @@ Status UsbGadget::applyFunctions(int64_t functions, int64_t timeoutMs) {
 }
 
 Status UsbGadget::tearDown() {
-    // 未绑定时写 "none" 会得到 EINVAL，这是正常状态，不当失败处理
-    if (!writeFileErrno(gadgetPath("UDC"), "none")) {
+    // 未绑定时写 "none" 会得到 EINVAL，这是正常状态，不按失败处理
+    if (!writeConfigfs(gadgetPath("UDC"), "none")) {
         LOG(INFO) << "gadget 本来就没有绑定 UDC";
     } else if (mApplied) {
         // 解绑是异步的，留一段时间让主机感知断开，也避开紧接着的绑定
@@ -329,7 +363,7 @@ Status UsbGadget::tearDown() {
 
 Status UsbGadget::writeUdc(const std::string& value) {
     for (int attempt = 1; attempt <= kUdcWriteRetries; ++attempt) {
-        if (writeFileErrno(gadgetPath("UDC"), value)) {
+        if (writeConfigfs(gadgetPath("UDC"), value)) {
             return Status::SUCCESS;
         }
         const int error = errno;
@@ -374,7 +408,7 @@ ndk::ScopedAStatus UsbGadget::getUsbSpeed(const std::shared_ptr<IUsbGadgetCallba
         udc = mUdc;
     }
     if (udc.empty()) {
-        // 还没装配过时现查一次，构造函数里 dwc3 可能尚未 probe
+        // 还没装配过时即时查询一次，构造函数里 dwc3 可能尚未 probe
         findUdc(&udc, std::chrono::milliseconds(0));
     }
 
@@ -412,11 +446,11 @@ ndk::ScopedAStatus UsbGadget::reset(const std::shared_ptr<IUsbGadgetCallback>& c
                                     int64_t transactionId) {
     std::lock_guard<std::mutex> lock(mMutex);
 
-    // 数据连接复位：拆下再按原组合绑回，不改变功能组合
+    // 数据连接复位：拆下 gadget 再按原组合重新绑定，不改变功能组合
     Status status = Status::SUCCESS;
     if (mApplied) {
         const std::string udc = mUdc;
-        if (!writeFileErrno(gadgetPath("UDC"), "none")) {
+        if (!writeConfigfs(gadgetPath("UDC"), "none")) {
             PLOG(ERROR) << "复位时拆下 gadget 失败";
             status = Status::ERROR;
         } else {

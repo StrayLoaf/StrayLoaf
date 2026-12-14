@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // android.hardware.usb.IUsb/default 的端口 HAL 实现。
 //
-// 框架的 UsbPortManager 通过它读端口状态，Settings 的 USB 偏好设置页据
+// 框架的 UsbPortManager 通过它读取端口状态，Settings 的 USB 偏好设置页据
 // dataRole 决定功能选项是否可点。本机没有可用的端口来源：dwc3 只有 peripheral
 // 模式（设备树 dr_mode），PM8150B 的 Type-C 区未启用，/sys/class/usb_role 为空。
 // 因此这里上报一个固定的 UFP/sink 端口，与该硬件的实际能力一致。
 //
-// 端口角色、数据使能、污染物检测与功率限制在本机都不适用，相应请求按
-// NOT_SUPPORTED 回报，避免框架以为做过一次成功的切换。
+// 端口角色、数据使能、污染物检测与功率限制在本机都不适用，相应请求经回调
+// 回报 NOT_SUPPORTED，AIDL 调用本身返回 EX_UNSUPPORTED_OPERATION；端口名与事务号
+// 未知时返回 EX_ILLEGAL_ARGUMENT，避免框架以为请求已经执行。
 #pragma once
 
 #include <aidl/android/hardware/usb/BnUsb.h>

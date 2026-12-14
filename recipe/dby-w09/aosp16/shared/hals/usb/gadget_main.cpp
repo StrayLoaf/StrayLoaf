@@ -6,7 +6,7 @@
 // 映射到 hal_usb_gadget_service），vendor 侧只登记可执行文件的类型。
 //
 // 框架在 VINTF 里看到这个实例后不再写 sys.usb.config，功能组合只经本服务下达；
-// 服务注册失败时 UsbService 会在 waitForService() 上停住，因此注册结果用
+// 服务注册失败时 UsbService 会在 waitForService() 上阻塞，因此注册结果用
 // CHECK_EQ 校验。
 #include "UsbGadget.h"
 
