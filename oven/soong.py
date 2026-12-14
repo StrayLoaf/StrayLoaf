@@ -49,8 +49,8 @@ HOST_TOOLS = (
     "xsdc",
 )
 # soong_build 的环境：GOGC 只决定 GC 频率，峰值上限由 GOMEMLIMIT 给出；soong_ui 用
-# ``env -i`` 拉起 soong_build，GOGC 传不进去，这里直接给它环境。
-SOONG_ENV = {"GOGC": "15", "GOMEMLIMIT": "6GiB", "GOMAXPROCS": "2"}
+# ``env -i`` 启动 soong_build，GOGC 无法传入，这里直接给它环境。
+SOONG_ENV = {"GOGC": "10", "GOMEMLIMIT": "4GiB", "GOMAXPROCS": "2"}
 # 补 host 工具时能识别的几种来源
 TOOL_SUFFIXES = ("", ".so")
 
