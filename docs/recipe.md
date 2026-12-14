@@ -208,6 +208,31 @@ ESP 里既有发行方准备的文件、又有本仓库刚打包的引导镜像�
 路径标记在各段的文本字段里通用：`@artifacts@`、`@prepare@`、`@mix@`、`@vendor@`、`@recipe@`、
 `@device@`、`@system@`。
 
+## ramdisk
+
+首阶段 ramdisk 由这一段合成，产物是 bake 目录下的 `ramdisk.cpio<后缀>`，切片以 `@ramdisk@`
+引用：
+
+| 字段 | 含义 |
+|:--|:--|
+| `base` | 既有 ramdisk 归档（gzip 或 lz4 的 cpio），先整份解开铺进根再叠其余各项；写了它时 `init` 与 `dirs` 可以省去 |
+| `init` | 首阶段静态 init，按配方目录再按 `pantry/<设备>/` 解析 |
+| `dirs` | 挂载点清单文件，每行一个相对路径 |
+| `files` | 逐项文件，`{from, to, mode}`，`mode` 省略为 0644 |
+| `modules` | 采用哪条原料的 `modules/` 产物（写角色名）；或写 `{from, list}` 从一处模块树按本配方的清单取闭包 |
+| `overlay` | 覆盖层目录或目录列表，按顺序整体合入根 |
+| `debug` | `{marker, prop}`：空标记文件与 `adb_debug.prop` 成对写入 |
+| `compress` | ramdisk 归档的缺省压缩形态：`gzip`、`lz4`（legacy 帧）或 `none` |
+
+`modules` 写映射时，`from` 指向一棵模块树（`lib/modules` 的上一层，或唯一的版本目录本身），
+`list` 指向本配方的模块清单：依赖按那棵树的 `modules.dep` 补齐，只收闭包里的 `.ko`，索引
+文件照搬，`modules.load` 与 `modules.load.recovery` 按闭包顺序重写。恢复模式的 init 按
+`modules.load.recovery` 加载模块，名单之外的驱动因此不进镜像也不占内存。
+
+底座归档的压缩形态按字节判定，解包交给 `cpio`，权限位按归档记录恢复：厂商首段 ramdisk 里的
+`e2fsck` 这类可执行文件因此照旧可执行。整棵树的 mtime 归一到 `SOURCE_DATE_EPOCH`，cpio 用
+`--reproducible` 收集，同一份输入得到同一串字节。
+
 ## esp 与 depends
 
 一块 ESP 常常由多套系统共用：引导固件放启动配置，Android 放 `boot.img`，Windows 放

@@ -511,6 +511,23 @@ def test_bootimg_拆出_ramdisk_再_extract(tmp_path: Path) -> None:
     assert (tmp_path / "pantry/demo/libhal.so").read_text(encoding="utf-8") == "hal-data\n"
 
 
+def test_bootimg_不带成员时产出整份_ramdisk(tmp_path: Path) -> None:
+    """整份归档本身就是一份普通文件：启动链把它当 ramdisk 段的底座，叠上自己的模块与固件。"""
+    make_bootimg(tmp_path, "recovery.img", {"vendor/fstab.qcom": "system /system ext4 ro wait\n"})
+    recipe(
+        tmp_path,
+        """    - id: recovery-ramdisk
+      from: file:recovery.img
+      steps:
+        - {op: bootimg}
+""",
+    )
+    assert fetch(tmp_path) == 0
+    data = (tmp_path / "pantry/demo/recovery-ramdisk").read_bytes()
+    # 产物是 gzip 的 cpio newc：magic 与归档头逐字节对应
+    assert gzip.decompress(data).startswith(b"070701")
+
+
 def test_解压_zst_主机固件(tmp_path: Path) -> None:
     require("zstd")
     raw = write(tmp_path, "trees/fw/amss.bin", "firmware-data\n")

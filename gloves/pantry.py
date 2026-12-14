@@ -132,7 +132,9 @@ def extract(
         else:
             raise RecipeError(f"pantry/{item.get('id')} 的步骤操作未知: {operation!r}")
 
-    if current.kind not in {"file", "tree"}:
+    # ramdisk 是 bootimg 步骤拆出的 cpio 归档：字节已经在盘上，直接当普通文件产出；
+    # 要取其中的成员时在这一步之后补一条带 member 的 bootimg 或 extract 步骤
+    if current.kind not in {"file", "ramdisk", "tree"}:
         raise RecipeError(
             f"pantry/{item.get('id')} 的步骤未能解出普通文件（当前为 {current.kind}），"
             "补一条 extract、raw 或 command 步骤"

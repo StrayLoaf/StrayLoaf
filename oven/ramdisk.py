@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import gzip
 import os
 import shutil
 from pathlib import Path
@@ -18,6 +19,7 @@ from gloves.recipe import Recipe, resolve_file
 from gloves.ui import Ui
 
 from . import crumb as crumb_mod
+from . import modules as modules_mod
 
 COMPRESS_SUFFIX = {"gzip": ".gz", "lz4": ".lz4", "none": ""}
 DEFAULT_COMPRESS = "gzip"
@@ -26,6 +28,10 @@ REFERENCE = "@ramdisk:"
 DEFAULT_MODE = 0o644
 # 首阶段 init 以 root 身份执行，只需要 root 可读可执行
 INIT_MODE = 0o750
+# 底座归档的压缩形态按魔数判定：厂商首段 ramdisk 是 gzip，本仓库的切片可写 lz4
+BASE_MAGIC = ((b"\x1f\x8b", "gzip"), (b"\x04\x22\x4d\x18", "lz4"))
+# libmodprobe 在恢复模式读 modules.load.recovery，缺它时退回 modules.load；两份都写
+LOAD_FILES = ("modules.load", "modules.load.recovery")
 
 
 def declared(recipe: Recipe) -> dict | None:
@@ -35,14 +41,22 @@ def declared(recipe: Recipe) -> dict | None:
         return None
     if not isinstance(spec, dict):
         raise RecipeError("ramdisk 段须为映射")
-    for key in ("init", "dirs"):
-        if not spec.get(key):
-            raise RecipeError(f"ramdisk 段缺少 {key}")
+    base = spec.get("base")
+    if base is None:
+        for key in ("init", "dirs"):
+            if not spec.get(key):
+                raise RecipeError(f"ramdisk 段缺少 {key}（或给出 base 作为底座）")
+    elif not isinstance(base, str) or not base:
+        raise RecipeError(f"ramdisk.base 须为非空路径: {base!r}")
     compress = str(spec.get("compress", "gzip"))
     if compress not in COMPRESS_SUFFIX:
         raise RecipeError(f"ramdisk.compress 只支持 gzip、lz4、none: {compress!r}")
     modules = spec.get("modules")
-    if modules is not None and str(modules) not in (recipe.inputs.get("ingredient") or {}):
+    if isinstance(modules, dict):
+        for key in ("from", "list"):
+            if not modules.get(key):
+                raise RecipeError(f"ramdisk.modules 缺少 {key}")
+    elif modules is not None and str(modules) not in (recipe.inputs.get("ingredient") or {}):
         raise RecipeError(f"ramdisk.modules 引用的原料未声明: {modules}")
     return spec
 
@@ -98,14 +112,47 @@ def _references(recipe: Recipe):
 
 
 def inputs(layout: Layout, recipe: Recipe) -> list[dict]:
-    """ramdisk 段引入的输入：init、挂载点清单、逐项文件、覆盖层与调试属性。"""
+    """ramdisk 段引入的输入：底座、init、挂载点清单、逐项文件、模块、覆盖层与调试属性。"""
     spec = declared(recipe)
     if spec is None:
         return []
-    entries = [
-        crumb_mod.file_input(resolve_file(layout, recipe, str(spec["init"])), label="ramdisk/init"),
-        crumb_mod.file_input(resolve_file(layout, recipe, str(spec["dirs"])), label="ramdisk/dirs"),
-    ]
+    entries: list[dict] = []
+    if spec.get("base") is not None:
+        entries.append(
+            crumb_mod.file_input(
+                _input_file(layout, recipe, str(spec["base"]), "ramdisk.base"),
+                label="ramdisk/base",
+            )
+        )
+    if spec.get("init"):
+        entries.append(
+            crumb_mod.file_input(
+                resolve_file(layout, recipe, str(spec["init"])), label="ramdisk/init"
+            )
+        )
+    if spec.get("dirs"):
+        entries.append(
+            crumb_mod.file_input(
+                resolve_file(layout, recipe, str(spec["dirs"])), label="ramdisk/dirs"
+            )
+        )
+    modules = spec.get("modules")
+    if isinstance(modules, dict):
+        # 模块树与清单都是从另一套配方的产物里取的，内容指纹不能省：同一个 release 下
+        # 换一版内核时名字不变，只有内容指纹能察觉
+        entries.append(
+            crumb_mod.tree_input(
+                _input_dir(layout, recipe, str(modules["from"]), "ramdisk.modules"),
+                label="ramdisk/modules",
+                content=True,
+            )
+        )
+        entries.append(
+            crumb_mod.file_input(
+                _input_file(layout, recipe, str(modules["list"]), "ramdisk.modules 清单"),
+                label="ramdisk/modules/list",
+            )
+        )
     for item in spec.get("files", []) or []:
         source = resolve_file(layout, recipe, str(item.get("from", "")))
         entries.append(crumb_mod.file_input(source, label=f"ramdisk/file/{item.get('to')}"))
@@ -136,16 +183,26 @@ def assemble(
         shutil.rmtree(root)
     root.mkdir(parents=True)
 
-    # 首阶段 init 先落位，随后的模块与覆盖层不会覆盖它
-    init = resolve_file(layout, recipe, str(spec["init"]))
-    shutil.copyfile(init, root / "init")
-    os.chmod(root / "init", INIT_MODE)
+    # 底座先铺开：厂商首段 ramdisk 里的 fstab 与 e2fsck 不属于本仓库的源码，但必须留着
+    base = spec.get("base")
+    if base is not None:
+        _unpack(_input_file(layout, recipe, str(base), "ramdisk.base"), root, stage_dir, ui)
 
-    for directory in _dirs(layout, recipe, str(spec["dirs"])):
-        (root / directory).mkdir(parents=True, exist_ok=True)
+    # 首阶段 init 先落位，随后的模块与覆盖层不会覆盖它
+    if spec.get("init"):
+        init = resolve_file(layout, recipe, str(spec["init"]))
+        shutil.copyfile(init, root / "init")
+        os.chmod(root / "init", INIT_MODE)
+
+    if spec.get("dirs"):
+        for directory in _dirs(layout, recipe, str(spec["dirs"])):
+            (root / directory).mkdir(parents=True, exist_ok=True)
 
     modules = spec.get("modules")
-    if modules is not None:
+    if isinstance(modules, dict):
+        count = _pick_modules(layout, recipe, modules, root)
+        ui.info(f"ramdisk: 模块 {count} 个（含依赖），按本配方的清单取闭包")
+    elif modules is not None:
         tree = artifacts.get(f"{modules}/modules")
         if tree is None:
             raise GlovesError(
@@ -177,6 +234,101 @@ def assemble(
         "tree": tree_digest(root, content=True),
         "packed": packed,
     }
+
+
+def _input_file(layout: Layout, recipe: Recipe, text: str, what: str) -> Path:
+    """ramdisk 段引用的单个文件：先展开跨配方产物标记，再按绝对路径或材料规则定位。"""
+    expanded = crumb_mod.external_artifacts(layout, recipe, text)
+    candidate = Path(expanded)
+    if candidate.is_absolute():
+        if not candidate.is_file():
+            raise RecipeError(f"{what}缺失: {candidate}")
+        return candidate.resolve()
+    return resolve_file(layout, recipe, expanded)
+
+
+def _input_dir(layout: Layout, recipe: Recipe, text: str, what: str) -> Path:
+    """ramdisk 段引用的目录：与单个文件同一套定位规则，只多一条目录判定。"""
+    expanded = crumb_mod.external_artifacts(layout, recipe, text)
+    candidate = Path(expanded)
+    if candidate.is_absolute():
+        if not candidate.is_dir():
+            raise RecipeError(f"{what}缺失: {candidate}")
+        return candidate.resolve()
+    return _resolve_dir(layout, recipe, expanded)
+
+
+def _unpack(archive: Path, root: Path, stage_dir: Path, ui: Ui) -> None:
+    """把既有的 ramdisk 归档解开铺进根，作为本段继续叠加的底座。
+
+    压缩形态按字节判定：内核接受 gzip 与 lz4 的 legacy 帧，两种都在这里认下。解包交给
+    cpio，权限位按归档记录恢复（厂商首段 ramdisk 里的 e2fsck 要可执行）。
+    """
+    with archive.open("rb") as handle:
+        head = handle.read(4)
+    form = next((name for magic, name in BASE_MAGIC if head.startswith(magic)), "none")
+    cpio = stage_dir / "ramdisk.base.cpio"
+    if form == "gzip":
+        with gzip.open(archive, "rb") as source, cpio.open("wb") as target:
+            shutil.copyfileobj(source, target)
+    elif form == "lz4":
+        result = command.run_to_file(
+            ["lz4", "-dc", str(archive)], target=cpio, label=f"lz4 {archive.name}"
+        )
+        if not result.ok:
+            raise GlovesError(f"lz4 解压失败: {archive.name}: {result.stderr.strip()}")
+    else:
+        shutil.copyfile(archive, cpio)
+    result = command.execute(
+        ["cpio", "-idm", "--quiet", "--no-absolute-filenames", "-F", str(cpio)],
+        cwd=root,
+        label=f"cpio {archive.name}",
+    )
+    cpio.unlink()
+    if not result.ok:
+        raise GlovesError(f"cpio 解包失败: {archive.name}: {result.stderr.strip()}")
+    ui.debug(f"ramdisk: 底座 {archive.name} 已解开（{form}）")
+
+
+def _modules_dir(tree: Path) -> tuple[str, Path]:
+    """模块树与它的 release：来源写 ``lib/modules`` 的上一层时自动取唯一的版本目录。"""
+    nested = tree / "lib" / "modules"
+    if nested.is_dir():
+        releases = sorted(item for item in nested.iterdir() if item.is_dir())
+        if len(releases) != 1:
+            raise RecipeError(
+                f"ramdisk.modules 的来源里有 {len(releases)} 个内核版本目录，只允许一个: {nested}"
+            )
+        return releases[0].name, releases[0]
+    if (tree / "modules.dep").is_file():
+        return tree.name, tree
+    raise RecipeError(
+        f"ramdisk.modules 的来源既不是 lib/modules 的上一层，也没有 modules.dep: {tree}"
+    )
+
+
+def _pick_modules(layout: Layout, recipe: Recipe, spec: dict, root: Path) -> int:
+    """按本配方的清单从另一份配方的模块树里取闭包，平铺进 ``lib/modules/<release>``。
+
+    只收闭包里的 ``.ko``，索引文件全部照搬，``modules.load`` 与 ``modules.load.recovery``
+    按闭包顺序重写：首阶段 init 的 libmodprobe 按这两份名单加载，名单之外的模块不进镜像。
+    """
+    tree = _input_dir(layout, recipe, str(spec["from"]), "ramdisk.modules")
+    listing = _input_file(layout, recipe, str(spec["list"]), "ramdisk.modules 清单")
+    release, directory = _modules_dir(tree)
+    entries = modules_mod.closure(directory / "modules.dep", modules_mod.read_names(listing))
+    target = root / "lib" / "modules" / release
+    target.mkdir(parents=True, exist_ok=True)
+    for entry in entries:
+        place.place_file(directory / entry, target / entry)
+    # 索引文件（modules.dep、modules.alias、modules.softdep 等）随模块一起走，不以 .ko 结尾
+    for item in sorted(directory.iterdir()):
+        if item.is_file() and item.suffix != ".ko":
+            place.place_file(item, target / item.name)
+    load = "".join(f"{Path(entry).name}\n" for entry in entries)
+    for name in LOAD_FILES:
+        (target / name).write_text(load, encoding="utf-8")
+    return len(entries)
 
 
 def _debug_items(layout: Layout, recipe: Recipe, root: Path, debug: dict, ui: Ui) -> None:
