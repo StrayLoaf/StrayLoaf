@@ -169,6 +169,23 @@ gloves taste <loaf_id>
 
 检查项包括开机完成、`super` 块设备、vendor 挂载与 Health 服务。`taste --dry-run` 只打印检查项。
 
+### 5. 开启 120 Hz 刷新率
+
+设置界面里没有刷新率入口，面板的 60、120 与 30 Hz 三个模式都由 HAL 上报。系统起来之后执行：
+
+```bash
+adb shell settings put system peak_refresh_rate 120
+adb shell settings put system min_refresh_rate 120
+```
+
+`min_refresh_rate` 把渲染下限抬到 120，SurfaceFlinger 随后切到 120 Hz 模式。确认方式：
+
+```bash
+adb shell dumpsys display | grep -oE "mActiveModeId=[0-9]+|renderFrameRate [0-9.]+"
+```
+
+读到 `mActiveModeId=2` 与 `renderFrameRate 119.99985` 即生效。回退时把 `min_refresh_rate` 写 0，回到默认的 60 Hz。两项设置保存在 `/data`，重启之后保留；抹掉 userdata 或换系统之后需要重做。固定 120 Hz 期间待机也按 120 Hz 扫屏，功耗高于默认状态。
+
 ## 常见问题
 
 **开机停在开机动画，adb 不可用**
@@ -216,3 +233,5 @@ ath11k 的板级数据依赖设备自己的 `bdwlan` 文件。更换设备后要
 **触控笔连上后没有压感**
 
 触控笔坐标来自面板，压感来自蓝牙。开烤时用 `--answer` 给出真实的蓝牙控制器地址。
+
+更新时间：2026-12-14 06:38 +08:00
