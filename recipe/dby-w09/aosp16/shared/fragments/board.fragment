@@ -325,7 +325,7 @@ CONFIG_QCOM_QSEECOM_DEV=y
 # 之后 10 秒释放。QCA6390 按 pantry 里的 API v1 布局分三处取固件：amss.bin
 # 3.6 MiB 由 MHI 在每次 power_up 时重读，board-2.bin 57 KiB 由 QMI 在每次
 # fw_ready 时重取，m3.bin 已在 DMA 缓冲里常驻。合计约 3.7 MiB，比把整个
-# /vendor/firmware 复制到 tmpfs 的 25 MiB 少一个量级，也不需要 init 服务与
+# /vendor/firmware 复制到 tmpfs 的 27 MiB 少一个量级，也不需要 init 服务与
 # SELinux 规则。
 #
 # 代价覆盖全设备：adsp、venus 等此前请求过的固件也会在每次挂起前读一遍。挂起

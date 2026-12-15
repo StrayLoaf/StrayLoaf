@@ -14,7 +14,7 @@
          media.c2.hal.selection，缺省值为 hidl；Android 17 的参考实现
          external/v4l2_codec2 仍只提供 HIDL 1.2 的 store。本机沿用同一份实现，
          换成 AIDL 需要另写一个 IComponentStore，等框架侧切换到 AIDL 再处理。
-         矩阵外偏差的来龙去脉见 ../../hals/video/PORTING.md。 -->
+         矩阵外偏差的来龙去脉见 ../../hals/README.md。 -->
     <hal format="hidl">
         <name>android.hardware.media.c2</name>
         <transport>hwbinder</transport>

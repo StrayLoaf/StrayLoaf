@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""prepare 阶段：校验原料、展开源码、叠加补丁、生成配置。"""
+"""prepare 阶段：校验原料、展开源码、叠加补丁，按原料记录源码指纹。"""
 
 from __future__ import annotations
 

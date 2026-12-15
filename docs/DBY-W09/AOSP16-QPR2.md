@@ -1,5 +1,7 @@
 # AOSP 16 QPR2（DBY-W09）
 
+更新时间：2026-12-15 09:58 +08:00
+
 AOSP 16 QPR2 为华为 MatePad 11 2021（`DBY-W09`）上的 Android 系统镜像，配方名为
 `dby-w09/aosp16`。system 来自 AOSP 官方 arm64 GSI，vendor 分区由本仓库构建，内核为 ACK 6.18
 （GKI），烧写目标为 `super` 动态分区。原厂 HarmonyOS 仍可正常启动。
@@ -41,9 +43,10 @@ vendor 侧的 HAL 有两类来源：来自模拟器镜像的参考实现，与�
 
 参考实现按清单从 `pantry/dby-w09/hal/` 导入，与编译无关。自编单元有两条途径，由 `--hal`
 选择，`fetch` 与 `bake` 都接受这个选项；配方为每个单元同时声明 `build.soong`（覆盖包为
-`build.apk`）与 `prebuilt`，缺省途径是现场编译，`--hal prebuilt` 时改为导入
-`pantry/dby-w09/hal/` 下的预制产物。audio 的预制件还要求 vendor 变体库按 NEEDED 闭包
-补齐。
+`build.apk`）与 `prebuilt`：缺省现场编译，`--hal prebuilt` 时改为
+从 `pantry/dby-w09/hal/` 下的预制目录导入。audio 的预制件还要按 NEEDED 闭包补齐 vendor
+变体库，需要的库在配方 `audio` 单元的 `build.soong.modules` 里列出；复制与复核步骤见
+[加工段](../oven.md#编译)。
 
 health 由本项目自编（`IHealth/default`，AIDL V4；存储支 `IStorage/default`）：直接读
 `pm8150b_battery` 导出的 sysfs 节点，插拔由内核的 SPMI 中断推送 uevent 后立即重读，另外
@@ -55,19 +58,19 @@ health 由本项目自编（`IHealth/default`，AIDL V4；存储支 `IStorage/de
 
 `--hal source` 为默认值。编译需要一棵执行过 `lunch aosp_arm64` 并完成一轮编译的 AOSP 树，位置
 按配方 `build.soong.tree`、`inputs.toolchain.aosp_tree`、环境变量 `STRAYLOAF_AOSP_TREE`、
-`/mnt/aosp` 的顺序查找：
+`/mnt/aosp` 的顺序查找。在仓库根目录执行：
 
 ```bash
 cd /mnt/aosp && source build/envsetup.sh && lunch aosp_arm64
 
-cd ~/StrayLoaf-release
 export STRAYLOAF_AOSP_TREE=/mnt/aosp
 gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
 ```
 
 ### 途径二：使用预制 HAL
 
-`--hal prebuilt` 时上述单元改用现成目录，源码树与 prepare 阶段一并略过。预制目录位于
+`--hal prebuilt` 时自编 HAL 单元改从现成目录导入，这些单元的源码同步与 soong/apk 编译环节
+一并略过；内核等其它原料仍经 `prepare` 展开、在 `mix` 编译。预制目录位于
 `pantry/dby-w09/hal/` 下，按单元用 `audio-hal`、`media-c2`、`lights-hal`、`vibrator-hal`、
 `usb-hal`、`health-hal`、`sensors-hal`、`display-overlay` 与 `device-overlay`：
 
@@ -75,26 +78,28 @@ gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
 gloves bake dby-w09/aosp16 --hal prebuilt --answer 'bd-address=02 00 00 00 00 01'
 ```
 
-首次使用时可先按途径一编译一次，再把 `out/oven/dby-w09/aosp16/mix/artifacts/<角色>/` 的内容
-复制到对应的预制目录。
+首次使用时可先按途径一编译一次，再把 `out/oven/dby-w09/aosp16/mix/artifacts/<角色>/` 整棵
+复制到对应的预制目录，步骤与复核命令见[加工段](../oven.md#编译)。
 
 ## 使用方法
 
 ### 1. 准备材料
 
-材料来自设备本身，不随仓库提供。分区镜像放在仓库根的 `dump/`，其余材料放在
+材料来自设备本身，由使用者另行准备。分区镜像放在仓库根的 `dump/`，其余材料放在
 `pantry/dby-w09/` 下：
 
 | 文件 | 来源 |
 |:--|:--|
 | `recovery_vendor.img` | 设备的 vendor 分区转储 |
+| `ramdisk-partition.img` | 原厂 `ramdisk` 分区转储，带 AVB footer；`serve` 每轮写回，footer 被覆盖时 ABL 判定 `Unbootable` |
 | `blobs/touch-pen/`、`blobs/sensors/`、`blobs/audio/` | 原厂固件与校准数据 |
+| `blobs/venus/` | Venus 固件，用 `tools/host/qcom/dby-w09/venus-firmware.py` 从 `dump/loaf/modem.img` 抽出 |
 | `aosp_arm64-exp-CP11.251209.009.A1-14840729-59a822d9.zip` | AOSP 官方 arm64 GSI |
 | `android-36-default-arm64.zip` | SDK 模拟器镜像，用于首阶段 init |
 | `Huawei865870_devprg.elf` | EDL programmer，写入 super 时使用 |
 | `~/.android/adbkey.pub` | adb 公钥，装进 vendor 供 adbd 认证 |
 
-`dump/` 不在版本库内。材料齐备后：
+`dump/` 属于本机数据，不入版本库。材料齐备后：
 
 ```bash
 gloves fetch dby-w09/aosp16
@@ -122,7 +127,7 @@ gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
 
 设备停在 EDL 时，配方声明的步骤依次为：把 `boot.img` 与板级 DTB 同步进 esp、写入 `super`
 开头的 132 KiB 元数据、覆盖 vendor 的 extent、写回原厂的 `ramdisk` 分区、抹除 `misc`，最后
-复位进入 EDK2。`dtbo` 分区保持原厂镜像，不由本配方写入。先查看计划，再执行写入：
+复位进入 EDK2。`dtbo` 分区保持原厂镜像，写入步骤中省略这一项。先查看计划，再执行写入：
 
 ```bash
 gloves serve <loaf_id> --channel edl --dry-run
@@ -163,15 +168,26 @@ adb shell 'dev=$(awk "\$2 == \"/vendor\" { print \$1 }" /proc/mounts); \
 
 这条通道只用于开发。发布载荷前删除 vendor 成员的 `readonly: false`（缺省即
 readonly），重新开烤并写入，再确认设备上的 `/vendor` 为只读：
-`adb shell 'mount | grep " /vendor "'`。
+
+```bash
+adb shell 'dev=$(awk "\$2 == \"/vendor\" { print \$1 }" /proc/mounts); \
+           mount | grep " /vendor "; blockdev --getro "$dev"'
+```
+
+`mount` 的输出行带 `ro`，`blockdev --getro` 输出 `1`。
 
 ### 4. 验收
 
+验收前先执行 `adb root`：Venus 的两项要读取 `/sys/class/video4linux` 与 `/vendor/firmware`，
+shell 域对这两个位置没有读许可。
+
 ```bash
+adb root
 gloves taste <loaf_id>
 ```
 
-检查项包括开机完成、`super` 块设备、vendor 挂载与 Health 服务。`taste --dry-run` 只打印检查项。
+检查项包括开机完成、`super` 块设备、vendor 挂载、Health 服务、Venus 设备与固件，以及
+`media-c2` 的 Codec2 store。`taste --dry-run` 只打印检查项。
 
 ### 5. 开启 120 Hz 刷新率
 
@@ -194,13 +210,14 @@ adb shell dumpsys display | grep -oE "mActiveModeId=[0-9]+|renderFrameRate [0-9.
 
 **开机停在开机动画，adb 不可用**
 
-先看 `dmesg` 里 SELinux 的拒绝记录。vendor 策略在开烤时按当前 GSI 的平台策略生成，更换配方里指向的 GSI 档案之后，下一次 `fetch` 会自动重生成；同名档案内容变化时重新
-执行 `fetch --force`。
+先看 `dmesg` 里 SELinux 的拒绝记录。vendor 策略在 `fetch` 时按当前 GSI 的平台策略生成；
+更换配方指向的 GSI 档案后，下一次 `fetch` 自动重生成，同名档案内容变化时重新执行
+`fetch --force`。生成结果的复用判定见[加工段](../oven.md#crumb-与复用)。
 
 **换系统后 system_server 反复崩溃，`sys.boot_completed` 不置位**
 
 `/data` 里仍留有上一套系统的包记录，PackageManager 扫描包时报
-`There must be exactly one installer; found []`，每次初始化都抛异常。跨版本更换 GSI 之前擦除
+`There must be exactly one installer; found []`，每次初始化都会抛出异常。跨版本更换 GSI 之前擦除
 userdata，再重新引导：
 
 ```bash
@@ -210,9 +227,10 @@ gloves serve <loaf_id> --channel edl
 
 **弹出「There's an internal problem with your device」**
 
-vendor 的兼容性声明（`compatibility_matrix.xml`）与 system 不匹配。确认
-`recipe/dby-w09/aosp16/shared/vendor/vintf/` 下的两份文件均存在，且 GSI 版本与配方声明的平台代次
-一致。
+vendor 的兼容性声明与 system 不匹配。确认
+`recipe/dby-w09/aosp16/shared/vendor/vendor-manifest.xml` 与
+`recipe/dby-w09/aosp16/shared/vendor/vintf/compatibility_matrix.xml` 两份文件均存在，且 GSI
+版本与配方声明的平台代次一致。
 
 **adb 提示未授权**
 
@@ -221,8 +239,8 @@ vendor 的兼容性声明（`compatibility_matrix.xml`）与 system 不匹配。
 **提示 AOSP 树尚未执行 lunch**
 
 自编 HAL 默认在 AOSP 树里编译，树内要先执行 `source build/envsetup.sh && lunch aosp_arm64`
-并完成一轮编译。树的位置由 `STRAYLOAF_AOSP_TREE` 或配方的 `build.soong.tree` 指定；改用现成产物
-时添加 `--hal prebuilt`。
+并完成一轮编译。树的位置依次读取配方 `build.soong.tree`、`inputs.toolchain.aosp_tree`、环境变量
+`STRAYLOAF_AOSP_TREE` 与 `/mnt/aosp`；改用现成产物时添加 `--hal prebuilt`。
 
 **Wi-Fi 无法启动**
 
@@ -237,5 +255,3 @@ ath11k 的板级数据依赖设备自己的 `bdwlan` 文件。更换设备后要
 **触控笔连上后没有压感**
 
 触控笔坐标来自面板，压感来自蓝牙。开烤时用 `--answer` 给出真实的蓝牙控制器地址。
-
-更新时间：2026-12-14 06:38 +08:00

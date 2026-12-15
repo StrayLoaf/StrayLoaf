@@ -1,3 +1,10 @@
+> 本文件是 AOSP `external/v4l2_codec2` 的上游 README，按原文保留。文中的
+> `device.mk`、SELinux、`ueventd.rc` 与 `media_codecs_c2.xml` 示例属于上游模板，
+> 服务名、路径、SELinux 类型与设备节点权限的本机取值见 [PORTING.md](PORTING.md)；
+> 原文中的拼写（如 `H26`、`media_codec_c2.xml`）同样按上游保留。
+
+更新时间：2026-12-15 09:53 +08:00
+
 ## General Information
 
 ### Scope of this document

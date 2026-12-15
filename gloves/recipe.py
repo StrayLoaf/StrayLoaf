@@ -33,8 +33,9 @@ SLICE_EXTENSIONS = {
     "super": "img",
     "edk2": "img",
 }
-# EDK2 引导镜像的头版本：ABL 对两个分区的处理不同——`recovery` 收头版本 1（设备树接在 gzip
-# 流之后），`boot` 只接受头版本 2（设备树进独立 dtb 段）。配方显式声明，缺省沿用 1
+# EDK2 引导镜像的头版本：1 把设备树接在 gzip 流之后，2 把设备树写进独立 dtb 段；配方显式声明，
+# 缺省 1，当前 DBY-W09 的 edk2、woa、skyward 配方均声明 2。`boot` 分区只认头版本 2，
+# `recovery` 分区的接受范围待实机复核，改动前按配方现值处理
 EDK2_HEADER_VERSIONS = (1, 2)
 EDK2_HEADER_VERSION = 1
 SLICE_FORMATS = tuple(SLICE_EXTENSIONS)

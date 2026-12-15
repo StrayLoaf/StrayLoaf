@@ -185,7 +185,7 @@ slices:
       gzip: true
     ramdisk: "@ramdisk@"
     dtb: "@artifacts:dby-w09/aosp16@/kernel/dby-w09.dtb"
-    # 原厂 recovery.img 头部记的那一条（423 字节，512 字节的上限之内）：earlycon 指向 geni
+    # 原厂 recovery.img 头部记的那一条（424 字节，512 字节的上限之内）：earlycon 指向 geni
     # 串口，androidboot.* 由 init 从 /proc/cmdline 读，vfb 给虚拟帧缓冲留参数。换内核时逐字
     # 保留，改这一段之前先确认厂商用户态里读这几个键的组件。
     cmdline: >-

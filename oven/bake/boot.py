@@ -281,8 +281,8 @@ def edk2(
     ABL 认 edk2-msm 自带的写法：kernel 段是 gzip 的 BootShim + FD，头部地址取 mkbootimg 的
     缺省基址、三个偏移全 0。设备树怎么摆跟头版本走：版本 1 把字节接在 gzip 流之后，版本 2
     写进独立的 dtb 段（mkbootimg 的 ``--dtb``，头部记 dtb_size 与 dtb_addr）。
-    DBY-W09 的 ABL 对两个分区的要求不同：`recovery` 收头版本 1，`boot` 只认头版本 2，写错
-    版本时报识别失败并直接落到 fastboot。
+    头版本缺省为 1，当前 DBY-W09 的 edk2、woa、skyward 配方均显式声明 2；`boot` 分区只认
+    头版本 2，写错版本时 ABL 报识别失败并落入 fastboot，`recovery` 分区的接受范围待实机复核。
 
     BootShim 负责从镜像入口跳进 FD，只有一百多字节，拼在前面；ramdisk 段必须是空行文件，
     少了它 mkbootimg 会拒绝拼装。

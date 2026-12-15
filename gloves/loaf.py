@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """loaf 与 slice：按 crumb 读取交付包、计算标识、校验内容。
 
-标识由各片哈希按字节序拼接后的 SHA-256 前 8 位。
+标识按切片名的 UTF-8 字节序排序，每片写成一行 ``切片名:sha256``，以换行连接后取 SHA-256 的前 8 位。
 """
 
 from __future__ import annotations

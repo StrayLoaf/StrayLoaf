@@ -1,5 +1,7 @@
 # StrayLoaf
 
+更新时间：2026-12-15 10:05 +08:00
+
 StrayLoaf 是一套镜像构建工具，按配方为设备产出内核与系统镜像，并把镜像写入设备、在设备上执行检查项。
 
 项目处于早期开发阶段，接口、配方与文档仍会调整，升级前宜核对变更记录。更多发行版与设备
@@ -11,13 +13,16 @@ StrayLoaf 是一套镜像构建工具，按配方为设备产出内核与系统�
 
 | 设备 | 型号 | 类型 | 发行版 | 状态 |
 |:--|:--|:--|:--|:--|
-| 华为 MatePad 11 2021 | DBY-W09 | Android GKI | ACK 6.18 | 可用 |
+| 华为 MatePad 11 2021 | DBY-W09 | 引导固件 | EDK2 2026.03 | 可用 |
 | | | Android GSI | AOSP 16 | 可用 |
-| | | Android GSI | AOSP 17 | 实验 |
-| | | Android GSI | HyperOS 4  | 实验 |
-| | | Android GSI | One UI 8 | 实验|
-| | | Linux Mainline | Arch Linux（KDE Plasma）7.3 | 可用 |
+| | | Android GSI | HyperOS 4（Android 17） | 实验 |
+| | | Android GSI | One UI 8（Android 16） | 实验 |
+| | | Linux Mainline | Arch Linux（Linux 7.3） | 可用 |
 | | | Recovery | Skyward 0.6.1 | 实验 |
+| | | 引导验证 | Windows on ARM | 实验 |
+
+各 Android 系统的内核为 ACK 6.18（GKI）。EDK2 配方承担引导固件与 ESP 表的归属，
+其他系统经 `depends` 引用它；Windows on ARM 配方只验证引导链能装载到哪一步。
 
 ## 设备文档
 
@@ -59,17 +64,25 @@ gloves bake dby-w09/archlinux --answer 'bd-address=02 00 00 00 00 01'
 ## 依赖
 
 - Python 3.14 与 [uv](https://docs.astral.sh/uv/)
-- 宿主机工具：`git`、`make`、`mkimage`、`mkfs.ext4`、`mkfs.f2fs`、`mkfs.vfat`、`mtools`、
-  `aria2`（可选）、`openssl`、`e2fsprogs`、`dosfstools`、`erofs-utils`、
-  `android-sdk-libsparse-utils`、`uidmap`、`qemu-user-static`、`bsdtar`
+- 编译：`make`、`clang`、`rustc`、`cargo`、`cargo-ndk`、`aarch64-linux-gnu-gcc`、`ccache`、
+  `depmod`、`dtc`
+- 镜像与打包：`mkimage`、`mkenvimage`、`mkfs.ext4`、`mke2fs`、`debugfs`、`e2fsck`、
+  `mkfs.f2fs`、`sload.f2fs`、`mkfs.vfat`、`mtools`、`bsdtar`、`cpio`、`gzip`、`lz4`、
+  `zstd`、`erofs-utils`
+- Android：`mkbootimg`、`mkdtboimg`、`avbtool`、`lpmake`、`lpdump`、`e2fsdroid`、`fastboot`、
+  `adb`、`aapt2`、`zipalign`、`apksigner`、`java`
+- rootfs：`pacman`、`pacman-key`、`systemctl`、`visudo`
+- 沙箱：`unshare`、`newuidmap`、`newgidmap`、`qemu-aarch64-static`、`xxh128sum`
+- 其他：`git`、`openssl`、`ssh`、`rg`、`edl`（EDL 通道需要）、`aria2`（可选，用于下载）
 
-开烤前按配方与阶段核对一遍，缺件一次列全。
+开烤前按配方与阶段核对一遍，缺件一次列全。`aarch64-linux-gnu-gcc` 与 `ccache` 由配方
+声明，其余工具由 `gloves/toolchain.py` 的清单核对。
 
 ## 仓库结构
 
 ```
 recipe/          配方与设备共用材料
-tools/host/      主机侧脚本，由配方的材料步骤调用
+tools/           主机侧脚本、设备侧程序与根文件系统配置，详见 tools/README.md
 gloves/          命令行入口与共享基础设施
 oven/            加工段
 docs/            配方字段、加工段、命令行与设备说明
@@ -95,7 +108,8 @@ StrayLoaf 会写入设备分区并替换系统镜像。刷写过程存在风险�
 
 - 本项目原创的代码、脚本、文档与配方采用 `GPL-3.0-or-later`，全文见根目录 `LICENSE`。
 - `recipe/` 下的派生文件沿用上游许可证：内核实现补丁与设备树为 `GPL-2.0-only`，
-  U-Boot 补丁为 `GPL-2.0-or-later`，Skyward 的补丁为 `AGPL-3.0-or-later`。
+  U-Boot 补丁为 `GPL-2.0-or-later`，EDK2 补丁中部分文件为 `BSD-2-Clause-Patent`，
+  Skyward 的补丁为 `AGPL-3.0-or-later`。
 - `recipe/dby-w09/aosp16/shared/hals/ssc/third_party/` 收有 protobuf-c，沿用其
   `BSD-2-Clause`，版权与全文见该目录的 `LICENSE`。
 - 分发的第三方组件与各自的许可证见 `ACKNOWLEDGEMENTS.md`；各 HAL 的组合许可证见
@@ -112,5 +126,3 @@ StrayLoaf 会写入设备分区并替换系统镜像。刷写过程存在风险�
 详见 `ACKNOWLEDGEMENTS.md`。
 
 版本：0.0.1
-
-记录时间：2026-12-05 22:47 +08:00

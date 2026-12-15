@@ -47,9 +47,10 @@
 # q6adm 的 V8 打开与 PP 块、q6routing 的拓扑选择与四声道上混、TDM 位时钟，
 # 以及 APR 报文记录器。
 0009-asoc-qcom-port-dby-w09-audio-chain.patch    # kind: driver-patch
-# 诊断的三条补丁不入序列：阶段一的面板 console（0010）、log buffer 落盘（0011）与
-# msm 绑定之后的 drm_log（0032）。三者都属 core+diag，发布载荷不带。内核阶段因此
-# 没有屏幕日志；需要屏幕现场时临时放回本序列，用完再移出。
+# 历史的三条诊断补丁已移出本序列：阶段一的面板 console（0010）、log buffer 落盘（0011）
+# 与 msm 绑定之后的 drm_log（0032）。当前序列保留面板早期通道（0038）与引导期日志落盘
+# （0039），两条都标 kind: diag，发布档（just kinds --profile release）会在它们处终止；
+# 定位阶段结束之后一并移出。
 # TEE 接入的探针：qcom_scm 的成功日志之后，按候选表逐个发 APP_LOOKUP，把
 # keymaster TA 的名字与是否由 bootloader 装入一次列全。名字表可由命令行覆盖
 # （qcom_scm.probe_apps=），结果由 taste 的检查项核对。
@@ -159,7 +160,8 @@
 # drivers/lbs 只做这三件事，数据通道由用户态 anld 守护管理；这里按 mainline 的
 # gpio consumer、regulator 与 miscdevice 接口重写，命令字保持原值，首次上电仍
 # 同时把唤醒线拉高。串口与设备树节点在 shared/dts 里，判定芯片是否需要主机下发
-# 固件的探针是 tools/device/airoha-probe.c。
+# 固件的探针是 tools/device/airoha-probe.c，经 SE0 串口下发固件的工具是
+# tools/device/airoha-download.c。
 0033-misc-add-airoha-gps-power.patch    # kind: new-driver
 
 # 面板日志通道：GKI 关掉了 VT 与 fbcon，DRM_MSM 又是模块，内核阶段屏幕本来一片
@@ -174,7 +176,8 @@
 # 它就落到 memory 之外，线性映射盖不到；因此这条通道自己占一组永久 fixmap 槽位
 # （FIX_DBY_PANEL），与线性映射、init 段的生命期都不相干。head.S 在打开 MMU 之前
 # 先按物理地址画一条洋红，setup_arch() 再在四个里程碑各画一块（青、红、绿、黄）。
-# 仅在定位引导失败时进序列：它把整屏刷成文本，而且与后面的日志通道争同一块显存。
+# 当前留在序列内用于定位引导失败：它把整屏刷成文本，而且与后面的日志通道争同一块显存，
+# 定位结束之后移出。
 0038-arm64-add-panel-early-console.patch    # kind: diag
 
 # 引导期日志落盘：起一个内核线程，每秒把 log buffer 的快照写进 LUN 0 的 reserved3

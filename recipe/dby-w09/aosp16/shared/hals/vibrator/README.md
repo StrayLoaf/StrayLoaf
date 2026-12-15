@@ -1,11 +1,13 @@
 # vendor/vibrator-hal
 
-DBY-W09 的 ERM 转子马达 HAL。用户态经 evdev 的力反馈接口下发一次通断，
-马达的振幅与时长由内核的 `ff-memless` 定时器维持。
+更新时间：2026-12-15 09:54 +08:00
+
+DBY-W09 的 ERM 转子马达 HAL。用户态经 evdev 的力反馈接口下发一次通断，马达的
+振幅与时长由内核的 `ff-memless` 定时器维持。
 
 ## 接口与版本
 
-| 项 | 取值 |
+| 项 | 内容 |
 |:--|:--|
 | HAL | `android.hardware.vibrator`，AIDL V3 |
 | 接口 | `IVibrator`、`IVibratorManager` |
@@ -25,16 +27,17 @@ VINTF 片段与 rc 由配方目录提供：
   `IVibratorManager` 都按版本 3 声明
 - `../../vendor/vibrator.rc`
 
-V4 相对 V3 只给回调参数加了 `@nullable` 标注，方法集与事务号相同；Android 16
-的框架兼容矩阵（FCM 202504）只声明到 3，因此选用 V3。`composePwleV2`、
-`getPwleV2*`、`getFrequencyToOutputAccelerationMap`、`startSession` 等 V3 已声明的
-方法都保留实现，按能力缺失返回 `EX_UNSUPPORTED_OPERATION`。
+据现有记录，V4 相对 V3 只给回调参数增加 `@nullable` 标注，方法集与事务号相同。
+本机 AOSP 树只有 V1 至 V3 与 `current`，没有 V4 的 stable AIDL，这处差异待确认。
+Android 16 的框架兼容矩阵（FCM 202504）只声明到 3，因此选用 V3。
 
 ## 硬件通路
 
-马达由 tlmm 的 gpio72 通断控制，内核侧是 `gpio-vibrator`，经
-`input_ff_create_memless` 暴露 `EV_FF` 与 `FF_RUMBLE`，没有振幅控制。设备树节点
-与驱动见 `../../patches/` 下的内核补丁。
+马达由 tlmm 的 gpio72 通断控制，内核侧是通用的 `gpio-vibrator`，经
+`input_ff_create_memless` 暴露 `EV_FF` 与 `FF_RUMBLE`，没有振幅控制。设备树节点在
+`../../dts/sm8250-huawei-dby-w09.dts` 的 `vibrator` 节点：`compatible` 为
+`gpio-vibrator`，`enable-gpios` 指向 `&tlmm 72`；`../../patches/` 下没有对应的内核
+补丁。
 
 服务扫描 `/dev/input/event*`，用 `EVIOCGNAME` 读取设备名，匹配驱动里固定的
 `gpio-vibrator`；节点编号随 probe 顺序变化，无法固定。随后校验
@@ -52,21 +55,26 @@ V4 相对 V3 只给回调参数加了 `@nullable` 标注，方法集与事务号
 
 ## 能力与入口
 
-`getCapabilities()` 返回 0：只有 `CAP_ON_CALLBACK` 之外的最小集合，框架因此按
-单路马达直接调用 `IVibrator.on()`。
+`getCapabilities()` 返回 0，未声明任何能力位；框架因此按单路马达直接调用
+`IVibrator.on()`。
 
 | 入口 | 行为 |
 |:--|:--|
 | `on(timeoutMs)` | 时长非正数返回 `EX_ILLEGAL_ARGUMENT`，其余按请求通断 |
 | `perform(CLICK/TICK, LIGHT/MEDIUM/STRONG)` | 通断 100 ms，返回实际时长 |
+| `perform()` 的其他效果或强度 | 返回 `EX_UNSUPPORTED_OPERATION`，记录 `ERROR` 日志 |
 | `getSupportedEffects()` | `{CLICK, TICK}` |
 | `setAmplitude()`、`setExternalControl()` | `EX_UNSUPPORTED_OPERATION` |
 | 组合效果、PWLE、常开效果、频率控制 | `EX_UNSUPPORTED_OPERATION` |
-| 各类只读能力查询 | 返回 0 或空列表，记录一条 `INFO` 日志 |
+| `getCompositionDelayMax()`、`getCompositionSizeMax()`、`getPrimitiveDuration()`、`getResonantFrequency()` 等 | 返回 0，状态为成功 |
+| `getSupportedPrimitives()`、`getSupportedAlwaysOnEffects()`、`getBandwidthAmplitudeMap()`、`getSupportedBraking()`、`getFrequencyToOutputAccelerationMap()` | 返回空列表，状态为成功；这些方法各记录一条 `INFO` 日志 |
+| `getPwleV2PrimitiveDurationMaxMillis()`、`getPwleV2PrimitiveDurationMinMillis()`、`getPwleV2CompositionSizeMax()` | 返回 0，状态为成功 |
+| `composePwleV2()` | `EX_UNSUPPORTED_OPERATION` |
 
-`VibratorManager` 只上报一个 `vibratorId`（0），同步触发、会话与
-`clearSessions()` 都返回 `EX_UNSUPPORTED_OPERATION`；`getVibrator()` 收到其他 id
-返回 `EX_ILLEGAL_ARGUMENT`。
+`VibratorManager` 只上报一个 `vibratorId`（0）。`prepareSynced()`、`triggerSynced()`、
+`cancelSynced()`、`clearSessions()` 返回 `EX_UNSUPPORTED_OPERATION`；`startSession()`
+同时返回空会话与 `EX_UNSUPPORTED_OPERATION`；`getVibrator()` 收到其他 id 返回
+`EX_ILLEGAL_ARGUMENT`。
 
 ## SELinux
 
@@ -97,8 +105,8 @@ service vendor.vibrator-default /vendor/bin/hw/android.hardware.vibrator-service
 ```
 
 `group input` 用于打开 `/dev/input/event*`（`root:input` 0660）。`shutdown critical`
-让 `init` 在服务崩溃后重启它；框架在服务缺席期间无法获得控制器，开机时的振动
-会丢失。
+只改变关机阶段的终止行为；服务是普通的非 `oneshot` 服务，进程退出后由 init 重启。
+框架在服务缺席期间无法获得控制器，开机时的振动会丢失。
 
 ## 失败模式与已知限制
 
@@ -112,5 +120,3 @@ service vendor.vibrator-default /vendor/bin/hw/android.hardware.vibrator-service
   与 AIDL 允许迟到回调的约定一致。
 - 时长精度受 `ff-memless` 定时器与调度延迟影响，短于 10 ms 的请求实际体感
   接近一次瞬时通断。
-
-更新时间：2026-12-13 08:33 +08:00

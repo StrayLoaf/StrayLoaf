@@ -1,21 +1,23 @@
 # 触摸采样引导
 
+更新时间：2026-12-15 09:53 +08:00
+
 全屏引导应用，引导操作者按要求在指定位置按住指定时长。用于测量触摸驱动的静止噪声：位置与时长由应用给出，落点与阶段切换时刻由应用记录，避免人工目测带来的偏差。
 
 ## 构建、安装与启动
 
-依赖 SDK 的 build-tools、platform `android-35` 与调试签名密钥 `~/.android/debug.keystore`。
+依赖 SDK 的 build-tools、platform `android-35` 与调试签名密钥 `~/.android/debug.keystore`。构建 `framesave` 另需 SDK 中的 NDK，可用 `NDK_VERSION` 指定版本，缺省选用已安装版本中最新且带 `aarch64-linux-android24-clang` 的一个。
 
 ```bash
 ./build.sh                              # 输出 out/touch-guide.apk
 ./build.sh --install --launch           # 安装并启动
 ```
 
-从仓库根目录执行 `just touch-guide --install --launch` 等价。
+以上命令在 `tools/touch-guide` 目录下执行，`build.sh` 把参数原样接收。
 
 ## 流程
 
-共 8 次。靶心围绕屏幕中心按约一个电极间距铺开（中心，左右上下各 48 px，两条对角线）。每次：
+共 8 个靶位，围绕屏幕中心按约一个电极间距铺开：中心（第 1 与第 8 次）、左右上下各 48 px、主对角线两端 ±48 px。每次：
 
 1. 圆环显示靶心，将一根手指放入圆环即开始计时（单指、质心落在环内 110 px）
 2. 按住 5 秒，进度环完成时闪烁提示抬起
@@ -23,7 +25,7 @@
 
 中途提前抬起会作废本次，在原位重新开始。全部完成显示「全部完成」。阶段切换另有提示音与振动，本板音频链尚未就绪时仅有视觉与振动。
 
-落点精度无强制要求，「按住期间保持不动」为硬性要求；实际落点与偏离记录在日志与界面右下角。
+落点精度无强制要求，按住期间保持静止为硬性要求；实际落点与偏离记录在日志与界面右下角。
 
 ## 原始帧采集
 
@@ -36,7 +38,7 @@ adb shell chmod 755 /data/local/tmp/framesave
 adb shell /data/local/tmp/framesave -i /sys/bus/spi/devices/spi14.0 -d 30 -o /data/local/tmp/frames.bin
 ```
 
-输出为 `u64 单调微秒 + u32 长度 + 帧内容` 的重复记录；帧内容与 `evreader` 的原始数据同构，节点从偏移 6 开始，3203 字节手指帧共 1598 个 16 位小端节点，基线 `0x8000`。`framesave` 与 `evreader` 可以同时运行，前者供节点级算法调参，后者提供上报值。
+输出为 `u64 单调微秒 + u32 长度 + 帧内容` 的重复记录；帧内容与 `evreader` 的原始数据同构，节点从偏移 6 开始，3203 字节手指帧共 1598 个 16 位小端节点，基准值 `0x8000`。`framesave` 与 `evreader` 可以同时运行，前者供节点级算法调参，后者提供上报值。
 
 ## 日志
 

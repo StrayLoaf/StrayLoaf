@@ -1,5 +1,7 @@
 # vendor/lights-hal
 
+更新时间：2026-12-15 09:51 +08:00
+
 DBY-W09 的多色通知灯 HAL。框架按三盏逻辑灯下发状态，硬件只有一颗红绿双路
 的多色灯，服务把三份请求按优先级合成为一次 sysfs 写入。
 
@@ -15,11 +17,14 @@ DBY-W09 的多色通知灯 HAL。框架按三盏逻辑灯下发状态，硬件�
 | 产物 | `/vendor/bin/hw/android.hardware.lights-service.dby` |
 | 依赖库 | `/vendor/lib64/android.hardware.light-V2-ndk.so` |
 
-VINTF 片段与 rc 由配方目录提供，分别铺到 `/vendor/etc/vintf/manifest/`
-与 `/vendor/etc/init/`：
+VINTF 片段与 rc 由配方目录提供，分别铺到 `/vendor/etc/vintf/manifest/` 与
+`/vendor/etc/init/`：
 
 - `../../vendor/vintf/android.hardware.light.xml`
-- `../../vendor/lights.rc`
+- `../../vendor/lights.rc`，安装名为 `lights-default.rc`
+
+二进制安装在 `/vendor/bin/hw/android.hardware.lights-service.dby`，
+`../../selinux/vendor_file_contexts` 按这个路径登记 `hal_light_default_exec` 标签。
 
 ## 逻辑灯与合成规则
 
@@ -54,7 +59,11 @@ VINTF 片段与 rc 由配方目录提供，分别铺到 `/vendor/etc/vintf/manif
 | `delay_on`、`delay_off` | 闪烁的半周期，仅 `timer` 使用 |
 
 节点属主由 `../../vendor/ueventd.rc` 改成 `system:system` 0660；服务在 rc 里以
-`system` 身份运行。`multi_index`、`max_brightness` 只读，属主保持内核默认。
+`system` 身份运行。`multi_index`、`max_brightness` 只读，属主保持内核默认。`ueventd.rc`
+的规则只覆盖 `multicolor:status` 的 `brightness`、`multi_intensity`、`trigger`、
+`delay_on` 与 `delay_off`；设备树改为 `LED_COLOR_ID_RGB` 时驱动注册成 `rgb:status`，
+这五个属性需要补一份同样属主与权限的规则，否则保持 `root:root` 0644，服务以 `system`
+身份写入时会被拒绝。
 
 ## SELinux
 
@@ -73,15 +82,13 @@ VINTF 片段与 rc 由配方目录提供，分别铺到 `/vendor/etc/vintf/manif
 
 ## 失败模式与已知限制
 
-- 扫描无合格多色灯时 `main` 用 `LOG(FATAL)` 终止，`init` 因
-  `shutdown critical` 重启服务；`LightsService` 在服务缺席期间阻塞等待。
-  排查方向是 `leds-qcom-lpg` 是否加载、`0022` 补丁是否生效、`multi_index` 是否
-  含红绿两路。
-- `leds` 属性写入失败只记日志，服务状态保持成功。灯属于尽力而为的设备，下一次
+- 扫描无合格多色灯时 `main` 用 `LOG(FATAL)` 终止；`init` 按 `class hal` 的非 oneshot
+  服务重启机制拉起服务，`shutdown critical` 只让服务在关机阶段保持运行到关机超时。
+  `LightsService` 在服务缺席期间阻塞等待。排查方向是 `leds-qcom-lpg` 是否加载、
+  `0022` 补丁是否生效、`multi_index` 是否含红绿两路。
+- `leds` 属性写入失败只记日志，服务状态保持成功。灯的状态允许丢失，下一次
   状态变化会重写全部属性。
 - 三盏逻辑灯共用一颗物理灯，同时点亮时按固定优先级只呈现一盏。
 - 蓝通道与 `alpha` 字节被忽略；`FlashMode::HARDWARE` 按常亮处理，只有
   `FlashMode::TIMED` 且 `flashOnMs` 与 `flashOffMs` 都为正数时才使用 `timer`。
-- 亮度按 `color` 的高位字节线性缩放到 `max_brightness`，没有 gamma 校正。
-
-更新时间：2026-12-13 08:33 +08:00
+- 亮度按 `color` 的高位字节线性缩放到 `max_brightness`，省略 gamma 校正。
