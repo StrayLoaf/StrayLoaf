@@ -1,5 +1,5 @@
 # 三星 system（OneUI 8）特有的服务。/vendor 的其余内容由
-# ../aosp16/shared/lists/vendor-hal.list 描述。
+# ../aosp16/shared/lists/vendor-hal.list 与本配方的 shared/lists/health-seh.list 描述。
 #
 # 三列与其它清单一致：镜像内路径、SELinux 标签、导入来源根。服务域、exec 类型与
 # 服务名标签都在本配方的 shared/selinux/ 里，平台策略没有三星的这两个名字。

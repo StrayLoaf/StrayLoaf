@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# health：BatteryService 通过 HealthServiceWrapperAidl 用 IHealth/default，缺 AIDL V4
+# 实例时 system_server 在 onStart 抛 NoSuchElementException，每轮启动都自杀。
+# 两个可执行文件与两份 AIDL 库由 ``health-root`` 根提供，是本项目自编的实现：
+# 直接读 pm8150b_battery 导出的 sysfs 节点，插拔由内核的 SPMI 中断立即通知，
+# 另外每 60 秒一份心跳。rc 与 VINTF 片段由配方目录提供，meta 与权限按路径写在 vendor_file_contexts。
+#
+# storage 是同一单元的存储支，做 UFS 的手动回收。它是 lazy 服务，只有被请求时
+# 才由 init 拉起。
+#
+# 三列与 vendor-hal.list 一致：镜像内路径、SELinux 标签、导入来源根。
+bin/hw/android.hardware.health-service.dby	hal_health_default_exec	health-root
+bin/hw/android.hardware.health.storage-service.dby	hal_health_storage_default_exec	health-root
+lib64/android.hardware.health-V4-ndk.so	vendor_file	health-root
+lib64/android.hardware.health.storage-V1-ndk.so	vendor_file	health-root

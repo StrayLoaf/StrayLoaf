@@ -1,7 +1,6 @@
 # 从 Android 36 模拟器镜像的 vendor 分区解出的参考 HAL，铺进 vendor 镜像的
-# /vendor。当前有这几组：软件 KeyMint（keystore2 与 vold 的密钥通道）、health
-# （system_server 的 BatteryService 依赖 IHealth/default）、audio（没有它时
-# AudioFlinger 在 onFirstRef() 解引用空指针）、power（system_server 的
+# /vendor。当前有这几组：软件 KeyMint（keystore2 与 vold 的密钥通道）、audio
+# （没有它时 AudioFlinger 在 onFirstRef() 解引用空指针）、power（system_server 的
 # HintManagerService 要用 IPower/default 与 stats）、无线、传感器与蓝牙。
 #
 # 三列：镜像内路径、SELinux 标签、导入来源。第三列可省，默认从 vendor 分区的
@@ -42,18 +41,6 @@ lib64/libkeymint.so	vendor_file
 lib64/libpuresoftkeymasterdevice.so	vendor_file
 lib64/libsoft_attestation_cert.so	vendor_file
 lib64/libutils.so	same_process_hal_file
-# health：BatteryService 通过 HealthServiceWrapperAidl 用 IHealth/default，缺 AIDL V4
-# 实例时 system_server 在 onStart 抛 NoSuchElementException，每轮启动都自杀。
-# 两个可执行文件与两份 AIDL 库由 ``health-root`` 根提供，是本项目自编的实现：
-# 直接读 pm8150b_battery 导出的 sysfs 节点，插拔由内核的 SPMI 中断立即通知，
-# 另外每 60 秒一份心跳。rc 与 VINTF 片段由配方目录提供，meta 与权限按路径写在 vendor_file_contexts。
-#
-# storage 是同一单元的存储支，做 UFS 的手动回收。它是 lazy 服务，只有被请求时
-# 才由 init 拉起。
-bin/hw/android.hardware.health-service.dby	hal_health_default_exec	health-root
-bin/hw/android.hardware.health.storage-service.dby	hal_health_storage_default_exec	health-root
-lib64/android.hardware.health-V4-ndk.so	vendor_file	health-root
-lib64/android.hardware.health.storage-V1-ndk.so	vendor_file	health-root
 # turnip 的 NEEDED 里有 libz.so。sphal 命名空间不带系统那份，应用进程又从
 # vendor_file 读不到，所以这份得给 same_process_hal_file：平台策略对 appdomain（读许可）
 # 与 base_typeattr_232（全部非 coredomain 的 vendor 域，即 health 与 hwc3 这些 HAL）

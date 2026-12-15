@@ -266,7 +266,7 @@ inputs:
             - {name: android.hardware.usb.gadget-V1-ndk,
                to: lib64/android.hardware.usb.gadget-V1-ndk.so}
     # OEM 特化：这两个单元只服务三星的 system，源码收在本配方目录的 hals/ 下。
-    # aosp16 与 gsi-hyperos4 不带它们，health 在那里用模拟器镜像的参考实现。
+    # aosp16 与 gsi-hyperos4 的 health 用自编的 .dby 实现，不带三星扩展与 displayquality 桩。
     health:
       version: dby-w09
       source: local
@@ -627,8 +627,8 @@ vendor:
     graphics-turnip: "pantry:hal/turnip"
     sensors-root: "@artifacts/sensors"
     bluetooth-root: "pantry:hal/bluetooth-hal"
-    # health-root 排在 hal-root 之前：vendor-hal.list 里那条 health 可执行文件不写第三列，
-    # 按 roots 的顺序解析，于是本配方的 ISehHealth 覆盖版顶掉模拟器镜像里的参考实现
+    # health-seh.list 的覆盖版可执行文件取 health-root，storage 服务、rc、VINTF 与
+    # AIDL 库取 hal-root
     health-root: "@artifacts/health"
     displayquality-root: "@artifacts/displayquality"
     display-overlay: "@artifacts/display-overlay"
@@ -640,9 +640,11 @@ vendor:
     audio-root: "@artifacts/audio"
   lists:
     - list: ../aosp16/shared/lists/vendor-hal.list
-      roots: [health-root, displayquality-root, hal-root, sensors-root, display-overlay,
+      roots: [displayquality-root, hal-root, sensors-root, display-overlay,
               device-overlay, bluetooth-root, audio-root, lights-root, vibrator-root,
               usb-root, media-root]
+    # health 单独一份清单：example 路径的覆盖版来自 health-root，其余参考实现来自 hal-root
+    - {list: shared/lists/health-seh.list, roots: [health-root, hal-root]}
     # 三星 system 特有的服务单独一份清单：aosp16 与 gsi-hyperos4 不带它
     - {list: shared/lists/oneui-hal.list, roots: [displayquality-root]}
     - {list: ../aosp16/shared/lists/vendor-system.list, roots: [vendor-system]}

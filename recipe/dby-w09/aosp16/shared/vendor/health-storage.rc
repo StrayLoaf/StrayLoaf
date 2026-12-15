@@ -1,5 +1,5 @@
 # UFS 手动回收的 lazy 服务。vold 或需要回收的一方请求 IStorage/default 时由 init
-# 拉起，事务结束进程退出。二进制与 AIDL 库在 vendor-hal.list，rc 与 VINTF 片段由
+# 拉起，事务结束进程退出。二进制与 AIDL 库在 health.list，rc 与 VINTF 片段由
 # 本目录提供。
 service vendor.health-storage-default /vendor/bin/hw/android.hardware.health.storage-service.dby
     interface aidl android.hardware.health.storage.IStorage/default

@@ -628,9 +628,10 @@ vendor:
     audio-root: "@artifacts/audio"
   lists:
     - list: shared/lists/vendor-hal.list
-      roots: [health-root, hal-root, sensors-root, display-overlay,
+      roots: [hal-root, sensors-root, display-overlay,
               device-overlay, bluetooth-root, audio-root, lights-root, vibrator-root,
               usb-root, media-root]
+    - {list: shared/lists/health.list, roots: [health-root]}
     - {list: shared/lists/vendor-system.list, roots: [vendor-system]}
     - {list: shared/lists/graphics-hal.list, roots: [graphics-root, graphics-turnip]}
 
@@ -701,7 +702,7 @@ vendor:
     - {from: shared/vendor/vintf/android.hardware.vibrator.xml, to: etc/vintf/manifest/android.hardware.vibrator.xml, label: vendor_configs_file}
 
     # 健康 HAL 与存储支：rc 与 VINTF 片段由本项目提供，二进制与 AIDL 库在
-    # vendor-hal.list。服务名沿用参考实现的 vendor.health-default。
+    # health.list。服务名沿用参考实现的 vendor.health-default。
     - {from: shared/vendor/health.rc, to: etc/init/health-default.rc, label: vendor_configs_file}
     - {from: shared/vendor/health-storage.rc, to: etc/init/health-storage-default.rc, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.health.xml, to: etc/vintf/manifest/android.hardware.health.xml, label: vendor_configs_file}
@@ -807,7 +808,7 @@ slices:
     members:
       - {partition: system, group: main, source: "file:gsi/system.img"}
       # 容量固定：按内容推算的尺寸随 vendor 每次改动浮动，super 的成员布局跟着变，
-      # super:metadata 的 128 KiB 局部写会因布局不一致而终止。256 MiB 对当前 109 MiB
+      # super:metadata 的 132 KiB 局部写会因布局不一致而终止。256 MiB 对当前 109 MiB
       # 的 vendor 镜像留出足够余量，布局在后续轮次里保持不变。
       # readonly: false 让 lpmake 写 none 属性：dm 设备可写，进系统后按 DBY-W09 文档
       # 手动 blockdev --setrw 再 remount 成 rw，adb root 后能推送文件。这项只用于
@@ -834,7 +835,7 @@ serve:
     # 整片重建用 gloves serve <loaf> --init-esp，那条只用于分区还没初始化时
     - {sync: esp}
     # 元数据先行：成员属性与 extent 布局以本地产物为准。写入前比较设备上的布局，
-    # 成员尺寸变化（例如换 GSI）时工具终止并提示整片写入 super。128 KiB 的写入
+    # 成员尺寸变化（例如换 GSI）时工具终止并提示整片写入 super。132 KiB 的写入
     # 代价很小，每轮都写，设备元数据与本地产物保持一致
     - {flash: super, partition: "super:metadata"}
     # 局部写：只覆盖 super 内 vendor 的 extent，元数据与 system 保持原样。写入后整段
