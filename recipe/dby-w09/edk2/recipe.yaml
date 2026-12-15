@@ -172,7 +172,6 @@ inputs:
     # 原厂这份两兆镜像带 footer，与 boot 一起写回。它是厂商固件，留在 pantry 与 dump，不入库
     - id: ramdisk.img
       from: file:ramdisk-partition.img
-      target: ramdisk.img
       hash: sha256:50d9ec0eaeaac1b9dbd57cd47cc0e4f4722a67228ca4f25f13a578ae9e7a3c65
 
 slices:
