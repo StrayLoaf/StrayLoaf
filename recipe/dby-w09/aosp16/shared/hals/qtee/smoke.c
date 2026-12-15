@@ -467,7 +467,8 @@ static void run_raw(struct probe_ctx *ctx, const char *name,
  * 带两个标签时一律返回 -38，可能是值不符、也可能是请求还没被认。一次启动
  * 里把候选值扫一遍，比逐轮猜快得多：每一条只是已打开通道上的一次 app_send。
  *
- * 只把非 -38 的结果打进日志，否则一千条全是同一个错误码。
+ * 只把非 -38 的结果打进日志，否则一千条全是同一个错误码。状态 0 命中后立即
+ * 停止网格，当前版本行剩余补丁与后续版本都不再发送。
  */
 #define SWEEP_MAX_VALUES 64
 
@@ -559,6 +560,9 @@ static void run_sweep(struct probe_ctx *ctx, const char *text)
 					 patches[j], status, (uint32_t)status);
 				klogf("%s", buf);
 			}
+			/* 命中即停止整个网格，后续版本行与当前行剩余补丁都不再发送 */
+			if (status == 0)
+				break;
 		}
 	}
 

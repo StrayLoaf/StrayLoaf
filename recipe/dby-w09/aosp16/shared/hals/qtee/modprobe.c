@@ -2,11 +2,12 @@
  *
  * 首阶段模块装载，接口见 include/modprobe.h。
  *
- * 两份索引都由 depmod 在 just pack 里生成，路径相对模块目录（Android 的模块
- * 目录是扁平的，modules.dep 里也就没有子目录前缀）：
+ * 两份索引都在模块平铺之后生成，路径相对模块目录（Android 的模块目录是扁平的，
+ * modules.dep 里也就没有子目录前缀）：
  *
- *   modules.load   每行一个文件名，来自 configs/<线名>/vendor-dlkm.modules
- *   modules.dep    每行「文件名: 依赖1 依赖2」，依赖不保证出现在 modules.load 里
+ *   modules.load   每行一个文件名，清单来自当前配方的 modules.list
+ *   modules.dep    每行「文件名: 依赖1 依赖2」，由 depmod 生成，依赖不保证出现
+ *                  在 modules.load 里
  *
  * 因此请求清单之外还要按 modules.dep 补依赖，装载顺序必须依赖在前。DFS 顺便
  * 挡掉环状声明，深度上限只是保险，实际依赖链最多三四层。

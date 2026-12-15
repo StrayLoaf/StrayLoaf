@@ -1,58 +1,102 @@
 # vendor/qtee
 
-`/dev/qseecom` 的最小客户端库与原始请求探针。协议判据与实施进度见
-`DevDocs/aoloa/tee-access.md`。
+更新时间：2026-12-15 10:26 +08:00
+
+`/dev/qseecom` 的最小客户端库与原始请求探针。当前配方不包含这个组件，源码与
+`Makefile` 作为 TEE 探针的参考保留；内核侧的字符设备与 ioctl 来自
+`../../patches/0014-qseecom-add-char-device.patch` 与
+`../../patches/0016-qseecom-add-prng-clock-probe.patch`。
 
 | 文件 | 内容 |
 |:--|:--|
-| `include/qseecom_client.h` | 客户端接口：lookup、send、监听者注册/收/答 |
-| `client.c` | 上面七个 ioctl 的封装 |
-| `devnode.c` | 首阶段自建 `/dev`：内核未启用 `CONFIG_DEVTMPFS`，挂载 tmpfs 后按 sysfs 类目录 mknod 出 `kmsg`、`qseecom`、`sda1` |
+| `include/qseecom_client.h` | 九个 ioctl 的接口声明：lookup、send、监听者注册、注销、收、答，以及 tzlog、tzdiag、prng_clk，附结构与返回值约定 |
+| `client.c` | 上述九个 ioctl 的封装（`open` 与 `close` 除外），错误统一转成 `-errno` |
+| `devnode.c` | 首阶段自建 `/dev`：挂载 proc、sysfs、debugfs 与 tmpfs；`devnode_setup()` 只创建 `/dev/kmsg`，`devnode_ensure()` 在访问 `/dev/qseecom` 与 ssd 分区之前按需补出节点 |
 | `modprobe.c` | 首阶段自行装载模块：按 `modules.load` 请求清单与 `modules.dep` 依赖顺序调用 `finit_module` |
-| `smoke.c` | `qtee-smoke`：按探测脚本发送原始请求，监听者线程按需应答，另有 `tzlog`/`tzdiag` 两处 TZ 侧读取、`prngclk` 时钟探测、`clk` 只读时钟框架、`mmio` 直接读写物理地址与 `wait` 延时 |
-| `Makefile` | 交叉编译成静态 aarch64，产物由 `scripts/build-vendor.sh` 收走 |
+| `smoke.c` | `qtee-smoke`：按探测脚本发送原始请求，监听者线程按需应答，另有 `tzlog`、`tzdiag`、`prngclk`、`clk`、`mmio`、`ls`、`cat`、`link` 与 `wait` 等诊断指令 |
+| `Makefile` | 交叉编译成静态 aarch64 程序；`SRC` 提供内核 UAPI 头，`BUILD_DIR` 指定产物目录 |
 
 ## 用途
 
-`qtee-smoke` 只做三件事：把十六进制命令字原样交给 TA、把应答
-开头几个字节写进日志、在 TA 请求安全存储服务时把请求内容打印出来。这样在实现 HAL 之前
-就能确认命令字、参数表布局，以及 `ssd` / `rpmb` 监听者是否被触发。
+`qtee-smoke` 只做三件事：把十六进制命令字原样交给 TA、把应答开头几个字节写进
+日志、在 TA 请求安全存储服务时打印请求内容。实现 HAL 之前可以用它确认命令字、
+参数表布局，以及 `ssd`、`rpmb` 监听者是否被触发。
 
-## 运行方式
+## 构建
 
-首阶段把它当 PID 1 直接运行，不经过 init、`system` 与 SELinux：
+当前仓库的构建入口是 `Makefile`，源码与头文件路径按 Makefile 所在位置推导：
 
+```bash
+make -f recipe/dby-w09/aosp16/shared/hals/qtee/Makefile \
+  SRC=out/oven/dby-w09/aosp16/prepare/src/kernel/android17-6.18 \
+  BUILD_DIR=.tmp/qtee-build
 ```
-just vendor
-just pack
-just boot-fit --extra rdinit=/qtee-smoke
-just tee-smoke --fetch
-```
 
-脚本末行写 `action reboot` 时，探针收尾会调用 `reboot(RB_AUTOBOOT)` 经 PSCI 复位，
-设备自行回到 U-Boot fastboot；之后 `fastboot reboot-bootloader`
-→ `fastboot oem edl` → `just fetch-log` 即可取回日志。从 ABL fastboot 回 U-Boot
-用 `fastboot reboot recovery`，省掉一次 EDL 往返。
+`SRC` 指向包含 `include/uapi/linux/qcom_qseecom.h` 的内核树，`BUILD_DIR` 下的
+`qtee-smoke` 是产物。默认 `SRC` 是内核原料树 `ingredient/kernel/android17-6.18`，
+默认 `BUILD_DIR` 是仓库根的 `.tmp/qtee-build`，两者都可以通过环境变量或 make 参数
+覆盖。0014 与 0016 补丁由 `prepare` 阶段应用，原料树里还没有这份 UAPI 头，实际
+编译时把 `SRC` 指向完成 `prepare` 的源码树
+`out/oven/dby-w09/aosp16/prepare/src/kernel/android17-6.18`。交叉编译器默认为
+`aarch64-linux-gnu-gcc`，链接方式为静态链接。
 
-探测脚本是 `configs/<线名>/qtee-cmds.txt`，随 ramdisk 写到 `/qtee-cmds.txt`。
-修改命令只需编辑脚本并重新打包 FIT。
+## 运行流程
 
-作为 PID 1 运行时，探针会先完成两件 init 本该完成的事：把 tmpfs 挂载到 `/dev` 并按 sysfs
-创建 `kmsg`、`qseecom`、`sda1` 节点（内核未启用 `CONFIG_DEVTMPFS`），再把模块装载放到后台线程
-（UFS 与它的 QMP PHY 都是模块，模块未装载时块设备不会出现，`rawdump_log` 也就没有可写的分区）。
-探针不是 PID 1 时跳过这两步。
+以 `rdinit=/qtee-smoke` 运行时，探针先完成 init 本该完成的两件事：把 tmpfs 挂到
+`/dev` 并创建 `/dev/kmsg`（内核未启用 `CONFIG_DEVTMPFS`），再把模块装载放到后台
+线程。UFS 与它的 QMP PHY 都是模块，模块装载完成之前块设备保持缺席，
+`rawdump_log` 也没有可写的分区。探针以非 PID 1 身份运行时跳过这两步。
 
-探测脚本里两种发送请求的写法：`probe <名字> <十六进制字...>` 按 32 位小端字发出，`raw <名字> <十六进制字节串>` 按字节发出，后者用于 CBOR 之类长度不是 4 的倍数的报文。
+日志写入 `/dev/kmsg`，由 `rawdump_log` 落到 rawdump 分区。脚本末行写
+`action reboot` 时，探针收尾调用 `reboot(RB_AUTOBOOT)` 经 PSCI 复位，设备回到
+U-Boot fastboot；读取日志需要再经 EDL 回读 rawdump。探测脚本默认是
+`/qtee-cmds.txt`，可用 `--script` 指定。
 
-另外几条辅助指令：`wait <秒>` 延后后面的请求，`tzlog` 读回用 SCM 登记给 QSEE OS 的 qsee_log 缓冲，`tzdiag` 读取 TZBSP 诊断区，`prngclk on|off|status` 让 HLOS 持有或放开 PRNG 的 AHB 时钟，`clk` 只打印一遍 `clk_summary` 里 prng/ce 相关行而不获取时钟句柄（两者对照可分清 consumer 列那一行是否由探针自行创建），`mmio read|write|or|and <地址> [值]` 经 `/dev/mem` 直接访问物理地址，`ls <目录> [筛选词]` 与 `link <路径>` 查看设备与驱动的绑定。`tzlog` 与 `tzdiag` 两处都是空的：`tzlog` 一直是全零，`tzdiag` 读取一次就会挂起整台设备，因此脚本里只保留 `tzlog`，`TZDIAG` 在内核侧默认关闭。`prngclk` 返回时钟使能结果、频率、PRNG 状态寄存器与 `clk_summary` 里 prng/ce 相关行，用于判定 TZ 的 CE1 随机数是否只差这颗时钟。`mmio` 的读没有保护：探测 `0x153024` 这种没有 slave 的地址会让整机挂起，只能断电。
+## 探测脚本指令
 
-另有一个 `sweep <版本表> : <补丁表>`：按网格逐条发送 `0x116` 配置，只把非 `-38` 的结果写进日志，命中后即停止。命中之后，后续 `probe` 行里的 `?v` 与 `?p` 会替换成命中的
-版本号与补丁级别。失败的配置会把 TA 的已初始化标志清 0，之后所有命令都返回
-`-1000`，网格扫完的那一轮结果因此只看 `sweep` 自己的记录。
+| 指令 | 行为 |
+|:--|:--|
+| `app <名字>` | 按名字查询 app id，后续 `probe`、`raw`、`sweep` 使用这个 id |
+| `listener <id> [sb大小] [observe\|ssd-ro:<设备>\|ssd-rw:<设备>]` | 注册监听者；共享缓冲区默认 20480 字节，模式默认 `observe` |
+| `probe <名字> <十六进制字...>` | 按 32 位小端字发送一次请求 |
+| `raw <名字> <十六进制字节串>` | 按字节发送一次请求，适用于长度非 4 的倍数的报文 |
+| `sweep <版本表> : <补丁表>` | 按网格逐条发送 `0x116` 配置，值使用十进制或 `0x` 前缀 |
+| `prngclk on\|off\|status` | 让 HLOS 持有或放开 PRNG 的 AHB 时钟，并输出时钟与寄存器状态 |
+| `clk` | 只输出 `clk_summary` 里 prng、ce 相关行，省略时钟句柄获取，便于对照句柄本身的影响 |
+| `mmio read <地址>...` | 经 `/dev/mem` 读取物理地址 |
+| `mmio write\|or\|and <地址> <值>` | 写、置位、清位，先读回旧值再写入 |
+| `ls <目录> [筛选词]` | 列出目录项，可按子串过滤 |
+| `cat <文件>` | 逐行输出文本文件 |
+| `link <路径>` | 输出符号链接的目标 |
+| `wait <秒>` | 延后后面的请求 |
+| `tzlog` | 读回用 SCM 登记给 QSEE OS 的 `qsee_log` 缓冲 |
+| `tzdiag` | 读取 TZBSP 诊断区；内核侧默认关闭 |
+| `action halt\|poweroff\|reboot\|exec-init` | 探测结束后的动作，默认 `halt` |
 
-主机上校验脚本而不启动设备：
+`listener` 的三种模式：`observe` 只把请求写入日志；`ssd-ro` 按 libssd 的帧格式
+应答 ssd 分区前 8 KiB 的读请求，写请求按失败应答；`ssd-rw` 同时允许写。开放写
+之前先备份分区镜像，试错之后可以原样写回。监听者数量上限为 16。
 
-```
-qemu-aarch64 out/android17-6.18/vendor/root/qtee-smoke \
-    --dry-run --script configs/android17-6.18/qtee-cmds.txt
+`prngclk` 返回时钟使能结果、频率、PRNG 状态寄存器与 `clk_summary` 片段，用来
+判定 TZ 的 CE1 随机数是否只差这颗时钟。`tzlog` 读到的缓冲一直是全零；`tzdiag`
+读取一次会挂起整台设备，因此脚本里只保留 `tzlog`。`mmio` 的读没有保护，访问
+没有 slave 的地址会让整机挂起，只能断电恢复。
+
+## sweep 的命中行为
+
+`sweep` 按版本表与补丁表做笛卡尔积，逐条发送 `0x116` 配置。状态 `-38` 的组
+略过，其余结果写入日志；日志最多逐条列出 20 组非命中结果，命中组总是列出。
+状态 0 表示命中，探针记下版本号与补丁级别并立即停止网格，当前版本行尚未发送的
+补丁与后续版本都不再发送。
+
+命中之后，后续 `probe` 行里的 `?v` 与 `?p` 会替换成命中的版本号与补丁级别；
+没有命中时这两项按 0 发出。失败的配置会把 TA 的已初始化标志清 0，之后所有命令
+返回 `-1000`，因此网格扫完的那一轮结果只看 `sweep` 自己的记录。
+
+## 主机侧校验
+
+`--dry-run` 只解析脚本并输出将要发送的内容，不打开设备、不访问物理地址：
+
+```bash
+qemu-aarch64 <BUILD_DIR>/qtee-smoke --dry-run --script <脚本>
 ```
