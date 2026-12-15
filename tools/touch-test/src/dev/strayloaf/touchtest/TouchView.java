@@ -408,7 +408,7 @@ final class TouchView extends View {
             lines.add("|  size " + fmt(p.size, 4) + "  MJ " + fmt(p.touchMajor, 1)
                     + "  MN " + fmt(p.touchMinor, 1));
             lines.add("|  tool " + fmt(p.toolMajor, 1) + "/" + fmt(p.toolMinor, 1)
-                    + "  ang " + fmt(Math.toDegrees(p.orientation / 1000.0), 0) + "°");
+                    + "  ang " + fmt(Math.toDegrees(p.orientation), 0) + "°");
             lines.add("|  " + TouchDevices.toolName(p.toolType) + "  dev " + p.deviceId);
         }
         lines.add("");

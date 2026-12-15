@@ -131,8 +131,8 @@ final class TouchRecorder {
                     }
                     float x = current ? ev.getX(i) : ev.getHistoricalX(i, s);
                     float y = current ? ev.getY(i) : ev.getHistoricalY(i, s);
-                    float rawX = current ? rawX(ev, i) : x + locX;
-                    float rawY = current ? rawY(ev, i) : y + locY;
+                    float rawX = current ? rawX(ev, i, locX) : x + locX;
+                    float rawY = current ? rawY(ev, i, locY) : y + locY;
                     float pressure = current ? ev.getPressure(i) : ev.getHistoricalPressure(i, s);
                     float size = current ? ev.getSize(i) : ev.getHistoricalSize(i, s);
                     float touchMajor = current ? ev.getTouchMajor(i) : ev.getHistoricalTouchMajor(i, s);
@@ -185,18 +185,18 @@ final class TouchRecorder {
         }
     }
 
-    private static float rawX(MotionEvent ev, int pointer) {
+    private static float rawX(MotionEvent ev, int pointer, int locX) {
         if (Build.VERSION.SDK_INT >= 29) {
             return ev.getRawX(pointer);
         }
-        return ev.getX(pointer);
+        return ev.getX(pointer) + locX;
     }
 
-    private static float rawY(MotionEvent ev, int pointer) {
+    private static float rawY(MotionEvent ev, int pointer, int locY) {
         if (Build.VERSION.SDK_INT >= 29) {
             return ev.getRawY(pointer);
         }
-        return ev.getY(pointer);
+        return ev.getY(pointer) + locY;
     }
 
     private static float axis(MotionEvent ev, int axis, int pointer) {

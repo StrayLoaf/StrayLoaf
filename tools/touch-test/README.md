@@ -1,6 +1,6 @@
 # 触摸测试
 
-更新时间：2026-12-15 09:12 +08:00
+更新时间：2026-12-15 09:53 +08:00
 
 全屏观察与记录触摸输入的应用，用于核对触摸屏在 Android 输入层的读数：触点位置、手指大小、压力、朝向、工具类型，以及样本回报率与事件合并情况。
 
@@ -13,11 +13,11 @@
 ./build.sh --install   # 构建后 adb install -r
 ```
 
-从仓库根目录执行 `just touch-test` 等价于构建，`just touch-test --install` 会同时安装。
+以上命令在 `tools/touch-test` 目录下执行，`--install` 由 `build.sh` 接收。
 
 ## 界面
 
-左侧是触摸区，网格间距 100 dp。触点圆半径取自 `getToolMajor()`，该轴无读数时用 `getTouchMajor()`；圆内小圆的半径随压力变化，圆下方的等宽文字是该指的屏幕坐标。右侧面板逐项给出：
+左侧是触摸区，网格间距 100 dp。触点圆半径读取 `getToolMajor()`，该轴无读数时用 `getTouchMajor()`；圆内小圆的半径随压力变化，圆内编号用等宽字体，圆下方的文字是该指的屏幕坐标。右侧面板逐项给出：
 
 | 读数 | 来源 |
 |:--|:--|
@@ -48,13 +48,13 @@ adb pull /sdcard/Android/data/dev.strayloaf.touchtest/files/logs/
 | `pointer` / `pointers` | 指针索引与本帧指针总数 |
 | `history_size` | 本帧合并的历史样本数 |
 | `frame_dt_us` | 与上一帧的事件时间差 |
-| `hist_dt_us` | 帧内相邻样本时间差，以 `\|` 分隔，仅 pointer 0 行填写 |
-| `raw_x` / `raw_y` | 屏幕坐标（`getRawX(pointer)`，API 29 以下用视图偏移推算） |
+| `hist_dt_us` | 帧内相邻样本时间差，以 `\|` 分隔，仅本帧最早样本的 pointer 0 行填写 |
+| `raw_x` / `raw_y` | 屏幕坐标。当前样本在 API 29 及以上读取 `getRawX()`、`getRawY()`；历史样本与 API 29 以下的当前样本均用视图坐标加视图偏移推算 |
 | `view_x` / `view_y` | 视图坐标 |
 | `pressure` / `size` | 归一化的压力与接触面积 |
 | `touch_major` / `touch_minor` | 显示像素单位的接触椭圆 |
 | `tool_major` / `tool_minor` | 设备像素单位的接触椭圆 |
-| `orientation` | 接触椭圆朝向，毫弧度；本板驱动按 1/1000 弧度上报 |
+| `orientation` | 接触椭圆朝向，弧度；`MotionEvent.getOrientation()` 返回弧度，界面转换为度显示；`AXIS_ORIENTATION` 由 InputReader 按轴量程换算，本板驱动上报的原始值为毫弧度（-1571..1571） |
 | `tilt` | `AXIS_TILT`，设备无该轴时为 0 |
 | `tool_type` | 1 手指、2 笔、3 橡皮、4 鼠标 |
 | `sample` | 该行样本在帧内的序号，0 为最早的历史样本，`history_size` 为当前样本 |
