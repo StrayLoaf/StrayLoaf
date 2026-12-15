@@ -6,7 +6,7 @@
  * 只把 SSC 客户端收到的测量值写进框架的 Event FMQ。
  *
  * 所有传感器都是非唤醒型，因此不实现唤醒锁与批处理 FIFO，flush 直接
- * 返回一条 META_DATA_FLUSH_COMPLETE。
+ * 返回一条 META_DATA_FLUSH_COMPLETE；batch 收到的延迟请求按立即上报处理。
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -33,16 +33,14 @@ using ::ndk::ScopedAStatus;
 namespace {
 
 /*
- * 固件时间戳的刻度与 HAL 自己的采样期限。
+ * 固件时间戳的刻度与框架的起报周期。
  *
  * kQTimerHz 是 SDSP 固件时间戳的刻度：固件上报的是 19.2 MHz 的 DSP 计时器计数，
  * 800 Hz 上报下相邻事件的计数差为 24000（实机实测）。
- * kDefaultPeriodNs 是框架在 activate 之前未调 batch 时的起报周期（5 Hz），
- * kMaxPeriodNs 是 HAL 接受的最长周期（1 Hz）。
+ * kDefaultPeriodNs 是框架在 activate 之前未调 batch 时的起报周期（5 Hz）。
  */
 constexpr uint64_t kQTimerHz = 19200000;
 constexpr int64_t kDefaultPeriodNs = 200000000;  // 5 Hz
-constexpr int64_t kMaxPeriodNs = 1000000000;     // 1 Hz
 
 struct SensorSpec {
     const char* dataType;
@@ -70,19 +68,30 @@ struct SensorSpec {
  * 型号取自 SSC 上登录的 name 与 vendor 属性，与原厂 sns_reg 的条目一致。
  * 数值来自芯片手册与固件上报的属性：加速度与陀螺仪的最高速率 800 Hz，
  * 磁力计 100 Hz，环境光按变化上报，因此只给环境光置 ON_CHANGE 标志位。
- * 四路都是普通（非唤醒）传感器。
+ * 四路都是普通（非唤醒）传感器；HAL 没有批处理 FIFO，fifoMax 全部声明为 0，
+ * 框架据此按无批处理方式工作。
  */
 const SensorSpec kSpecs[] = {
         {"accel", SensorType::ACCELEROMETER, "t1000 Accelerometer", "TDK-Invensense",
-         39.2266f, 0.001f, 0.15f, 1250, 1000000, 100, 0, SSC_SENSOR_ACCEL},
+         39.2266f, 0.001f, 0.15f, 1250, 1000000, 0, 0, SSC_SENSOR_ACCEL},
         {"gyro", SensorType::GYROSCOPE, "t1000 Gyroscope", "TDK-Invensense", 34.9066f,
-         0.001f, 0.15f, 1250, 1000000, 100, 0, SSC_SENSOR_GYRO},
+         0.001f, 0.15f, 1250, 1000000, 0, 0, SSC_SENSOR_GYRO},
         {"mag", SensorType::MAGNETIC_FIELD, "mmc56x3x Magnetometer", "memsic", 4900.0f,
          0.15f, 0.1f, 10000, 1000000, 0, 0, SSC_SENSOR_MAG},
         {"ambient_light", SensorType::LIGHT, "als_s001_002 Light", "ams AG", 100000.0f,
          0.01f, 0.1f, 0, 0, 0,
          SensorInfo::SENSOR_FLAG_BITS_ON_CHANGE_MODE, SSC_SENSOR_LIGHT},
 };
+
+const SensorSpec* findSpec(SensorType type) {
+    for (const SensorSpec& spec : kSpecs) {
+        if (spec.type == type) {
+            return &spec;
+        }
+    }
+
+    return nullptr;
+}
 
 int64_t boottimeNs() {
     struct timespec ts;
@@ -417,23 +426,46 @@ ScopedAStatus Sensors::activate(int32_t sensorHandle, bool enabled) {
 
 ScopedAStatus Sensors::batch(int32_t sensorHandle, int64_t samplingPeriodNs,
                              int64_t maxReportLatencyNs) {
-    (void)maxReportLatencyNs;
-
     std::lock_guard<std::mutex> lock(mStateLock);
     auto it = mSensors.find(sensorHandle);
 
     if (it == mSensors.end()) {
         return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
     }
+    if (samplingPeriodNs < 0 || maxReportLatencyNs < 0) {
+        return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+    }
 
     SensorState& state = it->second;
     if (state.info.stream_type != 0) {
-        /* 变化上报的传感器没有速率可调 */
+        /* 变化上报的传感器没有采样周期与批处理 FIFO，非零延迟无法兑现。 */
+        if (maxReportLatencyNs > 0) {
+            LOG(WARNING) << "变化上报传感器 " << state.handle << " 不支持批处理延迟";
+        }
         return ScopedAStatus::ok();
     }
 
-    int64_t minNs = 1000000000LL / 800;
-    int64_t period = std::clamp(samplingPeriodNs, minNs, kMaxPeriodNs);
+    const SensorSpec* spec = findSpec(state.type);
+    if (spec == nullptr) {
+        return ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
+    }
+
+    /*
+     * 周期按该传感器的 minDelayUs/maxDelayUs 限制；samplingPeriodNs 为 0 表示
+     * 使用最快档位，与框架对 SENSOR_DELAY_FASTEST 的处理一致。
+     * 四路传感器都没有批处理 FIFO，fifoMaxEventCount 声明为 0，框架因此不会请求
+     * 非零延迟。若调用方仍要求延迟，HAL 逐条立即上报（实际延迟为 0，满足不超过
+     * 请求上限的语义）并记录告警，避免静默忽略或宣称不存在的 FIFO 能力。
+     */
+    if (maxReportLatencyNs > 0) {
+        LOG(WARNING) << "传感器 " << state.handle << " 没有批处理 FIFO，"
+                     << maxReportLatencyNs << " ns 延迟请求按立即上报处理";
+    }
+
+    int64_t minNs = static_cast<int64_t>(spec->minDelayUs) * 1000;
+    int64_t maxNs = static_cast<int64_t>(spec->maxDelayUs) * 1000;
+    int64_t requestedNs = samplingPeriodNs == 0 ? minNs : samplingPeriodNs;
+    int64_t period = std::clamp(requestedNs, minNs, maxNs);
 
     if (period == state.samplingPeriodNs) {
         return ScopedAStatus::ok();
@@ -484,14 +516,7 @@ ScopedAStatus Sensors::getSensorsList(std::vector<SensorInfo>* list) {
 
     for (const auto& entry : mSensors) {
         const SensorState& state = entry.second;
-        const SensorSpec* spec = nullptr;
-
-        for (const SensorSpec& candidate : kSpecs) {
-            if (candidate.type == state.type) {
-                spec = &candidate;
-                break;
-            }
-        }
+        const SensorSpec* spec = findSpec(state.type);
         if (spec == nullptr) {
             continue;
         }
