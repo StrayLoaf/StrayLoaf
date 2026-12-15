@@ -1,8 +1,24 @@
 #!/bin/sh
 set -eu
 
+script_dir=$(unset CDPATH; cd -- "$(dirname -- "$0")" && pwd)
 SRC=${SRC:?指定 BlueZ 源码目录}
 SYS=${SYS:?指定交叉编译 sysroot}
+patch_file="$script_dir/0001-hog-ccc-read-failure.patch"
+
+if [ ! -d "$SRC" ]; then
+	echo "源码目录不存在: $SRC（可用 SRC 指定）" >&2
+	exit 1
+fi
+if [ ! -d "$SYS" ]; then
+	echo "sysroot 不存在: $SYS（可用 SYS 指定）" >&2
+	exit 1
+fi
+
+# 补丁以反向预演判断是否已应用，重复运行脚本时跳过，首次运行时应用。
+if ! patch -p1 -d "$SRC" -R --dry-run -s < "$patch_file" >/dev/null 2>&1; then
+	patch -p1 -d "$SRC" < "$patch_file"
+fi
 
 cd "$SRC"
 
