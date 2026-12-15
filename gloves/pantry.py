@@ -408,7 +408,7 @@ def _roots(
 
 
 def material_roots(layout: Layout, recipe: Recipe, key: str) -> list[Path]:
-    """材料目录的候选列表，供只读材料而无需解包的调用方（如 vendor 段的来源根）使用。"""
+    """材料目录的候选列表，供只读材料、跳过解包的调用方（如 vendor 段的来源根）使用。"""
     return _roots(layout, recipe, key)
 
 
@@ -640,7 +640,7 @@ def _payload_partition(payload: Path, partition: str, workdir: Path, item: dict,
 
 
 def _image_path(image: Path, inner: str, workdir: Path, item: dict) -> Path:
-    """按文件系统类型从镜像里解出文件。类型由魔数判定，配方无需指明。"""
+    """按文件系统类型从镜像里解出文件。类型由魔数判定，配方省略类型字段。"""
     real = _desparse(image, workdir)
     target = workdir / f"{item.get('id')}.extract"
     kind = _fs_kind(real)

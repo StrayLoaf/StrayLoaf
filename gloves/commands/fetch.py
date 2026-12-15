@@ -477,7 +477,7 @@ def _member_filter(
     def guard(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo:
         name = member.name.lstrip("/")
         if not PurePosixPath(name).parts:
-            # "./" 一类的根目录条目：解包位置就是 target 本身，无需检查
+            # "./" 一类的根目录条目：解包位置即 target 自身
             return member
         _reject_escape(name, member, archive)
         if member.islnk():

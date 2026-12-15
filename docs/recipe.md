@@ -73,13 +73,13 @@
 
 `build.script` 把整套构建交给脚本：`mix` 铺好源码树之后执行 `bash <脚本> <args...>`，脚本自己
 完成配置、编译与安装，`outputs` 照常收集产物。脚本内容计入单元与阶段指纹，改一行脚本即重做
-mix。脚本是普通的 shell 程序，调用方的环境在它里面继续可见（`cargo`、`rustup` 与 NDK 靠
+mix。脚本为普通的 shell 程序，调用方的环境在其中继续可见（`cargo`、`rustup` 与 NDK 靠
 `HOME`、`CARGO_HOME`、`ANDROID_NDK_HOME` 找自己的东西），配方 `env` 里定下的值与 `mix`
-注入的可复现变量仍然盖过调用方那一份。EDK2 固件使用这条途径，脚本为
+注入的可复现变量仍然覆盖调用方那一份。EDK2 固件使用这条途径，脚本为
 `tools/host/qcom/edk2-build.sh`；Skyward 的脚本为 `recipe/dby-w09/skyward/build.sh`。
 
 `build.dkms` 交叉编译树外模块：发行方内核不自行编译，板级差异落在七个树外包与一棵设备树。
-包目录（`source: local` 的 `path`）只放三样东西：`dkms.conf`（包名、版本与模块清单）、`Makefile`
+包目录（`source: local` 的 `path`）只放三项：`dkms.conf`（包名、版本与模块清单）、`Makefile`
 （`obj-m` 入口）、`sources`（取源清单，每行「内核源码路径 包内落点」两列）。驱动源码在每轮
 构建时从 `kernel` 指向的内核原料里取出，`patches` 里的板级补丁叠在这份副本上，补丁仍是驱动
 改动的唯一来源。
@@ -173,7 +173,7 @@ inputs:
 
 `edk2` 切片拼一份头版本 1 的 boot image：`bootshim` 接 `fd` 经 mtime 归零的 gzip 压缩，`dtb` 的
 字节接在 gzip 流之后，ramdisk 段留一个空行文件。头部地址取 mkbootimg 的缺省基址、三个偏移
-全 0，页大小缺省 2048，头版本固定为 1；这套写法与 `edk2-msm` 自带的打包脚本一致，也是 ABL
+均为 0，页大小缺省 2048，头版本固定为 1；这套写法与 `edk2-msm` 自带的打包脚本一致，也是 ABL
 唯一接受的形态（头版本 2 加独立 dtb 段的镜像在 DBY-W09 上不会被加载）。该格式没有 AVB footer
 的位置，`avb` 段对它报错。
 
@@ -184,7 +184,7 @@ inputs:
 `android-boot` 切片交给 `mkbootimg`：`kernel`、`ramdisk`、`second`、`dtb` 各占一段，`cmdline`
 与 `cmdline_files` 二选一写进头部，`header_version` 决定头部形态。段可以写成
 `{from, gzip, level}` 映射：`gzip: true` 时先在阶段目录里以固定时间戳压缩再写进头部，级别
-缺省 9。ABL 解压内核段，原厂 recovery 链的内核就是一份 gzip 流，因此换内核时照这个形态写。
+缺省 9。ABL 解压内核段，原厂 recovery 链的内核为一份 gzip 流，因此换内核时照这个形态写。
 头部地址缺省跟随 mkbootimg 的缺省基址；厂商镜像把 `base` 写成 0、各段写成绝对偏移时，按
 原值写进配方就能得到同一组地址。
 
@@ -196,14 +196,14 @@ inputs:
 `partition:`、`ota:`、`edl:`、`host:` 按 pantry 的定位规则查找，其余写法按配方目录解析。
 
 `vfat` 与 `ext4`、`f2fs` 一样以目录为来源，`source` 也可以写 `file:` 或 `dir:` 指向
-pantry 里的整棵树。镜像用 `mkfs.vfat` 建、用 `mcopy` 灌入：卷 ID 与保留字段由
+pantry 里的整棵树。镜像用 `mkfs.vfat` 创建、用 `mcopy` 写入：卷 ID 与保留字段由
 `--invariant` 定住，目录项时间取自源文件的 mtime，打包前先把来源树复制成一份 mtime 统一的
 副本，同一份来源因此得到同一串字节。`size: auto` 按内容加 16 MiB 余量与簇尾浪费推算。
 整片成型、且由一套配方独占的 FAT 卷用这个格式。
 
 多套系统共用的 ESP 用 serve 的 `sync` 步骤写，配方里声明 `esp` 段，见
-[esp 与 depends](#esp-与-depends)。整片镜像一次写完会盖掉别的系统放进去的文件，所以只在
-分区还没有文件系统时用 `gloves serve --init-esp` 建立一次。
+[esp 与 depends](#esp-与-depends)。整片镜像一次写入会覆盖其他系统放入的文件，因此仅在
+分区尚无文件系统时使用 `gloves serve --init-esp` 建立一次。
 
 ESP 里既有发行方准备的文件、又有本仓库刚打包的引导镜像时，用 `files` 逐条补入，
 `from` 可写 `@slice:<名>` 取本次构建的 payload。`source` 与 `files` 声明其中一项即可：
@@ -341,14 +341,14 @@ FAT32，用 `mcopy` 把本配方的条目写进读回的副本，逐 4 KiB 比�
 读回的分区不是 FAT32、或卷标与表里的 `volume` 不一致时终止，并提示用
 `gloves serve <loaf> --init-esp`。
 
-`flash` 与 `boot` 的来源按名字先后在两处查找：先认本次 loaf 里的切片名，找不到时按配方目录、
-次按 `pantry/<设备>/` 解析成固件件。这样原厂分区镜像（例如 ABL 做 AVB 校验的 `ramdisk`）
-可以原样留在 pantry，不必先包成切片；同名时以本次烤出的产物为准。
+`flash` 与 `boot` 的来源按名字先后在两处查找：先查本次 loaf 里的切片名，找不到时按配方目录，
+再按 `pantry/<设备>/` 解析成固件件。这样原厂分区镜像（例如 ABL 做 AVB 校验的 `ramdisk`）
+可以原样留在 pantry；同名时以本次烤出的产物为准。
 
 `boot` 步骤经 U-Boot 的 fastboot 写入暂存分区再读回内存 `bootm`。内核命令行来自
 `cmdline` 与 `bootconfig` 列出的文件，`bootm` 不读 FIT 配置里的 `bootargs`，这些内容只经
 环境变量 `bootargs` 传下去。U-Boot 菜单的自启动路径（`bootcmd` → `bootmenu` →
-`boot_android`）也从环境变量取命令行，而板上持久的那份只是环境分区里的镜像（`preboot`
+`boot_android`）也从环境变量取命令行，而板上持久的那份为环境分区里的镜像（`preboot`
 用 `env import -c` 从它导入 `bootargs`）。声明 `env_part` 与 `env_size` 时，下发会在读回与
 `bootm` 之间用 `mkenvimage` 生成只含 `bootargs` 一项的环境镜像并写进该分区，复位之后
 的自启动与本次下发使用同一份参数；缺这两项时自启动沿用板上已有的环境变量。`env_size`

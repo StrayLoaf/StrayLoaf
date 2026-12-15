@@ -1,6 +1,6 @@
 # AOSP 16 QPR2（DBY-W09）
 
-AOSP 16 QPR2 是华为 MatePad 11 2021（`DBY-W09`）上的 Android 系统镜像，配方名为
+AOSP 16 QPR2 为华为 MatePad 11 2021（`DBY-W09`）上的 Android 系统镜像，配方名为
 `dby-w09/aosp16`。system 来自 AOSP 官方 arm64 GSI，vendor 分区由本仓库构建，内核为 ACK 6.18
 （GKI），烧写目标为 `super` 动态分区。原厂 HarmonyOS 仍可正常启动。
 
@@ -46,14 +46,14 @@ vendor 侧的 HAL 有两类来源：来自模拟器镜像的参考实现，与�
 补齐。
 
 health 由本项目自编（`IHealth/default`，AIDL V4；存储支 `IStorage/default`）：直接读
-`pm8150b_battery` 导出的 sysfs 节点，插拔由内核的 SPMI 中断推 uevent 后立即重读，另外
+`pm8150b_battery` 导出的 sysfs 节点，插拔由内核的 SPMI 中断推送 uevent 后立即重读，另外
 每 60 秒一份心跳。字段映射与不支持项列在
 `recipe/dby-w09/aosp16/shared/hals/health/README.md`。参考实现的二进制不再进镜像。
 本配方没有 display quality 桩。
 
 ### 途径一：在 AOSP 树里编译
 
-`--hal source` 为默认值。编译需要一棵执行过 `lunch aosp_arm64` 并编过一轮的 AOSP 树，位置
+`--hal source` 为默认值。编译需要一棵执行过 `lunch aosp_arm64` 并完成一轮编译的 AOSP 树，位置
 按配方 `build.soong.tree`、`inputs.toolchain.aosp_tree`、环境变量 `STRAYLOAF_AOSP_TREE`、
 `/mnt/aosp` 的顺序查找：
 
@@ -75,7 +75,7 @@ gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
 gloves bake dby-w09/aosp16 --hal prebuilt --answer 'bd-address=02 00 00 00 00 01'
 ```
 
-首次使用时可先按途径一编一次，再把 `out/oven/dby-w09/aosp16/mix/artifacts/<角色>/` 的内容
+首次使用时可先按途径一编译一次，再把 `out/oven/dby-w09/aosp16/mix/artifacts/<角色>/` 的内容
 复制到对应的预制目录。
 
 ## 使用方法
@@ -120,27 +120,27 @@ gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
 
 ### 3. 写入设备
 
-设备停在 EDL 时，配方声明的步骤依次为：把 `boot.img` 与板级 DTB 同步进 esp、写 `super`
-开头的 132 KiB 元数据、覆盖 vendor 的 extent、写回原厂的 `ramdisk` 分区、抹掉 `misc`，最后
-复位进 EDK2。`dtbo` 分区保持原厂镜像，不由本配方写入。先看计划再动手：
+设备停在 EDL 时，配方声明的步骤依次为：把 `boot.img` 与板级 DTB 同步进 esp、写入 `super`
+开头的 132 KiB 元数据、覆盖 vendor 的 extent、写回原厂的 `ramdisk` 分区、抹除 `misc`，最后
+复位进入 EDK2。`dtbo` 分区保持原厂镜像，不由本配方写入。先查看计划，再执行写入：
 
 ```bash
 gloves serve <loaf_id> --channel edl --dry-run
 gloves serve <loaf_id> --channel edl
 ```
 
-esp 由多套系统共用，写入采用差异写：工具读回设备上的 FAT32，把 `/aosp/boot.img` 写进读回
-的副本，逐 4 KiB 比较后只回写变更段。别的系统放进去的文件（WinPE 的 `/EFI/`、SimpleInit 的
-启动配置）因此原样保留。分区还没有文件系统时，第一次建立整片：
+esp 由多套系统共用，写入采用差异写：工具读回设备上的 FAT32，把 `/aosp/boot.img` 写入读回
+的副本，逐 4 KiB 比较后只回写变更段。其他系统放入的文件（WinPE 的 `/EFI/`、SimpleInit 的
+启动配置）因此原样保留。分区尚无文件系统时，第一次建立整片：
 
 ```bash
 gloves serve <loaf_id> --channel edl --init-esp
 ```
 
-这一条会抹掉整块 esp，只在换过分区表、卷标对不上时使用；平常不要加。
+这一条会抹除整块 esp，仅在更换过分区表、卷标失配时使用。
 
-元数据局部写要求设备上的成员布局与本地产物一致。vendor 容量在配方里写死为 256 MiB，
-布局因此在轮次之间保持稳定；换 GSI 或改成员尺寸后布局变化，工具会终止并提示整片写入：
+元数据局部写要求设备上的成员布局与本地产物一致。vendor 容量在配方里固定为 256 MiB，
+布局因此在各轮次间保持稳定；更换 GSI 或调整成员尺寸后布局变化，工具会终止并提示整片写入：
 
 ```bash
 gloves serve <loaf_id> --channel edl \
@@ -150,7 +150,7 @@ gloves serve <loaf_id> --channel edl \
 覆写路径相对配方的 `serve` 段，允许改写的范围见 [命令行](../cli.md#serve)。
 
 开发期间 aosp16 的 vendor 成员在 super 元数据里声明 `readonly: false`，设备上的 dm 设备
-因此可写。进系统后执行下面的步骤，清掉 fs_mgr 设下的块设备只读标志再 remount：
+因此可写。进入系统后执行下面的步骤，清除 fs_mgr 设置的块设备只读标志，再 remount：
 
 ```bash
 adb root
@@ -158,10 +158,10 @@ adb shell 'dev=$(awk "\$2 == \"/vendor\" { print \$1 }" /proc/mounts); \
            blockdev --setrw "$dev"; mount -o remount,rw /vendor'
 ```
 
-之后可以直接 `adb push` 文件进 `/vendor`。每次重启回到只读，需要重新执行；下一次写入
+之后可以直接用 `adb push` 把文件写入 `/vendor`。每次重启回到只读，需要重新执行；下一次写入
 `super` 时手动推送的内容被镜像内容覆盖。
 
-这条通道只用于开发。发布载荷前必须删掉 vendor 成员的 `readonly: false`（缺省即
+这条通道只用于开发。发布载荷前删除 vendor 成员的 `readonly: false`（缺省即
 readonly），重新开烤并写入，再确认设备上的 `/vendor` 为只读：
 `adb shell 'mount | grep " /vendor "'`。
 
@@ -175,32 +175,32 @@ gloves taste <loaf_id>
 
 ### 5. 开启 120 Hz 刷新率
 
-设置界面里没有刷新率入口，面板的 60、120 与 30 Hz 三个模式都由 HAL 上报。系统起来之后执行：
+设置界面里没有刷新率入口，面板的 60、120 与 30 Hz 三个模式都由 HAL 上报。系统启动后执行：
 
 ```bash
 adb shell settings put system peak_refresh_rate 120
 adb shell settings put system min_refresh_rate 120
 ```
 
-`min_refresh_rate` 把渲染下限抬到 120，SurfaceFlinger 随后切到 120 Hz 模式。确认方式：
+`min_refresh_rate` 把渲染下限提升到 120，SurfaceFlinger 随后切换到 120 Hz 模式。确认方式：
 
 ```bash
 adb shell dumpsys display | grep -oE "mActiveModeId=[0-9]+|renderFrameRate [0-9.]+"
 ```
 
-读到 `mActiveModeId=2` 与 `renderFrameRate 119.99985` 即生效。回退时把 `min_refresh_rate` 写 0，回到默认的 60 Hz。两项设置保存在 `/data`，重启之后保留；抹掉 userdata 或换系统之后需要重做。固定 120 Hz 期间待机也按 120 Hz 扫屏，功耗高于默认状态。
+读到 `mActiveModeId=2` 与 `renderFrameRate 119.99985` 即生效。回退时把 `min_refresh_rate` 写为 0，回到默认的 60 Hz。两项设置保存在 `/data`，重启之后保留；擦除 userdata 或更换系统之后需要重新设置。固定 120 Hz 期间待机也按 120 Hz 扫屏，功耗高于默认状态。
 
 ## 常见问题
 
 **开机停在开机动画，adb 不可用**
 
-先看 `dmesg` 里 SELinux 的拒绝记录。vendor 策略在开烤时按当前 GSI 的平台策略生成，换掉配方里指向的 GSI 档案之后下一次 `fetch` 会自动重生成；同名档案换了内容时重新
+先看 `dmesg` 里 SELinux 的拒绝记录。vendor 策略在开烤时按当前 GSI 的平台策略生成，更换配方里指向的 GSI 档案之后，下一次 `fetch` 会自动重生成；同名档案内容变化时重新
 执行 `fetch --force`。
 
 **换系统后 system_server 反复崩溃，`sys.boot_completed` 不置位**
 
-`/data` 里还留着上一套系统的包记录，PackageManager 扫包时报
-`There must be exactly one installer; found []`，每次初始化都抛异常。跨版本换 GSI 之前抹掉
+`/data` 里仍留有上一套系统的包记录，PackageManager 扫描包时报
+`There must be exactly one installer; found []`，每次初始化都抛异常。跨版本更换 GSI 之前擦除
 userdata，再重新引导：
 
 ```bash
@@ -211,18 +211,18 @@ gloves serve <loaf_id> --channel edl
 **弹出「There's an internal problem with your device」**
 
 vendor 的兼容性声明（`compatibility_matrix.xml`）与 system 不匹配。确认
-`recipe/dby-w09/aosp16/shared/vendor/vintf/` 下的两份文件都在，且 GSI 版本与配方声明的平台代次
+`recipe/dby-w09/aosp16/shared/vendor/vintf/` 下的两份文件均存在，且 GSI 版本与配方声明的平台代次
 一致。
 
 **adb 提示未授权**
 
 `~/.android/adbkey.pub` 要在开烤前存在，它被装进 vendor 的 `etc/adb_keys`。
 
-**提示 AOSP 树还没有 lunch 过**
+**提示 AOSP 树尚未执行 lunch**
 
 自编 HAL 默认在 AOSP 树里编译，树内要先执行 `source build/envsetup.sh && lunch aosp_arm64`
-并编过一轮。树的位置由 `STRAYLOAF_AOSP_TREE` 或配方的 `build.soong.tree` 指定；改用现成产物
-时加上 `--hal prebuilt`。
+并完成一轮编译。树的位置由 `STRAYLOAF_AOSP_TREE` 或配方的 `build.soong.tree` 指定；改用现成产物
+时添加 `--hal prebuilt`。
 
 **Wi-Fi 无法启动**
 

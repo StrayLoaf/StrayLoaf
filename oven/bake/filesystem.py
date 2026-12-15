@@ -124,7 +124,7 @@ def vfat(
     for path, relative in additions:
         target = staging / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        # 复制而不是硬链接：下面的 mtime 归一化不应改到 payload 自身
+        # 这里复制文件，使下面的 mtime 归一化仅作用于副本
         shutil.copyfile(path, target)
 
     total = parse_size(f"{_vfat_size(staging)}M") if size == "auto" else parse_size(size)

@@ -222,7 +222,7 @@ def require_fv(data: bytes, begin: int, end: int, label: str) -> tuple[int, int]
 
 
 def find_image_fv(data: bytes) -> tuple[int, int]:
-    """固件卷在 ELF 的某个 PT_LOAD 段内，从段表定位而不是扫描整个文件。"""
+    """固件卷在 ELF 的某个 PT_LOAD 段内，从段表定位。"""
     for begin, size in load_segments(data):
         end = begin + size
         if size == 0 or end > len(data):

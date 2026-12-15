@@ -150,7 +150,7 @@ def content_input(layout: Layout, recipe: Recipe, spec: dict, mix_crumb: dict) -
     """打包源目录的指纹：``@rootfs`` 直接用 mix 记录，其余算内容指纹。"""
     label = f"source/{spec.get('name')}"
     if str(spec.get("source")) == "@rootfs":
-        # mix 已对 rootfs 算过内容指纹，@rootfs 是数 GB 的目录，不必再算一遍
+        # mix 已对 rootfs 算过内容指纹，这里沿用该结果：@rootfs 为数 GB 的目录
         tree = str((mix_crumb.get("rootfs") or {}).get("tree", ""))
         if not tree:
             raise GlovesError("mix crumb 未记录 rootfs 指纹，重做 mix 阶段后再打包")

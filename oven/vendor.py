@@ -379,8 +379,8 @@ def _expand(layout: Layout, recipe: Recipe, value: str) -> str:
 def _by_prefix(layout: Layout, recipe: Recipe, value: str) -> Path:
     """解析来源：``pantry:``、``ingredient:``，其余先当配方目录、再当 pantry 目录。
 
-    ``@artifacts/<角色>`` 是本轮自编单元的产物根；选 ``prebuilt`` 时换成该角色的预制
-    目录，vendor 段因此不用随途径改一个字。
+    ``@artifacts/<角色>`` 为本轮自编单元的产物根；选 ``prebuilt`` 时换成该角色的预制
+    目录，vendor 段的清单与根保持原样。
     """
     if recipe.hal == "prebuilt":
         role, _, member = value[len("@artifacts/") :].partition("/")

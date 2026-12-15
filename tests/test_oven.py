@@ -218,7 +218,7 @@ def test_原料缺失时终止并留痕(tmp_path: Path, capsys) -> None:
     assert "原料缺失" in capsys.readouterr().err
     crumb = stage_crumb(tmp_path)
     assert crumb["status"] == "failed"
-    # 终止的现场同样留明细：没有写入字节、只剩采样，据此判定卡在等待而非编译
+    # 终止的现场同样留明细：没有写入字节、只剩采样，据此判定卡在等待上
     assert crumb["profile"]["samples"] == "profile/samples.ndjson"
     stage = tmp_path / "out/oven/testdev/mainline/prepare"
     assert (stage / "profile/samples.ndjson").is_file()

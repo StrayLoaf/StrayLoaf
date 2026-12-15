@@ -271,7 +271,7 @@ def test_本阶段产出的根不计入输入(tmp_path: Path) -> None:
 
 
 def test_预制途径从_pantry_导入_HAL(tmp_path: Path, capsys) -> None:
-    """--hal prebuilt：自编单元不编译，@artifacts 根换成 prebuilt 目录，无需 AOSP 树。"""
+    """--hal prebuilt：自编单元跳过编译，@artifacts 根换成 prebuilt 目录，测试脱离 AOSP 树运行。"""
     write(tmp_path, "ingredient/kernel/android17-6.18/Image", b"KERNELBYTES")
     write(tmp_path, "pantry/demo/halx/bin/hw/halx", "PREBUILT\n")
     write(tmp_path, "recipe/demo/gki/hals/halx/Android.bp", "cc_binary {}\n")

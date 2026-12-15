@@ -47,7 +47,7 @@ def stage_dir(layout: Layout, recipe: str, stage: str) -> Path:
 def external_artifacts(layout: Layout, recipe: Recipe, text: str) -> str:
     """展开 ``@artifacts:<设备>/<系统>@``：另一份配方 mix 阶段的产物目录。
 
-    复用跨配方的对象是产物而不是源码：产物由那份配方自己的阶段 crumb 判定复用，这里只
+    复用跨配方的对象为产物：产物由那份配方自己的阶段 crumb 判定复用，这里只
     按名字取路径。被引用的配方须写进本配方的 ``depends``，归属只在一处声明。
     """
 

@@ -22,10 +22,9 @@ gloves fetch <recipe> [--force] [--allow-unpinned] [--material <key=path>]...
 `--allow-unpinned` 放行未声明 `sha256` 或 `hash` 的 tarball 来源（滚动归档），该次同步的
 内容跳过校验；`--material` 预置材料路径，缺省时在终端询问。
 
-已有的 pantry 条目在跳过之前核对两件事：配方声明的 `hash` 或 `tree`，以及上一轮记在
+已有的 pantry 条目在跳过之前核对两项：配方声明的 `hash` 或 `tree`，以及上一轮记在
 `pantry/<设备>/.state/<id>.json` 的步骤指纹。指纹覆盖条目定义与它引用的内容，因此改掉
-`op: command` 的 `run` 与 `args` 里指向的仓库文件后，下一轮 `fetch` 自动重建该条目，无需
-`--force`。
+`op: command` 的 `run` 与 `args` 里指向的仓库文件后，下一轮 `fetch` 自动重建该条目。
 
 `source: local` 的原料不复制到 `ingredient/`：`prepare` 直接从配方里的目录读取，源码树本身
 就是输入指纹。改了这份源码，`prepare` 与 `mix` 的复用判定随之失效并重做，不需要 `--force`。
@@ -60,13 +59,13 @@ crumb。缓存本体在仓库根的 `cache/ccache/`，上限与压缩写在其�
 阶段度量总是采集并写进 `out/oven/<设备>/<系统>/<阶段>/crumb.json` 的 `metrics` 字段，命令
 级结算与时间曲线写进同目录的 `profile/`（`commands.ndjson`、`samples.ndjson`、
 `processes.json`），单元用时写进 `mix/units.json` 的 `elapsed_s`，与 `-v` 开关无关。读这些
-数字时记得四条口径：CPU 时间取自 `getrusage`，覆盖全部子进程，是精确的一项；读写字节与按
+数字时依四条口径：CPU 时间取自 `getrusage`，覆盖全部子进程，为精确值；读写字节与按
 进程的 CPU 时间按 0.5 秒一次采样进程树，`/proc/<pid>/io` 的计数器随进程退出消失，存活期短于
 采样间隔的进程漏记；单条外部命令的用时、CPU 时间与峰值内存取自 `os.wait4` 的 rusage，不受
 采样间隔影响；`rchar` 与 `wchar` 是逻辑字节，`read_bytes` 与 `write_bytes` 是块层字节，经
 iSCSI 或 NFS 挂载的原料树只在逻辑字节里出现。
 
-分析瓶颈时先看进程名与等待排在哪儿，再按时序看去在哪一段：
+分析瓶颈时先按进程名与等待时长排序，再按时序定位耗时段落：
 
 ```bash
 jq -r '.processes[] | [.name, .instances, .cpu_s, .wchar] | @tsv' \
@@ -135,7 +134,7 @@ gloves serve 3f9a1c02 --channel fastboot --override 'fastboot.0.staging_size=128
 `--init-esp` 与 `--replace` 只作用于 `sync` 步骤。前者把 ESP 抹掉重建成 FAT32 再写入本配方
 的文件，用于这块分区还没有文件系统时；后者让 `esp` 条目里标了 `keep` 的项也覆盖设备上
 已有的同名文件。平时不加这两项：`sync` 读回设备上的 FAT32，只写本系统那几项，别的系统
-放进去的文件原样保留。读回的分区不是 FAT32 或卷标对不上时终止，提示的正是 `--init-esp`。
+放进去的文件原样保留。读回的分区不是 FAT32 或卷标不匹配时终止，并提示使用 `--init-esp`。
 
 ## taste
 
@@ -164,7 +163,7 @@ gloves console [--shell | --exec <命令> | --read <秒>] [--port <路径>]
 驱动不把那次调用当作主机打开串口的信号。电脑插着但没有任何程序打开串口时
 DTR 为低，应用立即返回，SimpleInit 照常启动；有程序打开串口时应用接管控制台。
 串口因此要在设备走到 BDS 启动项之前打开（应用另外最多等一秒），`gloves console
---wait` 先启动、再上电或复位是最稳的用法。
+--wait` 先启动命令，再上电或复位。
 
 不带操作（或给出 `--shell`）时把本机终端接到设备侧的 Shell，等同 `adb shell`：行编辑、
 历史与 Ctrl-C 都由设备侧的 EFI Shell 处理，本机终端只搬运字节。按 Ctrl-] 断开并恢复本机
@@ -172,7 +171,7 @@ DTR 为低，应用立即返回，SimpleInit 照常启动；有程序打开串�
 终端里表现为滚动。
 
 `--exec <命令>` 执行一条命令，输出写到标准输出，退出码取设备侧的 `lasterror`：
-`0x0` 返回 0，其余状态一律返回 1。命令回显、ANSI 光标序列与提示符都由这一层剥掉。
+`0x0` 返回 0，其余状态返回 1。命令回显、ANSI 光标序列与提示符都由这一层剥掉。
 发送之前先等一次 Shell 提示符，设备还没起 Shell 时按失败返回。命令自己读标准输入时
 （例如进入另一个交互程序），随后那行结束标记会被它吃掉，这类场景改用 `--shell`。
 
@@ -212,14 +211,14 @@ DTR/RTS，不依赖驱动在 `CLOCAL` 下的默认行为。端口出现之后的
 0025 加入），把 `ConIn` 换成该终端、`ConOut` 与 `StdErr` 换成双写协议：一份写到
 串口给主机，一份由 `SerialShellMirror` 画到 GOP 帧缓冲。屏幕镜像用 8x19 字模的
 两倍，80 列占 1280 像素、64 行占 2432 像素，在 1600x2560 的面板上居中显示。进入
-之前整块帧缓冲留一份，`exit` 之后原样写回，SimpleInit 的界面不必重画。镜像在同一次
+之前整块帧缓冲留一份，`exit` 之后原样写回，SimpleInit 的界面随之恢复。镜像在同一次
 输出里把改动合成一个矩形，输出结束只回写这一块；帧缓冲初始化时改成写回缓存，
-整屏滚动不再走不可缓存路径。
+整屏滚动因此避开不可缓存路径。
 
 控制台的吞吐在 10 KB/s 上下：`TerminalDxe` 逐字符调 `SerialIo->Write`，
 `UsbAcmSerialDxe` 只往 4096 字节的发送缓冲里放，泵动挂在 10 ms 定时器上。成串输出时
 发送缓冲会满，`Write` 返回 `EFI_TIMEOUT`，该行余下字符丢掉，并在内存日志里留下一条
-`ERROR: C40000002:V01040008`（`EFI_P_EC_OUTPUT_ERROR`）。量出来的一屏输出用一秒上下，
+`ERROR: C40000002:V01040008`（`EFI_P_EC_OUTPUT_ERROR`）。实测一屏输出的耗时约一秒，
 长段输出因此要分段取：Shell 里一条命令的输出太长时拆成几条，或者用
 `UfsProbe.efi lograw` 按区间读内存日志。
 

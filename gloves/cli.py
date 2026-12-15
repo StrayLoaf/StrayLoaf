@@ -283,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         layout = Layout.discover(args.root)
-        # 逐文件摘要的缓存放进仓库的 cache/：同一棵树第二次开烤时不用再读一遍字节
+        # 逐文件摘要的缓存放进仓库的 cache/：同一棵树第二次开烤时命中缓存
         digest.use_cache(layout.cache / digest.CACHE_NAME)
         return HANDLERS[args.operation](layout, ui, args)
     except GlovesError as exc:

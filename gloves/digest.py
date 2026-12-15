@@ -37,7 +37,7 @@ LOOKUP_CHUNK = 400
 class Entry(NamedTuple):
     """排序后的一条树内条目，字段与指纹行一一对应。
 
-    这里用 ``NamedTuple`` 而不用 ``dataclass``：九万个条目的构造与属性访问都在内层循环里，
+    这里用 ``NamedTuple``：九万个条目的构造与属性访问都在内层循环里，
     tuple 子类的开销比普通对象小一个量级。
     """
 

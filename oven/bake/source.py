@@ -178,7 +178,7 @@ def format_of(spec: dict, answers: dict) -> str:
 def chain_payload(text: str, name: str, built: dict[str, Path]) -> Path:
     """vbmeta 的 chain 按槽位对称解析：``vbmeta_a`` 的 ``@slice:boot`` 为 ``boot_a``。
 
-    槽位只在 slices 段写一次，chain 里不必逐条写后缀；同名的未展开片排在槽位片之后。
+    槽位只在 slices 段写一次，chain 里的后缀由槽位推出；同名的未展开片排在槽位片之后。
     """
     target = text[len("@slice:") :]
     slot = name[-2:] if name.endswith(("_a", "_b")) else ""

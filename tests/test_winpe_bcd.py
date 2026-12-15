@@ -38,7 +38,7 @@ RAMDISK_REFERENCE = bytes.fromhex(
 
 
 def load_tool() -> ModuleType:
-    """工具是脚本而非包，按文件路径载入。"""
+    """工具以脚本形式提供，按文件路径载入。"""
     spec = importlib.util.spec_from_file_location("winpe_bootstrap", TOOL)
     # 缺文件时 fast-fail：用例要测的内容就在这份脚本里
     assert spec is not None and spec.loader is not None
