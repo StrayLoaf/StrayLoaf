@@ -395,7 +395,9 @@ int main(int argc, char **argv)
 		fd = open(opts.tty, O_RDWR | O_NOCTTY | O_NONBLOCK);
 		if (fd < 0) {
 			fprintf(stderr, "打开 %s 失败: %s\n", opts.tty, strerror(errno));
-			break;
+			ret = 2;
+			free(bauds);
+			goto out;
 		}
 		if (configure_tty(fd, speed, opts.rtscts) < 0) {
 			fprintf(stderr, "%d: 配置串口失败: %s，跳过\n", baud, strerror(errno));

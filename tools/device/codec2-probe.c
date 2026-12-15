@@ -46,6 +46,8 @@
 #define DEFAULT_TIMEOUT_MS 30000
 // 一帧的时长（纳秒的 1/1000，即微秒）。只用于让时间戳单调递增，取值按 30 fps。
 #define FRAME_INTERVAL_US 33333
+// 用法与参数错误按常见 CLI 约定返回 2，与运行失败（EXIT_FAILURE）区分。
+#define EXIT_USAGE 2
 
 struct options {
     const char *codec;     // --codec：组件名，直接按名创建
@@ -336,7 +338,7 @@ static int decode(const struct options *opt) {
     const char *mime = mime_of(opt);
     if (mime == NULL) {
         fprintf(stderr, "从组件名推不出类型，请用 --mime 指定\n");
-        return EXIT_FAILURE;
+        return EXIT_USAGE;
     }
     bool hevc = strcmp(mime, "video/hevc") == 0;
 
@@ -539,7 +541,8 @@ static int decode(const struct options *opt) {
 static const char *arg_value(int argc, char **argv, int *i) {
     if (*i + 1 >= argc) {
         fprintf(stderr, "%s 缺少参数\n", argv[*i]);
-        exit(EXIT_FAILURE);
+        usage();
+        exit(EXIT_USAGE);
     }
     return argv[++*i];
 }
@@ -577,7 +580,7 @@ int main(int argc, char **argv) {
         } else {
             fprintf(stderr, "未知参数: %s\n", argv[i]);
             usage();
-            return EXIT_FAILURE;
+            return EXIT_USAGE;
         }
     }
 
@@ -586,7 +589,7 @@ int main(int argc, char **argv) {
     }
     if (opt.input == NULL || opt.codec == NULL || opt.width <= 0 || opt.height <= 0) {
         usage();
-        return EXIT_FAILURE;
+        return EXIT_USAGE;
     }
     return decode(&opt);
 }
