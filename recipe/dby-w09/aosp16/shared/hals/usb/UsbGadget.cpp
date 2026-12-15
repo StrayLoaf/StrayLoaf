@@ -19,12 +19,14 @@
 
 #include <android-base/file.h>
 #include <android-base/logging.h>
+#include <android-base/properties.h>
 #include <android-base/strings.h>
 #include <android-base/unique_fd.h>
 
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -61,9 +63,16 @@ constexpr auto kUdcRetryInterval = std::chrono::milliseconds(60);
 // 10 次、每次 50 ms 覆盖 500 ms 的窗口，仍然失败就按错误处理。
 constexpr int kLinkRetries = 10;
 constexpr auto kLinkRetryInterval = std::chrono::milliseconds(50);
-// 恢复上一个组合的等待预算。整次调用要在框架的 2500 ms 内返回，新组合已经用掉
-// 2000 ms，恢复只能给一小段；ffs 端点原本就存在，通常几十毫秒内完成。
-constexpr int64_t kRestoreTimeoutMs = 400;
+// 恢复上一个组合的等待预算。拆绑之后 adbd 需要重新关闭并打开 ep0，最多等一个
+// BIND 超时周期（1 s）；整次调用仍在框架的 2500 ms 内，首次装配只使用减去这份预留
+// 之后的时间。
+constexpr int64_t kRestoreTimeoutMs = 1200;
+// adbd 每次写出 FunctionFS 描述符后把 sys.usb.ffs.ready 置 1；gadget HAL 在拆绑前
+// 清 0 再等待置 1，确保绑定 UDC 时拿到的是 adbd 新写入的描述符。
+constexpr char kFfsReadyProperty[] = "sys.usb.ffs.ready";
+constexpr auto kFfsReadyPollInterval = std::chrono::milliseconds(10);
+// 监视 UDC 是否被 FunctionFS 用户态摘掉；周期只需覆盖主机重枚举的亚秒级重试。
+constexpr auto kMonitorInterval = std::chrono::milliseconds(100);
 
 // 一条函数实例的描述。ffs_prefix 非空的函数由用户态进程写描述符，端点文件出现
 // 之后才能绑定 UDC；midi 与 rndis 是内核函数，链接后立即可绑定。
@@ -241,8 +250,7 @@ bool functionsHaveFfs(int64_t functions) {
     return false;
 }
 
-bool endpointsReady(int64_t functions, std::chrono::steady_clock::duration budget) {
-    const auto deadline = std::chrono::steady_clock::now() + budget;
+bool endpointsReady(int64_t functions, std::chrono::steady_clock::time_point deadline) {
     while (true) {
         bool pending = false;
         for (const auto& spec : kFunctions) {
@@ -262,6 +270,45 @@ bool endpointsReady(int64_t functions, std::chrono::steady_clock::duration budge
         }
         std::this_thread::sleep_for(kPollInterval);
     }
+}
+
+bool clearFfsReady() {
+    if (!::android::base::SetProperty(kFfsReadyProperty, "0")) {
+        LOG(ERROR) << "写属性 " << kFfsReadyProperty << " 为 0 失败";
+        return false;
+    }
+    return true;
+}
+
+bool waitFfsReady(std::chrono::steady_clock::time_point deadline) {
+    while (!::android::base::GetBoolProperty(kFfsReadyProperty, false)) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(kFfsReadyPollInterval);
+    }
+    return true;
+}
+
+// FunctionFS 用户态重新写出描述符的判据。configfs 的 ready 属性在 ffs_closed 时
+// 先置 0，在 ffs_ready 时置 1；只看端点文件存在可能与旧实例竞态。
+bool ffsDescriptorsReady(int64_t functions) {
+    for (const auto& spec : kFunctions) {
+        if ((functions & spec.bit) == 0 || spec.endpoints == 0) {
+            continue;
+        }
+        if (!endpointsOf(spec)) {
+            return false;
+        }
+        std::string ready;
+        const std::string path =
+                gadgetPath(std::string("functions/") + spec.instance + "/ready");
+        if (!::android::base::ReadFileToString(path, &ready) ||
+            ::android::base::Trim(ready) != "1") {
+            return false;
+        }
+    }
+    return true;
 }
 
 const Combination* findCombination(int64_t functions) {
@@ -299,11 +346,17 @@ ndk::ScopedAStatus UsbGadget::setCurrentUsbFunctions(
         // 消失，adbd 也无法自行恢复，只能重开 USB 调试或重启设备。
         const int64_t previous = mFunctions;
         const bool previousApplied = mApplied;
-        status = applyFunctions(functions, timeoutMs);
+        const auto totalBudget =
+                std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : kDefaultTimeoutMs);
+        const auto overallDeadline = std::chrono::steady_clock::now() + totalBudget;
+        const auto restoreReserve = std::chrono::milliseconds(
+                std::min<int64_t>(kRestoreTimeoutMs, totalBudget.count() / 2));
+        bool ffsReadyReset = false;
+        status = applyFunctions(functions, overallDeadline - restoreReserve, &ffsReadyReset);
         if (status != Status::SUCCESS && previousApplied && previous != GadgetFunction::NONE) {
             LOG(WARNING) << "组合 0x" << std::hex << functions << " 装配失败，恢复组合 0x"
                          << previous;
-            const Status restore = applyFunctions(previous, kRestoreTimeoutMs);
+            const Status restore = applyFunctions(previous, overallDeadline, &ffsReadyReset);
             if (restore == Status::SUCCESS) {
                 // 恢复成功就按成功回调：框架收到错误会把组合设为 NONE，反过来拆掉刚
                 // 恢复的绑定，设备又从主机侧消失。代价是框架记录的组合与实际不符。
@@ -324,14 +377,26 @@ ndk::ScopedAStatus UsbGadget::setCurrentUsbFunctions(
     return ndk::ScopedAStatus::ok();
 }
 
-Status UsbGadget::applyFunctions(int64_t functions, int64_t timeoutMs) {
+Status UsbGadget::applyFunctions(int64_t functions,
+                                 std::chrono::steady_clock::time_point deadline,
+                                 bool* ffsReadyReset) {
     const Combination* combination = findCombination(functions);
     if (combination == nullptr) {
         LOG(ERROR) << "不支持的组合 0x" << std::hex << functions;
         return Status::CONFIGURATION_NOT_SUPPORTED;
     }
 
-    const auto budget = std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : kDefaultTimeoutMs);
+    const bool hasAdb = (functions & GadgetFunction::ADB) != 0;
+    if (hasAdb && !*ffsReadyReset) {
+        // 先清标志再拆绑：adbd 收到 DISABLE 后关闭旧连接并重新打开 ep0 写描述符，
+        // 随后才会把标志置 1。若在它重开之前绑定 UDC，adbd 的 ffs_closed 会把
+        // 刚绑定的 gadget 摘掉，主机侧因此再也看不到设备。
+        if (!clearFfsReady()) {
+            return Status::ERROR;
+        }
+        *ffsReadyReset = true;
+    }
+
     Status status = tearDown();
     if (status != Status::SUCCESS) {
         return status;
@@ -341,6 +406,13 @@ Status UsbGadget::applyFunctions(int64_t functions, int64_t timeoutMs) {
         return Status::ERROR;
     }
     if (!writeFile(gadgetPath("idProduct"), combination->product)) {
+        return Status::ERROR;
+    }
+
+    // 等到 adbd 写出新描述符之后再链接 ffs.adb 并绑定 UDC，链接时也不会撞上旧
+    // ffs 实例的关闭窗口。
+    if (hasAdb && !waitFfsReady(deadline)) {
+        LOG(ERROR) << "adbd 未在超时内写出 FunctionFS 描述符";
         return Status::ERROR;
     }
 
@@ -366,16 +438,19 @@ Status UsbGadget::applyFunctions(int64_t functions, int64_t timeoutMs) {
     }
 
     // 只有 ffs 函数需要等待描述符；midi 与 rndis 是内核函数，可以直接绑定
-    if (functionsHaveFfs(functions) && !endpointsReady(functions, budget)) {
+    if (functionsHaveFfs(functions) && !endpointsReady(functions, deadline)) {
         LOG(ERROR) << "端点未在超时内就位，放弃绑定";
         return Status::ERROR;
     }
 
-    if (!findUdc(&mUdc, budget)) {
+    const auto now = std::chrono::steady_clock::now();
+    const auto remaining =
+            deadline > now ? deadline - now : std::chrono::steady_clock::duration::zero();
+    if (!findUdc(&mUdc, remaining)) {
         LOG(ERROR) << "没有可用的 UDC，dwc3 尚未 probe";
         return Status::ERROR;
     }
-    status = writeUdc(mUdc);
+    status = writeUdc(mUdc, deadline);
     if (status != Status::SUCCESS) {
         return status;
     }
@@ -413,7 +488,8 @@ Status UsbGadget::tearDown() {
     return Status::SUCCESS;
 }
 
-Status UsbGadget::writeUdc(const std::string& value) {
+Status UsbGadget::writeUdc(const std::string& value,
+                           std::chrono::steady_clock::time_point deadline) {
     for (int attempt = 1; attempt <= kUdcWriteRetries; ++attempt) {
         if (writeConfigfs(gadgetPath("UDC"), value)) {
             return Status::SUCCESS;
@@ -424,10 +500,54 @@ Status UsbGadget::writeUdc(const std::string& value) {
             LOG(ERROR) << "写 UDC " << value << " 失败: " << strerror(error);
             return Status::ERROR;
         }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            LOG(ERROR) << "写 UDC " << value << " 到达超时预算: " << strerror(error);
+            return Status::ERROR;
+        }
         std::this_thread::sleep_for(kUdcRetryInterval);
     }
     LOG(ERROR) << "写 UDC " << value << " 重试 " << kUdcWriteRetries << " 次仍未成功";
     return Status::ERROR;
+}
+
+void UsbGadget::startMonitor() {
+    // 服务对象的生命周期等于进程；线程只在这个服务内驻留，不需要单独停止。
+    std::thread([this]() { monitorLoop(); }).detach();
+}
+
+void UsbGadget::monitorLoop() {
+    while (true) {
+        std::this_thread::sleep_for(kMonitorInterval);
+        std::unique_lock<std::mutex> lock(mMutex, std::try_to_lock);
+        if (!lock.owns_lock()) {
+            continue;
+        }
+        if (!mApplied || mUdc.empty() || !functionsHaveFfs(mFunctions)) {
+            continue;
+        }
+
+        std::string bound;
+        if (!::android::base::ReadFileToString(gadgetPath("UDC"), &bound)) {
+            continue;
+        }
+        if (!::android::base::Trim(bound).empty()) {
+            continue;
+        }
+
+        // 休眠唤醒或主机复位时，dwc3 的 composite_disconnect 会触发 ffs 的
+        // disable；adbd 关闭 ep0 后 ffs_closed 把整个 gadget 从 UDC 上摘下来。
+        // 用户态重新写好描述符之后把 UDC 写回去，主机才能重新枚举。
+        if (!ffsDescriptorsReady(mFunctions)) {
+            continue;
+        }
+        const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(kDefaultTimeoutMs);
+        if (writeUdc(mUdc, deadline) == Status::SUCCESS) {
+            LOG(WARNING) << "FunctionFS 重新就绪，已恢复绑定 " << mUdc;
+        } else {
+            LOG(ERROR) << "FunctionFS 重新就绪后写回 UDC 失败";
+        }
+    }
 }
 
 ndk::ScopedAStatus UsbGadget::getCurrentUsbFunctions(
@@ -499,15 +619,28 @@ ndk::ScopedAStatus UsbGadget::reset(const std::shared_ptr<IUsbGadgetCallback>& c
     std::lock_guard<std::mutex> lock(mMutex);
 
     // 数据连接复位：拆下 gadget 再按原组合重新绑定，不改变功能组合
+    const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(kDefaultTimeoutMs);
     Status status = Status::SUCCESS;
     if (mApplied) {
         const std::string udc = mUdc;
-        if (!writeConfigfs(gadgetPath("UDC"), "none")) {
-            PLOG(ERROR) << "复位时拆下 gadget 失败";
+        const bool hasAdb = (mFunctions & GadgetFunction::ADB) != 0;
+        if (hasAdb && !clearFfsReady()) {
             status = Status::ERROR;
-        } else {
-            std::this_thread::sleep_for(kDisconnectWait);
-            status = writeUdc(udc);
+        }
+        if (status == Status::SUCCESS) {
+            if (!writeConfigfs(gadgetPath("UDC"), "none")) {
+                PLOG(ERROR) << "复位时拆下 gadget 失败";
+                status = Status::ERROR;
+            } else {
+                std::this_thread::sleep_for(kDisconnectWait);
+                if (hasAdb && !waitFfsReady(deadline)) {
+                    LOG(ERROR) << "复位时 adbd 未在超时内写出 FunctionFS 描述符";
+                    status = Status::ERROR;
+                } else {
+                    status = writeUdc(udc, deadline);
+                }
+            }
         }
     }
 

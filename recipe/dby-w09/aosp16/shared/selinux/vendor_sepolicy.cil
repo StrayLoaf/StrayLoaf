@@ -457,6 +457,12 @@
 (allow domain su (unix_stream_socket (connectto getattr getopt read write shutdown)))
 (allow domain su (unix_dgram_socket (sendto)))
 
+; root adbd 的 TCP 调试通道。adbd 以 su 域运行时创建的监听 socket 标签是 su，平台
+; netd.te 只允许 netd 访问 netdomain 属性的 socket；netd 接收连接并读写数据时被拒
+; （tcp_socket read/write），表现为客户端完成握手后立即收到 RST。通信路径与 adb
+; root 同属调试通道，这里将 netd 对 su 的 TCP socket 权限补齐，其余类别的交互不变。
+(allow netd su (tcp_socket (read write getattr setattr getopt setopt)))
+
 ; 内核固件放在 /vendor/firmware，request_firmware 在 kworker 里以 kernel 域读文件。
 ; 平台策略没有固件专用类型，这里自建一个并只给 kernel 读取：generic GSI 的
 ; plat_file_contexts 也没有 /vendor/firmware 的规则，标签由本仓库的
@@ -803,6 +809,16 @@
 ; hal_usb_gadget.te 没有给这两条，日志里就是每 50 毫秒一对 capability 拒绝、HAL
 ; 永远走不到写 UDC 那一步。授给域自身即可，权限面比改 /dev/usb-ffs 的属主小。
 (allow hal_usb_gadget_default hal_usb_gadget_default (capability (dac_override dac_read_search)))
+
+; adbd 在写出 FunctionFS 描述符后把 sys.usb.ffs.ready 置 1；gadget HAL 切换含 ADB
+; 的组合时先把该属性清 0，再等待 adbd 重新打开 ep0 并置 1，最后才绑定 UDC。没有这个
+; 握手时，HAL 可能在 adbd 旧连接关闭之前绑定，adbd 的 ffs_closed 随后把刚绑定的
+; gadget 从 configfs 摘掉，主机侧只剩一次 disconnect。属性归入平台的 ffs_control_prop，
+; 平台策略只给 adbd 授权；这里补属性写许可与向 init 发属性请求的 socket 许可。
+(allow hal_usb_gadget_default property_socket (sock_file (write)))
+(allow hal_usb_gadget_default init (unix_stream_socket (connectto)))
+(allow hal_usb_gadget_default ffs_control_prop (property_service (set)))
+(allow hal_usb_gadget_default ffs_control_prop (file (getattr open read map)))
 
 ; 开发者选项里的 logpersistd 面板。Settings 的
 ; AbstractLogpersistPreferenceController.isAvailable() 按 ro.debuggable 判定，载荷把它置 1

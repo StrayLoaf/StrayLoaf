@@ -18,14 +18,20 @@
 #include <aidl/android/hardware/usb/gadget/GadgetFunction.h>
 #include <aidl/android/hardware/usb/gadget/IUsbGadgetCallback.h>
 
+#include <chrono>
 #include <mutex>
 #include <string>
+#include <thread>
 
 namespace aidl::android::hardware::usb::gadget {
 
 class UsbGadget : public BnUsbGadget {
   public:
-    static std::shared_ptr<UsbGadget> create() { return ndk::SharedRefBase::make<UsbGadget>(); }
+    static std::shared_ptr<UsbGadget> create() {
+        auto gadget = ndk::SharedRefBase::make<UsbGadget>();
+        gadget->startMonitor();
+        return gadget;
+    }
 
     // 公开只因为 ndk::SharedRefBase::make<>() 要在自己的上下文里构造，外部入口是 create()。
     UsbGadget() = default;
@@ -43,9 +49,12 @@ class UsbGadget : public BnUsbGadget {
   private:
     // 一次完整的装配：拆除旧组合、按 functions 链接新函数、等待端点就位、绑定 UDC。
     // 返回 Status，成功时 mFunctions 与 mApplied 同时更新。
-    Status applyFunctions(int64_t functions, int64_t timeoutMs);
+    Status applyFunctions(int64_t functions, std::chrono::steady_clock::time_point deadline,
+                          bool* ffsReadyReset);
     Status tearDown();
-    Status writeUdc(const std::string& value);
+    Status writeUdc(const std::string& value, std::chrono::steady_clock::time_point deadline);
+    void startMonitor();
+    void monitorLoop();
 
     // 串行化整段装配与状态查询：configfs 的操作不是原子的，两个请求交错会留下
     // 半套配置（前一个刚拆除、后一个已经绑定）。
