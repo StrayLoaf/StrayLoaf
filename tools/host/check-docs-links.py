@@ -6,7 +6,7 @@
 
 用法：
   tools/host/check-docs-links.py
-  tools/host/check-docs-links.py --root DevDocs
+  tools/host/check-docs-links.py --root docs
 """
 
 import argparse
