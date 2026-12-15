@@ -35,6 +35,7 @@ from . import vendor as vendor_mod
 UNITS_CRUMB = "units.json"
 CCACHE_NAMES = ("cc", "c++", "gcc", "g++", "clang", "clang++")
 CCACHE_CONFIG = """\
+# StrayLoaf 生成的编译缓存默认值，按 ccache 的配置项改写即可
 max_size = 20G
 compression = true
 """
