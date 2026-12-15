@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // DBY-W09 的音频 HAL（android.hardware.audio.core IModule/default）。
 //
 // 源码是 AOSP 的 hardware/interfaces/audio/aidl/default 的复刻，设备化改动写在
