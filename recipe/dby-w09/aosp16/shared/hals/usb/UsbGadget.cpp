@@ -9,6 +9,9 @@
 // 每加一种组合就要加一段动作；这里按 GadgetFunction 的位图即时计算，midi、rndis
 // 与两者的 ,adb 组合因此不需要各自的触发器。
 //
+// 装配失败时把上一个成功的组合装回去：gadget 停在拆下状态会让设备从主机侧消失，
+// 而 adbd 的 ffs 描述符只在重新打开 ep0 时才写回，没有事件能把设备拉回总线。
+//
 // configfs 的写入统一经 writeConfigfs()：unique_fd 管理描述符，TEMP_FAILURE_RETRY
 // 吸收信号中断，errno 在描述符关闭之后仍留给调用者。写 UDC 的 EBUSY 重试依赖这个
 // 错误码，回调失败只记录日志，不改变本服务的返回状态。
@@ -54,6 +57,13 @@ constexpr auto kDisconnectWait = std::chrono::milliseconds(100);
 // 20 次、每次 60 ms 合计 1200 ms，落在 2000 ms 的内部预算内。
 constexpr int kUdcWriteRetries = 20;
 constexpr auto kUdcRetryInterval = std::chrono::milliseconds(60);
+// 拆绑之后 adbd 与 MtpServer 会短暂关闭 ep0，这段时间里链接 ffs 函数得到 EPERM。
+// 10 次、每次 50 ms 覆盖 500 ms 的窗口，仍然失败就按错误处理。
+constexpr int kLinkRetries = 10;
+constexpr auto kLinkRetryInterval = std::chrono::milliseconds(50);
+// 恢复上一个组合的等待预算。整次调用要在框架的 2500 ms 内返回，新组合已经用掉
+// 2000 ms，恢复只能给一小段；ffs 端点原本就存在，通常几十毫秒内完成。
+constexpr int64_t kRestoreTimeoutMs = 400;
 
 // 一条函数实例的描述。ffs_prefix 非空的函数由用户态进程写描述符，端点文件出现
 // 之后才能绑定 UDC；midi 与 rndis 是内核函数，链接后立即可绑定。
@@ -146,6 +156,32 @@ bool unlinkIfExists(const std::string& path) {
         return true;
     }
     PLOG(ERROR) << "删除 " << path << " 失败";
+    return false;
+}
+
+// 链接函数实例。目标位置可能残留上一轮的链接：链接指向函数实例目录时，symlink 会把
+// 它当成目标目录并试图在其内部创建，得到 EPERM。每次尝试前先清掉残留；拆绑之后
+// adbd 与 MtpServer 会短暂关闭 ep0，这段窗口里同样得到 EPERM，按 50 ms 重试覆盖。
+bool linkFunction(const std::string& function, const std::string& link) {
+    for (int attempt = 1; attempt <= kLinkRetries; ++attempt) {
+        if (!unlinkIfExists(link)) {
+            LOG(WARNING) << "清理 " << link << " 失败，继续尝试链接";
+        }
+        if (symlink(function.c_str(), link.c_str()) == 0) {
+            return true;
+        }
+        const int error = errno;
+        if (error != EPERM && error != EBUSY && error != EEXIST) {
+            LOG(ERROR) << "链接 " << function << " 到 " << link << " 失败: " << strerror(error);
+            return false;
+        }
+        if (attempt == kLinkRetries) {
+            LOG(ERROR) << "链接 " << function << " 到 " << link << " 重试 " << kLinkRetries
+                       << " 次仍未成功: " << strerror(error);
+            return false;
+        }
+        std::this_thread::sleep_for(kLinkRetryInterval);
+    }
     return false;
 }
 
@@ -259,7 +295,24 @@ ndk::ScopedAStatus UsbGadget::setCurrentUsbFunctions(
         // usbd 与框架在开机阶段各请求一次同一组合，重复拆装只让主机多看到一轮枚举
         LOG(INFO) << "组合没有变化，跳过重新装配";
     } else {
+        // 装配失败时把上一个成功的组合装回去。否则 gadget 停在拆下状态，设备从主机侧
+        // 消失，adbd 也无法自行恢复，只能重开 USB 调试或重启设备。
+        const int64_t previous = mFunctions;
+        const bool previousApplied = mApplied;
         status = applyFunctions(functions, timeoutMs);
+        if (status != Status::SUCCESS && previousApplied && previous != GadgetFunction::NONE) {
+            LOG(WARNING) << "组合 0x" << std::hex << functions << " 装配失败，恢复组合 0x"
+                         << previous;
+            const Status restore = applyFunctions(previous, kRestoreTimeoutMs);
+            if (restore == Status::SUCCESS) {
+                // 恢复成功就按成功回调：框架收到错误会把组合设为 NONE，反过来拆掉刚
+                // 恢复的绑定，设备又从主机侧消失。代价是框架记录的组合与实际不符。
+                LOG(WARNING) << "已恢复上一个组合，按成功回调以避免框架拆下 gadget";
+                status = Status::SUCCESS;
+            } else {
+                LOG(ERROR) << "恢复上一个组合失败，USB 停在拆下状态";
+            }
+        }
     }
 
     if (callback != nullptr) {
@@ -298,8 +351,7 @@ Status UsbGadget::applyFunctions(int64_t functions, int64_t timeoutMs) {
         }
         const std::string function = gadgetPath(std::string("functions/") + spec.instance);
         const std::string link = gadgetPath("configs/b.1/f" + std::to_string(lane));
-        if (symlink(function.c_str(), link.c_str()) != 0) {
-            PLOG(ERROR) << "链接 " << function << " 到 " << link << " 失败";
+        if (!linkFunction(function, link)) {
             return Status::ERROR;
         }
         ++lane;
