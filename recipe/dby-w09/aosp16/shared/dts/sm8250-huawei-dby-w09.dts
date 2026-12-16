@@ -1905,9 +1905,18 @@
  *
  * CAMSS 的 CSIPHY 模拟电源用 PM8150 L5A 0.88 V 与 L9A 1.2 V，与 USB、
  * UFS PHY 共用；refgen 由 sm8250.dtsi 的 csiphy 节点引用。
+ *
+ * 摄像头内核链路当前没有完整驱动：ACK 6.18 缺后摄 S5K3L6 驱动，CAMSS、
+ * CCI 与 CAMCC 也没有进入配置。未绑定的设备节点会阻塞 gcc、gpucc、qnoc 与
+ * qcom-rpmhpd 的 sync_state()，使 interconnect 保持初始的最大带宽投票，
+ * 待机耗电偏高。保留节点内容，先整体停用，补齐驱动后统一改回 okay。
  */
+&camcc {
+	status = "disabled";
+};
+
 &camss {
-	status = "okay";
+	status = "disabled";
 
 	vdda-phy-supply = <&vreg_l5a_0p88>;
 	vdda-pll-supply = <&vreg_l9a_1p2>;
@@ -1934,11 +1943,11 @@
 };
 
 &cci0 {
-	status = "okay";
+	status = "disabled";
 };
 
 &cci1 {
-	status = "okay";
+	status = "disabled";
 };
 
 &cci0_i2c0 {

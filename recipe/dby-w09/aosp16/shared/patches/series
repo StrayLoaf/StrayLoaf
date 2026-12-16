@@ -193,3 +193,9 @@
 # 0x2 0x14 0x4，与 INT_RT_STS 的位号一致）。属性值仍由 get_property 现算，
 # 中断不保存状态，因此中断缺失或丢失只会退化回用户态的 60 秒心跳。
 0040-power-supply-pm8150b-request-input-irqs.patch    # kind: driver-patch+dt
+# GMU 节点由 GPU 驱动直接通过 of_find_device_by_node() 接管，没有独立驱动，
+# 设备链接看不到它绑定，gcc 与 gpucc 的 sync_state() 因此一直挂起，未使用
+# 时钟与 interconnect 的初始投票无法回收。补丁让 msm 注册一个空的 platform
+# driver 匹配 qcom,adreno-gmu，probe 里解挂 platform_probe() 自动挂上的第一个
+# 电源域，保留 a6xx_gmu_init() 按名字挂 cx/gx 的原有流程。
+0041-drm-msm-bind-gmu-stub-for-sync-state.patch    # kind: driver-patch

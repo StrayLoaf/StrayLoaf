@@ -77,6 +77,19 @@ CONFIG_INTERCONNECT_QCOM_SM8250=m
 # 都是 RPMH_CXO 与 GCC GPLL0，模块清单里要排在 gcc-sm8250 之后。
 CONFIG_INTERCONNECT_QCOM_OSM_L3=m
 
+# sync_state() 收尾所需的消费者驱动。
+#
+# gcc、gpucc、qnoc 与 qcom-rpmhpd 的 sync_state() 要等所有消费者绑定之后才执行；
+# 这台设备上的 rng、QCE 与两个 BWMON 节点没有驱动，导致 interconnect 核心的
+# synced_state 一直为假，每个节点保留 INT_MAX 的初始带宽投票，DDR、LLCC 与
+# NoC 停在最高带宽，gcc/gpucc 的时钟清理也被挂起。rng 与 QCE 是加密节点，
+# QCE 经 BAM DMA 搬运数据，缺 BAM 时停在 -EPROBE_DEFER。
+CONFIG_CRYPTO_DEV_QCOM_RNG=m
+CONFIG_QCOM_BAM_DMA=m
+CONFIG_CRYPTO_DEV_QCE=m
+CONFIG_CRYPTO_DEV_QCE_ENABLE_ALL=y
+CONFIG_QCOM_ICC_BWMON=m
+
 # 看门狗：ABL 启动内核前已经使能 APSS 看门狗，驱动缺席时无人喂狗，数秒后整机复位。
 # 需要内建，模块加载依赖 first-stage init 成功，而 init 正是待判定的对象。
 CONFIG_QCOM_WDT=y

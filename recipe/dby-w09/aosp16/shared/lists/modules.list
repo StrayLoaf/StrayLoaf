@@ -130,6 +130,15 @@ ufs-qcom
 icc-osm-l3
 qcom-cpufreq-hw
 
+# 解除 gcc、gpucc、qnoc 与 qcom-rpmhpd 的 sync_state() 阻塞。这些节点都是
+# gcc/qnoc 的消费者，绑定之后 interconnect 才能结束初始的 INT_MAX 投票，
+# 时钟控制器才能执行 unused 清理。qcom-rng 用 gcc 的 PRNG 时钟，排在
+# gcc-sm8250 之后；QCE 的数据通路依赖 BAM DMA，bam_dma 排在 qcrypto 之前。
+qcom-rng
+bam_dma
+qcrypto
+icc-bwmon
+
 # USB：外设模式的 HS PHY。dwc3 内建，probe 时等这颗 PHY 注册完成；少了它
 # /sys/class/udc 为空，adb gadget 无控制器可绑。
 phy-qcom-snps-femto-v2
