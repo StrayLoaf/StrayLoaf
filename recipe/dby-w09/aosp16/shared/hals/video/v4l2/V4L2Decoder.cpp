@@ -10,6 +10,9 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <sys/ioctl.h>
+
+#include <linux/dma-buf.h>
 
 #include <algorithm>
 #include <vector>
@@ -37,6 +40,18 @@ constexpr size_t kNumExtraOutputBuffers = 4;
 // 这个值，就按同一个数作回退。路数与固件的 buffer count 属性一致，超出部分固件
 // 不接受。
 constexpr size_t kDefaultNumOutputBuffers = 32;
+
+// C2 的线性输入缓冲由 DMA-BUF heap 的 system 堆分配，CPU 通过 cached 映射写入码流。
+// V4L2 vb2 对同一个 dmabuf 只在首次 attach 时做 dma_map_sgtable 的 cache clean，
+// 复用时直接跳过；不显式 end_cpu_access，固件会读到上一帧留在内存里的码流。
+void syncInputForDevice(int fd) {
+    struct dma_buf_sync sync = {
+            .flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE,
+    };
+    if (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) != 0) {
+        ALOGW("DMA_BUF_IOCTL_SYNC failed: errno=%d", errno);
+    }
+}
 
 bool waitForDRC(const C2ConstLinearBlock& input, std::optional<VideoCodec> codec) {
     C2ReadView view = input.map().get();
@@ -544,7 +559,8 @@ void V4L2Decoder::pumpDecodeRequest() {
         inputBuffer->setPlaneDataOffset(0, request.buffer->offset);
         inputBuffer->setPlaneBytesUsed(0, request.buffer->offset + request.buffer->size);
         std::vector<int> fds;
-        fds.push_back(std::move(request.buffer->dmabuf.handle()->data[0]));
+        fds.push_back(request.buffer->dmabuf.handle()->data[0]);
+        syncInputForDevice(fds[0]);
         if (!std::move(*inputBuffer).queueDMABuf(fds)) {
             ALOGE("%s(): Failed to QBUF to input queue, bitstreamId=%d", __func__, bitstreamId);
             onError();
@@ -694,6 +710,14 @@ void V4L2Decoder::serviceDeviceTask(bool event) {
         mFrameAtDevice.erase(it);
 
         if (bytesUsed > 0) {
+            // V4L2 槽位现已空闲；擦除旧块到槽位的映射，下一个块可以重新占用该槽位。
+            for (auto mapIt = mBlockIdToV4L2Id.begin(); mapIt != mBlockIdToV4L2Id.end();
+                 ++mapIt) {
+                if (mapIt->second == bufferId) {
+                    mBlockIdToV4L2Id.erase(mapIt);
+                    break;
+                }
+            }
             ALOGV("Send output frame(bitstreamId=%d) to client", bitstreamId);
             frame->setBitstreamId(bitstreamId);
             frame->setVisibleRect(mVisibleRect);
@@ -884,17 +908,15 @@ void V4L2Decoder::onVideoFrameReady(
             tryFetchVideoFrame();
             return;
         }
-    } else if (mBlockIdToV4L2Id.size() < mOutputQueue->allocatedBuffersCount()) {
-        // If this is the first time we see this block, give it the next
-        // available V4L2 buffer.
-        const size_t v4l2BufferId = mBlockIdToV4L2Id.size();
-        mBlockIdToV4L2Id.emplace(blockId, v4l2BufferId);
-        outputBuffer = mOutputQueue->getFreeBuffer(v4l2BufferId);
-        ALOG_ASSERT(v4l2BufferId == outputBuffer->bufferId());
     } else {
-        // If this happens, this is a bug in VideoFramePool. It should never
-        // provide more blocks than we have V4L2 buffers.
-        ALOGE("Got more different blocks than we have V4L2 buffers for.");
+        // 任意空闲的 V4L2 CAPTURE 槽位都能接收这个 dmabuf；ByteBuffer 模式下
+        // BASIC_GRAPHIC 每次分配都会得到新的块，不能按块序号映射槽位。
+        outputBuffer = mOutputQueue->getFreeBuffer();
+        if (outputBuffer) {
+            ALOGV("%s(): New blockId=%u assigned to V4L2 buffer %zu", __func__, blockId,
+                  outputBuffer->bufferId());
+            mBlockIdToV4L2Id.emplace(blockId, outputBuffer->bufferId());
+        }
     }
 
     if (!outputBuffer) {

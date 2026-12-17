@@ -48,7 +48,9 @@ public:
     void flush() override;
 
 private:
-    static constexpr size_t kNumInputBuffers = 16;
+    // 本板固件要求输入队列申请 32 片；少于 32 片时会零星丢帧或把输入标成
+    // DATACORRUPT，与驱动 0028 里的 VDEC_MAX_BUFS 和 venus-drain 的实测取值一致。
+    static constexpr size_t kNumInputBuffers = 32;
 
     enum class State {
         Idle,  // Not received any decode buffer after initialized, flushed, or drained.

@@ -35,10 +35,8 @@ std::optional<uint32_t> VideoFramePool::getBufferIdFromGraphicBlock(C2BlockPool&
 
     switch (blockPool.getAllocatorId()) {
     case C2PlatformAllocatorStore::GRALLOC:
-        // 移植自 gaokun3-dev/gaokun-android 的 v4l2-codec2/0006（GPL-3.0-or-later）。
-        // BASIC_GRAPHIC 的块没有 pool data（原来的 GRALLOC 分支在这里解空指针），
-        // AIDL bufferpool2 的块又不是 TYPE_BUFFERPOOL，两条路都取不到编号。
-        // 按 dmabuf inode 取编号，块被回收后仍然稳定，与 BUFFERQUEUE 一支同源。
+        // ByteBuffer 模式的 BASIC_GRAPHIC 块没有 BufferPoolData；带 bufferpool 的块
+        // 同样按 dmabuf inode 标识，GRALLOC 在 VideoFramePool 里不设固定块数上限。
         FALLTHROUGH;
     case V4L2AllocatorId::SECURE_GRAPHIC:
         FALLTHROUGH;
@@ -222,6 +220,11 @@ void VideoFramePool::getVideoFrameTask() {
                                             &block);
     }
 
+    // ByteBuffer 模式下的 BASIC_GRAPHIC 每次分配都得到新的 dmabuf，无法按固定块数
+    // 判定；V4L2 输出槽位本身已限制同时下发的块数，这里只对稳定块池限流。
+    const bool enforceBufferLimit =
+            mBlockPool->getAllocatorId() != C2PlatformAllocatorStore::GRALLOC;
+
     std::optional<uint32_t> bufferId;
     if (err == C2_OK) {
         bufferId = getBufferIdFromGraphicBlock(*mBlockPool, *block);
@@ -229,7 +232,7 @@ void VideoFramePool::getVideoFrameTask() {
         if (bufferId) {
             ALOGD("%s(): Got buffer with id = %u", __func__, *bufferId);
 
-            if (shouldDropBuffer(*bufferId)) {
+            if (enforceBufferLimit && shouldDropBuffer(*bufferId)) {
                 // We drop buffer, since we got more then needed.
                 ALOGD("%s(): Dropping allocated buffer with id = %u (max %zu)", __func__, *bufferId,
                       mMaxBufferCount);
@@ -269,7 +272,9 @@ void VideoFramePool::getVideoFrameTask() {
         // Only pass the frame + id pair if both have successfully been obtained.
         // Otherwise exit the loop so a nullopt is passed to the client.
         frameWithBlockId = std::make_pair(std::move(frame), *bufferId);
-        mBuffers.insert(*bufferId);
+        if (enforceBufferLimit) {
+            mBuffers.insert(*bufferId);
+        }
     } else {
         ALOGE("%s(): Failed to generate VideoFrame or get the buffer id.", __func__);
     }

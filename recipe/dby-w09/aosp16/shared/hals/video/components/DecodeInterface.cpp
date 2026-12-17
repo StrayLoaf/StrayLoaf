@@ -269,13 +269,8 @@ DecodeInterface::DecodeInterface(const std::string& name,
                     .withConstValue(new C2PortDelayTuning::output(getOutputDelay(*mVideoCodec)))
                     .build());
 
-    // This value is set according to the relation between kNumInputBuffers = 16 and the current
-    // codec2 framework implementation. Specifically, this generally limits the framework to using
-    // <= 16 input buffers, although certain timing of events can result in a few more input buffers
-    // being allocated but rarely used. This lets us avoid remapping v4l2 input buffers and DMA
-    // buffers in the common case. We could go up to 4 here, to limit the framework to
-    // simultaneously enqueuing 16 input buffers, but there doesn't seem to be much of an a
-    // performance improvement from that.
+    // 上游按 16 片输入队列取 3，用来限制同时在飞的输入片数并减少 V4L2 输入缓冲重映射。
+    // 本机把 V4L2 输入队列扩到 32 片，这里继续保留 3，避免把固件的参考帧池占满。
     addParameter(DefineParam(mPipelineDelay, C2_PARAMKEY_PIPELINE_DELAY)
                          .withConstValue(new C2PipelineDelayTuning(3))
                          .build());
@@ -424,7 +419,9 @@ c2_status_t DecodeInterface::queryColorAspects(
     return status;
 }
 
-// 移植自 gaokun3-dev/gaokun-android 的 v4l2-codec2/0015（GPL-3.0-or-later）。
+// 移植自 gaokun3-dev/gaokun-android 的 v4l2-codec2/0015（GPL-3.0-or-later）：客户端按
+// 输出格式里的画面尺寸分配复制缓冲，尺寸变了一直到让接口知道。返回的参数放进该帧的
+// configUpdate，由调用方交给客户端。
 std::unique_ptr<C2Param> DecodeInterface::updatePictureSize(uint32_t width, uint32_t height) {
     if (width == 0 || height == 0) return nullptr;
 

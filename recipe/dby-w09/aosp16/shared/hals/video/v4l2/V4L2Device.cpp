@@ -2498,7 +2498,9 @@ const V4L2Device::DeviceInfos& V4L2Device::getDeviceInfosForType(V4L2Device::Typ
     }
 
     DeviceInfos deviceInfos;
-    for (int i = 0; i < 10; ++i) {
+    // 节点编号随模块注册顺序变化：相机驱动先加载时 Venus 落在 video14 与 video15，
+    // 只扫到 video9 会让组件在建链时找不到解码器。
+    for (int i = 0; i < 64; ++i) {
         std::string path = base::StringPrintf("%s%d", kVideoDevicePattern, i);
 
         scoped_refptr<V4L2Device> device = V4L2Device::create();
