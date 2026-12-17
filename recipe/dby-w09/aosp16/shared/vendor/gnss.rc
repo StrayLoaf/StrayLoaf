@@ -1,0 +1,14 @@
+# AG3335 的 GNSS HAL。服务直接读写 /dev/airoha_gps 与 /dev/ttyHS1，两个节点
+# 由 ueventd.rc 改成 gps:system 0660；这里的 chown/chmod 兜住节点在内核早期创建、
+# ueventd 规则未覆盖的路径。服务以 gps 身份运行，与节点属主一致。
+on post-fs-data
+    chown gps system /dev/airoha_gps
+    chmod 0660 /dev/airoha_gps
+    chown gps system /dev/ttyHS1
+    chmod 0660 /dev/ttyHS1
+
+service vendor.gnss-default /vendor/bin/hw/android.hardware.gnss-service.dby
+    class hal
+    user gps
+    group gps system
+    shutdown critical

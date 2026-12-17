@@ -1,0 +1,7 @@
+# 授予定位时区 provider 的运行时定位权限，已有用户升级 vendor 时也立即生效。
+# cmd 以 shell 域和 uid 2000 运行，平台策略已给 shell 对 system_file 的执行许可，
+# vendor_sepolicy.cil 另补了 entrypoint。
+on property:sys.boot_completed=1
+    exec u:r:shell:s0 shell shell -- /system/bin/cmd package grant org.strayloaf.dby.timezone android.permission.ACCESS_FINE_LOCATION
+    exec u:r:shell:s0 shell shell -- /system/bin/cmd package grant org.strayloaf.dby.timezone android.permission.ACCESS_COARSE_LOCATION
+    exec u:r:shell:s0 shell shell -- /system/bin/cmd package grant org.strayloaf.dby.timezone android.permission.ACCESS_BACKGROUND_LOCATION
