@@ -1,10 +1,10 @@
 # 视频解码探针
 
-更新时间：2026-12-15 09:53 +08:00
+更新时间：2026-12-16 16:55 +08:00
 
-一个播放器形态的探针应用：选一个视频文件，解封装、解码、上屏，把每一步的读数摊在界面上。
-硬解走 MediaCodec → Codec2 → venus 内核驱动（组件名为 `c2.v4l2.*`），软解走自带解封装的
-ffmpeg（libavformat + libavcodec + libswscale）。两条路径贴同一个 Surface，读数并排看。
+一个播放器形态的探针应用：选择一个视频文件，解封装、解码、显示，把每一步的读数展示在界面上。
+硬解经由 MediaCodec → Codec2 → venus 内核驱动（本机为 `c2.v4l2.*`），软解使用自带解封装的
+ffmpeg（libavformat + libavcodec + libswscale）。两条路径共用同一个 Surface，读数并排展示。
 
 用途是把 Venus 固件的问题定位到用户态可见的层面：某一路无法解码、画面有花块、帧数偏低、
 输出停滞，界面上都会直接显示，同时日志面板保留每个字段与每帧的耗时。
@@ -27,6 +27,8 @@ cd tools/video-probe
 ./build.sh              # 输出 out/video-probe.apk
 ./build.sh --install    # 构建后直接 adb install -r
 ```
+
+从仓库根目录执行 `just video-probe` 等价于前两步。
 
 ## 文件从哪来
 
@@ -105,7 +107,7 @@ adb shell am start -n dev.strayloaf.videoprobe/.MainActivity \
 这条告警针对 Venus 固件的挂起症状设计：输入持续送入、输出停止返回时每 2 秒记录一次，
 用于区分固件挂起与组件积压输出。
 
-## 已知现象
+## 已知现象（本机 GSI，供定位固件问题参考）
 
 - （待确认）经 `media.extractor` 服务（按路径或文件描述符传入）读取 MP4 会在 `libstagefright` 的
   `MediaBuffer::set_range` 上 `CHECK` 失败，进程被 SIGABRT 终止；同一份码流封装为 MKV 则正常。
@@ -114,8 +116,9 @@ adb shell am start -n dev.strayloaf.videoprobe/.MainActivity \
   自行解封装，绕过 `media.extractor`。
 - `media.extractor` 服务本身崩溃或挂起之后，`servicemanager` 中便没有该服务，
   `MediaExtractor.setDataSource()` 持续等待。`kill -9 <media.extractor pid>` 由 init 重新拉起即可。
-- 硬解输出画面出现花块、色块错位时先排查固件：同一份码流用软解路径播放一遍即可对照。
-  这类现象由本工具如实呈现，应用侧保持原始输出。
+- 硬解输出画面出现花块、色块错位时用软解路径播放同一份码流对照。直接 V4L2 已验证与
+  软件解码逐字节一致，这类现象来自 Codec2 链路与可见裁剪。本工具如实呈现，
+  应用侧保持原始输出。
 
 ## 采集与比对
 

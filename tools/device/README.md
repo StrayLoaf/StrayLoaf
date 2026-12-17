@@ -1,6 +1,6 @@
 # 设备侧工具
 
-更新时间：2026-12-15 09:54 +08:00
+更新时间：2026-12-17 10:17 +08:00
 
 本目录的程序在设备上运行，先在主机交叉编译，再推送到设备。本文件说明调试类工具：寄存器、
 刷新率、Venus 解码与 Airoha GNSS 的探针，以及 GNSS 固件下发工具。其余程序按用途列出
@@ -51,8 +51,8 @@ regdump poke 0xae00000 0x1     # 写入并回读
 测量当前刷新率，或切换到指定刷新率的模式并复核实际刷新率。
 
 构建需要 libdrm 的头文件与库，做法是把设备上的 arm64 根文件系统作为 sysroot。
-`toolchains/arm64-sysroot` 属于本机数据，需要自行准备：设备上装好 libdrm 开发包后取一份 `usr/include`、`usr/lib` 与
-`lib -> usr/lib` 符号链接（清单与 `tools/upstream/bluez/README.md` 相同）。
+`toolchains/arm64-sysroot` 属于本机数据，需要自行准备：设备上装好 libdrm 开发包后取一份
+`usr/include`、`usr/lib` 与 `lib -> usr/lib` 符号链接（清单与 `tools/upstream/bluez/README.md` 相同）。
 
 ```bash
 SYSROOT=toolchains/arm64-sysroot
@@ -90,7 +90,10 @@ adb shell chmod +x /data/local/tmp/venus-drain
 
 码流由主机上的 `tools/host/qcom/dby-w09/venus-test-clips.py` 生成，缺省产出三路 720p、60 帧的码流：
 H.264 与 HEVC 是 Annex-B，VP9 是 IVF（帧表写明每帧长度），程序按帧切分后再送入；
-加 `--with-1080p` 时额外生成 1080p 的 `h264-1080p.264`。
+加 `--with-1080p` 时额外生成 1080p 的 `h264-1080p.264`，加 `--with-special` 时追加
+多 slice、AUD、隔行 MBAFF 与 HEVC 开放 GOP 码流。Annex-B 切访问单元时，同一图像的
+后续 slice（H.264 的 `first_mb_in_slice` 非零、HEVC 的 `first_slice_segment_in_pic_flag`
+为零）留在同一个访问单元，参数集与 AUD/SEI 等非 VCL NAL 开启下一个访问单元。
 
 ```bash
 python3 tools/host/qcom/dby-w09/venus-test-clips.py --output .tmp/venus-clips
@@ -118,9 +121,10 @@ IVF 头读取）：
 默认 8）：一次把 32 片全部交给固件，它会把所有帧作为参考帧保留，`hw_pic` 池（10 个）与
 共位 MV 缓冲耗尽后停止归还输入。
 
-`--dump FILE` 把取回的 NV12 帧按顺序落盘，配合
-`tools/host/qcom/dby-w09/venus-compare-nv12.py` 与软件解码逐帧比对；码流需为无 B 帧码流
-（`-bf 0`），否则设备侧帧序与解码顺序存在差异。
+`--dump FILE` 把取回的 NV12 帧按显示顺序落盘，配合
+`tools/host/qcom/dby-w09/venus-compare-nv12.py` 与 ffmpeg 的软件解码逐帧比对；带 B 帧的
+码流同样逐帧对应。收到 SOURCE_CHANGE 时额外打印 OUTPUT 裁剪与 CAPTURE 可见区域，
+用于分辨固件上报的裁剪与编码尺寸是否一致。
 
 `--no-stop` 跳过 `V4L2_DEC_CMD_STOP`，省略 EOS 帧，用于区分固件断言来自 EOS 处理
 抑或来自会话 teardown；此时无法获得 LAST，统计里的 `超时` 属正常。
@@ -191,13 +195,15 @@ adb shell 'chmod 755 /data/local/tmp/venus-suite.sh && \
   /data/local/tmp/venus-suite.sh v3 h264 hevc h264-1080p'
 ```
 
-码流放在 `/data/local/tmp/clips/`，按名字读取，支持 `h264`、`h264-1080p`、`hevc`、`vp9`
-四种，均由 `venus-test-clips.py` 生成：
+码流放在 `/data/local/tmp/clips/`，按名字读取，缺省支持 `h264`、`hevc`、`vp9`，
+追加 `--with-1080p` 与 `--with-special` 后还支持 `h264-1080p`、`h264-slices`、
+`h264-aud`、`h264-interlaced`、`h264-opengop`、`hevc-slices` 与 `hevc-opengop`，
+均由 `venus-test-clips.py` 生成：
 
 ```bash
-python3 tools/host/qcom/dby-w09/venus-test-clips.py --output .tmp/venus-clips --with-1080p
-adb push .tmp/venus-clips/h264.264 .tmp/venus-clips/h264-1080p.264 \
-  .tmp/venus-clips/hevc.265 .tmp/venus-clips/vp9.ivf /data/local/tmp/clips/
+python3 tools/host/qcom/dby-w09/venus-test-clips.py --output .tmp/venus-clips \
+  --with-1080p --with-special
+adb push .tmp/venus-clips/* /data/local/tmp/clips/
 ```
 
 `vp9` 在当前固件上会话收尾会触发固件断言，运行结束可能需要重启设备才能再次使用视频节点；
@@ -233,34 +239,40 @@ adb push codec2-probe /data/local/tmp/
 推断，`--frames` 限制收到的帧数，`--timeout` 为整轮截止时间，单位为毫秒，缺省 30000。
 退出码 0 表示探测或解码成功，1 表示运行失败，2 表示用法或参数错误。
 
-逐帧打印送入与输出的时间戳，结尾统计回绕处：`重复` 是同一 pts 出两帧的次数，`倒退`
-为 pts 减小的次数。两者均应为 0。`--serial` 每送入一帧都等待一帧输出后再送入下一帧，
-`--feed-delay MS` 给相邻两次送入留出最小间隔；它们用于检查固件按输入缓冲记录的
-时间戳映射。
+逐帧打印送入与输出的时间戳，结尾统计 `重复`、`缺失`、`重排` 与 `未知`：`重复` 是同一
+pts 出两帧的次数，`缺失` 是送入后没有输出的帧数，`重排` 是输出 pts 小于前一帧的次数，
+`未知` 是不在输入表里的输出 pts。裸流按访问单元序号赋 pts，固件按显示顺序归还缓冲，
+带 B 帧时 `重排` 大于零属于正常现象；`重复`、`缺失`、`未知` 均为零才通过。
+`--serial` 每送入一帧都等待一帧输出后再送入下一帧，`--feed-delay MS` 给相邻两次送入留出
+最小间隔；它们用于检查固件按输入缓冲记录的时间戳映射。输入缓冲只在访问单元含 H.264
+IDR 或 HEVC IRAP NAL 时标 KEY_FRAME。
 
 输入必须是裸 Annex-B 码流（`.264`、`.265`），容器文件先在主机上解出裸码流：
 `ffmpeg -i clip.mp4 -c:v copy -f h264 clip.264`。shell 域里 `MediaExtractor` 无法解析
 `/data/local/tmp` 与 `/sdcard` 上的 MP4：extractor 服务无法跨域读取这些标签。
 
-码流按起始码切分访问单元，切分以 NAL 头为边界，末尾的 NAL 单独成帧：把最后两个
-VCL NAL 合并为一个访问单元时，固件从一个输入缓冲里解出两帧，两帧携带同一个时间戳，
-组件按 bitstreamId 找回 work 时第二帧无法命中，报告 `C2_CORRUPTED`。
+码流按起始码切分访问单元：同一图像的多个 slice 合并成一个访问单元，参数集与
+AUD/SEI 等非 VCL NAL 归入下一帧，末尾的 NAL 单独成帧。把多个 slice 拆成多帧会让
+固件拆出重复时间戳；把最后两个 VCL NAL 合并为一个访问单元时，固件从一个输入缓冲里
+解出两帧，组件按 bitstreamId 找回 work 时第二帧无法命中，报告 `C2_CORRUPTED`。
 
 产物是每帧一份 `width*height` 的 Y 平面，用 `--layout y` 与 ffmpeg 的软件解码比对：
 
 ```bash
-ffmpeg -y -f lavfi -i testsrc2=size=1920x1080:rate=30 -frames:v 60 \
-  -pix_fmt yuv420p -g 30 -bf 0 -c:v libx264 -profile:v main -f h264 \
-  .tmp/venus-clips/h264-1080p-nob.264
-adb push .tmp/venus-clips/h264-1080p-nob.264 /data/local/tmp/
+python3 tools/host/qcom/dby-w09/venus-test-clips.py --output .tmp/venus-clips \
+  --with-1080p
+adb push .tmp/venus-clips/h264-1080p.264 /data/local/tmp/
+adb shell /data/local/tmp/codec2-probe --codec c2.v4l2.avc.decoder \
+  --input /data/local/tmp/h264-1080p.264 --width 1920 --height 1080 \
+  --dump /data/local/tmp/frames.y
 adb pull /data/local/tmp/frames.y
-ffmpeg -i .tmp/venus-clips/h264-1080p-nob.264 -pix_fmt yuv420p -f rawvideo sw.yuv
+ffmpeg -i .tmp/venus-clips/h264-1080p.264 -pix_fmt yuv420p -f rawvideo sw.yuv
 python3 tools/host/qcom/dby-w09/venus-compare-nv12.py --layout y \
   --device frames.y --reference sw.yuv --width 1920 --height 1080
 ```
 
-码流同样需为无 B 帧码流（x264 加 `-bf 0`）。帧序由 `MediaCodec` 的显示顺序决定，与
-`venus-drain` 直接操作 `/dev/video` 的通道无关。
+带 B 帧的码流同样逐帧比对，落盘顺序是 `MediaCodec` 的显示顺序，与 `venus-drain`
+直接操作 `/dev/video` 的通道一致。
 
 ## airoha-probe
 
@@ -291,17 +303,22 @@ adb shell /data/local/tmp/airoha-probe
 下发固件），2 表示用法错误、电源控制节点打开或 ioctl 失败，或串口节点打开失败。
 `--rtscts` 打开硬件流控，用于排除 CTS 持续无效导致的发送侧停滞。
 
-实测（2026-12-06）：DCXO 类型 `1`，115200 接收到 100 字节引导阶段日志，末行 `System halt!`；
+实测（2026-12-06）：DCXO 类型 `1`，115200 接收到 100 字节日志尾段，末行 `System halt!`；
 230400 与 9600 均无字节，退出码 1。
+
+2026-12-16 先打开 tty 再上电的完整记录显示，这 100 字节是 BROM 第二次输出的尾部，第一段
+以 `Boot failed, reset ...` 结束，随后复位并停在 `System halt!`。当前自编引导环境下 BROM
+读取 flash 失败，DA 的 RDID 也返回三个 `0x0000`；原厂系统上 GNSS 可以定位。退出码 1 只能说明没有收到 NMEA，需结合完整日志区分
+固件、flash 读取与引导链问题。
 
 `adb root` 之后 shell 域为 permissive 的 `su`，新节点与串口无需额外 SELinux 策略。
 
 ## airoha-download
 
-把 AG3335 的引导程序、固件与配置经 SE0 串口下发给芯片。芯片 flash 中仅有 bootloader 时，
-通电后串口仅输出引导阶段日志，末行 `System halt!`，等待主机接管；本工具按其升级文档的
-时序握手、关闭看门狗、送入 DA、跳转 DA、与 DA 同步，再按 4 KiB 分块写入三段镜像，最后断开连接，由
-芯片复位。
+把 AG3335 的引导程序、固件与配置经 SE0 串口下发给芯片。原厂守护进程在升级流程中经 BROM
+握手、送入 DA，再按 DA 报告执行擦除与写入；当前设备通电后 BROM 打印 `Boot failed, reset ...`
+与 `System halt!`，未进入引导器。本工具按升级文档的时序握手、关闭看门狗、送入 DA、跳转 DA、
+与 DA 同步，再按 4 KiB 分块写入三段镜像，最后断开连接，由芯片复位。
 
 ```bash
 aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static \
@@ -336,10 +353,19 @@ adb shell /data/local/tmp/airoha-download --dir /data/local/tmp/airoha
 
 工具先经 `/dev/airoha_gps` 断电后重新上电，并使用 `0xc0ad`、`0xc0ae` 两个 ioctl 控制电源与唤醒
 线；芯片已由别处供电时使用 `--no-power` 省略这一步。握手阶段固定 115200，与 DA 同步之后改用
-`--download-baud` 的取值，仅接受 115200 与 921600，缺省 921600。退出码 0 表示流程执行完毕，
-写入范围由 `--no-write` 与 `--bootloader-only` 决定；1 表示芯片上报的 flash 基址与预期存在
-差异、某条命令失败或文件读取失败；2 表示用法错误。
+`--download-baud` 的取值，仅接受 115200 与 921600，缺省 921600。DA 同步按原厂 `anld` 的
+`syncWithDA` 状态机：远端依次发 `C0`/`0C`/`3F`/`F3`，主机依次回 `3F`/`F3`/`C0`/`0C`，远端再补
+`5A`；随后完成 `5A`/`69` 与 `C0` 的换速交互。`--no-write` 打印 flash 报告，若 DA 只返回 10 字节
+（三个 flash ID 加 `0x00000CAC`，说明 DA 未识别 flash），工具打印告警并保留其余流程。退出码 0
+表示流程执行完毕，写入范围由 `--no-write` 与 `--bootloader-only` 决定；1 表示芯片上报的 flash
+基址与预期存在差异、某条命令失败或文件读取失败；2 表示用法错误。
 
 `--format` 会整片擦除 0x08000000 起的 4 MiB，分区表随之消失，之后需要另行写入
 `partition_table.bin`。整片擦除仅在无法确认 flash 内容可信度时使用，常规重写使用缺省的按段
 写入。
+
+实测（2026-12-16）：握手、送 DA、跳转、同步与换速通过；DA 侧三个 flash ID 均为 `0x0000`，
+`--no-write` 回报 10 字节 `0000 0000 0000 0000 0cac` 并告警；`--bootloader-only` 的镜像头被 DA
+以 `A5` 状态码拒绝。向 DA 注入诊断代码确认 SPI 控制器发送链路正常，状态寄存器、RDID、复位
+后的 RDID 与映射内存 `0x08003000` 均读到全零。完整上电日志在 `Boot failed, reset ...` 后
+重复一次并以 `System halt!` 结束；原厂系统上 GNSS 可以定位，后续对照原厂引导链与供电配置。

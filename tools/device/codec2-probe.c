@@ -179,8 +179,19 @@ static bool nal_is_pps(const uint8_t *nal, size_t size, bool hevc) {
     return (hevc ? (nal[0] >> 1) & 0x3f : nal[0] & 0x1f) == (hevc ? 34 : 8);
 }
 
-// 按起始码切分访问单元：SPS、PPS、SEI 等非 VCL NAL 归到下一帧开头，连续两个 VCL NAL
-// 之间切分。每个访问单元都保留起始码。
+// 本 NAL 是否开始一张新图像。多 slice 帧的后续 slice 留在同一个访问单元，否则固件
+// 会把每个 slice 当作一帧，一个输入缓冲多次使用同一时间戳。
+// H.264 的 first_mb_in_slice 为 0 时 ue(v) 编码为单比特 1，即 NAL 头后首字节最高位；
+// HEVC 的 slice header 首比特为 first_slice_segment_in_pic_flag。
+static bool nal_starts_picture(const uint8_t *nal, size_t size, bool hevc) {
+    if (hevc) {
+        return size > 2 && (nal[2] & 0x80) != 0;
+    }
+    return size > 1 && (nal[1] & 0x80) != 0;
+}
+
+// 按起始码切分访问单元：已有 VCL 的访问单元遇到非 VCL NAL（参数集、SEI、AUD 等）
+// 或新图像的首个 slice 时切开。每个访问单元都保留起始码。
 static struct access_unit *split_access_units(const uint8_t *data, size_t size, bool hevc,
                                               size_t *count) {
     struct access_unit *units = malloc(sizeof(*units) * (size / 8 + 16));
@@ -204,9 +215,12 @@ static struct access_unit *split_access_units(const uint8_t *data, size_t size, 
             continue;
         }
         if (have_nal) {
-            bool vcl = nal_is_vcl(data + nal_start, pos - nal_start, hevc);
-            if (vcl && cur_has_vcl) {
-                // 两个 VCL 之间切分：当前访问单元到此为止
+            size_t length = pos - nal_start;
+            const uint8_t *nal = data + nal_start;
+            bool vcl = nal_is_vcl(nal, length, hevc);
+            bool boundary = cur_has_vcl &&
+                            (!vcl || nal_starts_picture(nal, length, hevc));
+            if (boundary) {
                 units[*count].data = data + cur_start;
                 units[*count].size = nal_code - cur_start;
                 ++*count;
@@ -225,24 +239,64 @@ static struct access_unit *split_access_units(const uint8_t *data, size_t size, 
         started = true;
         pos = nal_start;
     }
-    // 末尾的 NAL 尚未被任何后续起始码界定成「已结束的 NAL」。若它就是 VCL，而当前
-    // 访问单元已经含有 VCL，就在这里切分：否则最后两个 VCL NAL 会被当成一个访问单元
-    // 送进组件，固件从一个输入缓冲里解出两帧，两帧带同一个时间戳（固件按输入缓冲回
-    // 填时间戳，这是正确行为），组件按 bitstreamId 找回 work 时第二帧无法命中，报
-    // C2_CORRUPTED。venus-notes 早期把这个现象记成固件的时间戳重复，根源即在此处。
     if (started) {
-        if (cur_has_vcl && have_nal &&
-            nal_is_vcl(data + nal_start, size - nal_start, hevc)) {
+        size_t length = size - nal_start;
+        const uint8_t *nal = data + nal_start;
+        bool vcl = nal_is_vcl(nal, length, hevc);
+        if (!have_nal) {
+            cur_start = nal_code;
+            have_nal = true;
+        } else if (cur_has_vcl && vcl && nal_starts_picture(nal, length, hevc)) {
             units[*count].data = data + cur_start;
             units[*count].size = nal_code - cur_start;
             ++*count;
             cur_start = nal_code;
+            cur_has_vcl = false;
         }
-        units[*count].data = data + cur_start;
-        units[*count].size = size - cur_start;
-        ++*count;
+        if (vcl) {
+            cur_has_vcl = true;
+        }
     }
+    if (!have_nal) {
+        return units;
+    }
+    // 末尾只有非 VCL NAL 时并回上一帧，不产生只有参数集的空帧。
+    if (!cur_has_vcl && *count > 0) {
+        size_t previous = (size_t)(units[*count - 1].data - data);
+        units[*count - 1].size = size - previous;
+        return units;
+    }
+    units[*count].data = data + cur_start;
+    units[*count].size = size - cur_start;
+    ++*count;
     return units;
+}
+
+// 同步样本：H.264 的 IDR slice 与 HEVC 的 IRAP（BLA/IDR/CRA，NAL 类型 16..23）。
+// 只有这些帧可以作为随机访问点交给解码器，输入缓冲的 KEY_FRAME 标记按它设置。
+static bool nal_is_sync(const uint8_t *nal, size_t size, bool hevc) {
+    if (size == 0) {
+        return false;
+    }
+    unsigned type = hevc ? (nal[0] >> 1) & 0x3f : nal[0] & 0x1f;
+    return hevc ? type >= 16 && type <= 23 : type == 5;
+}
+
+static bool unit_is_keyframe(const struct access_unit *unit, bool hevc) {
+    size_t pos = 0;
+    while (pos + 3 <= unit->size) {
+        size_t code = start_code(unit->data + pos, unit->size - pos);
+        if (code == 0) {
+            ++pos;
+            continue;
+        }
+        size_t nal = pos + code;
+        if (nal < unit->size && nal_is_sync(unit->data + nal, unit->size - nal, hevc)) {
+            return true;
+        }
+        pos = nal;
+    }
+    return false;
 }
 
 // 从码流里提取第一份 SPS 与 PPS 作为 csd-0 与 csd-1，MediaCodec 依靠它们解析参数集。
@@ -392,11 +446,17 @@ static int decode(const struct options *opt) {
     size_t next = 0;
     bool input_eos = false;
     bool output_eos = false;
+    uint8_t *seen = calloc(units, 1);
+    if (seen == NULL) {
+        fprintf(stderr, "分配时间戳表失败\n");
+        return EXIT_FAILURE;
+    }
     int64_t decoded = 0;
     int64_t first_pts = -1;
     int64_t last_pts = -1;
     int64_t repeated = 0;
-    int64_t backwards = 0;
+    int64_t reordered = 0;
+    int64_t unknown = 0;
     int64_t prev_pts = -1;
     bool timed_out = false;
     int64_t last_feed_ms = 0;
@@ -432,9 +492,11 @@ static int decode(const struct options *opt) {
                     return EXIT_FAILURE;
                 }
                 memcpy(target, unit[next].data, unit[next].size);
+                int input_flags =
+                        unit_is_keyframe(&unit[next], hevc) ? AMEDIACODEC_BUFFER_FLAG_KEY_FRAME : 0;
                 if (AMediaCodec_queueInputBuffer(codec, (size_t)index, 0, unit[next].size,
                                                  (uint64_t)next * FRAME_INTERVAL_US,
-                                                 AMEDIACODEC_BUFFER_FLAG_KEY_FRAME) != AMEDIA_OK) {
+                                                 input_flags) != AMEDIA_OK) {
                     fprintf(stderr, "送入第 %zu 帧失败\n", next);
                     output_eos = true;
                 }
@@ -496,10 +558,22 @@ static int decode(const struct options *opt) {
                     dump_y(&geometry, pixels + offset,
                            length > offset ? length - offset : 0, dump);
                 }
-                // 时间戳应与送入时的 pts 逐一对应；同一 pts 出现两帧就说明后来者
-                // 带上了已用过的编号，组件按 bitstreamId 找回 work 时会失败。
-                if (prev_pts >= 0 && info.presentationTimeUs == prev_pts) ++repeated;
-                if (prev_pts >= 0 && info.presentationTimeUs < prev_pts) ++backwards;
+                // 时间戳应与送入时的 pts 一一对应：重复说明组件按 bitstreamId 找回
+                // work 时用错了调用方；缺失说明有一帧被丢。含 B 帧时固件按显示顺序
+                // 归还缓冲，而裸流的 pts 按解码顺序编号，输出次序重排属于正常现象。
+                if (info.presentationTimeUs >= 0 &&
+                    info.presentationTimeUs % FRAME_INTERVAL_US == 0 &&
+                    (uint64_t)(info.presentationTimeUs / FRAME_INTERVAL_US) < units) {
+                    size_t frame = (size_t)(info.presentationTimeUs / FRAME_INTERVAL_US);
+                    if (seen[frame]) {
+                        ++repeated;
+                    } else {
+                        seen[frame] = 1;
+                    }
+                } else {
+                    ++unknown;
+                }
+                if (prev_pts >= 0 && info.presentationTimeUs < prev_pts) ++reordered;
                 prev_pts = info.presentationTimeUs;
                 ++decoded;
             }
@@ -522,9 +596,18 @@ static int decode(const struct options *opt) {
     free(unit);
     free(data);
 
+    int64_t missing = 0;
+    if (opt->frames == 0) {
+        for (size_t i = 0; i < next; ++i) {
+            if (!seen[i]) {
+                ++missing;
+            }
+        }
+    }
+    free(seen);
     printf("结果\t帧数=%" PRId64 "\t首帧 pts=%" PRId64 "\t末帧 pts=%" PRId64
-           "\t重复=%" PRId64 "\t倒退=%" PRId64 "\n",
-           decoded, first_pts, last_pts, repeated, backwards);
+           "\t重复=%" PRId64 "\t缺失=%" PRId64 "\t重排=%" PRId64 "\t未知=%" PRId64 "\n",
+           decoded, first_pts, last_pts, repeated, missing, reordered, unknown);
     if (stop_status != AMEDIA_OK) {
         fprintf(stderr, "停止组件失败，media_status_t=%d\n", (int)stop_status);
     }
@@ -532,7 +615,11 @@ static int decode(const struct options *opt) {
         fprintf(stderr, "没有收到任何解码帧\n");
         return EXIT_FAILURE;
     }
-    if (repeated != 0 || backwards != 0 || timed_out) {
+    if (repeated != 0 || missing != 0 || unknown != 0 || timed_out) {
+        return EXIT_FAILURE;
+    }
+    if (opt->frames == 0 && next < units) {
+        fprintf(stderr, "只送入 %zu/%zu 帧\n", next, units);
         return EXIT_FAILURE;
     }
     return stop_status == AMEDIA_OK ? EXIT_SUCCESS : EXIT_FAILURE;

@@ -4,10 +4,12 @@
 
 产物是裸码流：H.264 与 HEVC 用 Annex-B 起始码分帧，VP9 用 IVF（帧表写明每帧长度），
 供 venus-drain 逐帧喂入。各段都是同一段合成画面编码而来，帧数在编码日志里可以核对；
-缺省产出三路 720p，加 --with-1080p 追加一路 1080p 的 H.264 码流。
+缺省产出三路 720p（含 B 帧），加 --with-1080p 追加一路 1080p 的 H.264 码流，
+加 --with-special 追加多 slice、AUD、隔行 MBAFF 与 HEVC 开放 GOP 码流。
 
     python3 tools/host/qcom/dby-w09/venus-test-clips.py --output .tmp/venus-clips
     python3 tools/host/qcom/dby-w09/venus-test-clips.py --output .tmp/venus-clips --with-1080p
+    python3 tools/host/qcom/dby-w09/venus-test-clips.py --output .tmp/venus-clips --with-special
 
 依赖宿主机的 ffmpeg（libx264、libx265、libvpx-vp9）。
 """
@@ -39,6 +41,11 @@ def main() -> None:
         "--with-1080p",
         action="store_true",
         help="追加生成 1080p 的 h264-1080p.264，供 venus-suite.sh 使用",
+    )
+    parser.add_argument(
+        "--with-special",
+        action="store_true",
+        help="追加多 slice、AUD、隔行 MBAFF 与 HEVC 开放 GOP 码流",
     )
     args = parser.parse_args()
 
@@ -109,9 +116,120 @@ def main() -> None:
         ]
     )
 
+    if args.with_special:
+        run(
+            [
+                "ffmpeg",
+                "-y",
+                *source(WIDTH, HEIGHT),
+                *common,
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "main",
+                "-x264-params",
+                "slices=4",
+                "-f",
+                "h264",
+                str(output / "h264-slices.264"),
+            ]
+        )
+        run(
+            [
+                "ffmpeg",
+                "-y",
+                *source(WIDTH, HEIGHT),
+                *common,
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "main",
+                "-x264-params",
+                "aud=1:bframes=2",
+                "-f",
+                "h264",
+                str(output / "h264-aud.264"),
+            ]
+        )
+        run(
+            [
+                "ffmpeg",
+                "-y",
+                *source(WIDTH, HEIGHT),
+                *common,
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "high",
+                "-flags",
+                "+ildct+ilme",
+                "-x264-params",
+                "tff=1:bframes=2",
+                "-f",
+                "h264",
+                str(output / "h264-interlaced.264"),
+            ]
+        )
+        run(
+            [
+                "ffmpeg",
+                "-y",
+                *source(WIDTH, HEIGHT),
+                *common,
+                "-c:v",
+                "libx264",
+                "-profile:v",
+                "main",
+                "-x264-params",
+                "open-gop=1:keyint=30:min-keyint=30:bframes=3",
+                "-f",
+                "h264",
+                str(output / "h264-opengop.264"),
+            ]
+        )
+        run(
+            [
+                "ffmpeg",
+                "-y",
+                *source(WIDTH, HEIGHT),
+                *common,
+                "-c:v",
+                "libx265",
+                "-x265-params",
+                "log-level=error:slices=4",
+                "-f",
+                "hevc",
+                str(output / "hevc-slices.265"),
+            ]
+        )
+        run(
+            [
+                "ffmpeg",
+                "-y",
+                *source(WIDTH, HEIGHT),
+                *common,
+                "-c:v",
+                "libx265",
+                "-x265-params",
+                "log-level=error:keyint=30:min-keyint=30:open-gop=1:bframes=4",
+                "-f",
+                "hevc",
+                str(output / "hevc-opengop.265"),
+            ]
+        )
+
     names = ["h264.264", "hevc.265", "vp9.ivf"]
     if args.with_1080p:
         names.append("h264-1080p.264")
+    if args.with_special:
+        names += [
+            "h264-slices.264",
+            "h264-aud.264",
+            "h264-interlaced.264",
+            "h264-opengop.264",
+            "hevc-slices.265",
+            "hevc-opengop.265",
+        ]
     for name in names:
         path = output / name
         print(f"{name:16} {path.stat().st_size:>9} 字节")

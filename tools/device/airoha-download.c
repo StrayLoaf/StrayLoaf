@@ -376,14 +376,27 @@ struct flash_info {
 	uint32_t size;
 };
 
+/* 按字节读到空闲，首字节最多等 2 秒，后续字节间隔超过 200 ms 视为结束 */
+static size_t read_report(unsigned char *buf, size_t cap)
+{
+	size_t got = 0;
+
+	while (got < cap && read_exact(buf + got, 1, got ? 200 : 2000))
+		got++;
+	return got;
+}
+
 /*
- * 与 DA 同步并读取 flash 报告。同步末尾的 5A C0 让 DA 切到下载波特率；切换之前，
- * 两端的交互都保持在 115200。
+ * 与 DA 同步并读取 flash 报告。同步序列末字节的 5A 让 DA 准备切到下载波特率，
+ * 主机等待 100 ms 后换速，再以 0xC0 探测 DA 的同步应答。
  */
+
 static void sync_da(struct flash_info *info)
 {
-	unsigned char b[18];
-	unsigned char want;
+	unsigned char b[32];
+	unsigned char want, got;
+	size_t len;
+	bool synced = false;
 
 	printf("== 与 DA 同步\n");
 	want = 0x0c;
@@ -398,53 +411,75 @@ static void sync_da(struct flash_info *info)
 	send_u8(0xc0);
 	if (!expect(&want, 1, 2000, "同步 0xc0"))
 		exit(1);
-	want = 0x69;
+	/* 以下字节序列按原厂 anld 的 syncWithDA 状态机 */
 	send_u8(0x0c);
 	send_u8(0x00);
-	if (!expect((unsigned char *)"\x5a\x69", 2, 2000, "同步 0x0c00"))
+	want = 0x5a;
+	if (!expect(&want, 1, 2000, "同步 0x5a"))
 		exit(1);
-	if (!expect(&want, 1, 2000, "同步 0x0c00 尾"))
+	want = 0x69;
+	if (!expect(&want, 1, 2000, "同步 0x69 第一帧"))
 		exit(1);
 	send_u8(0x5a);
 	send_u8(0x00);
 	if (!expect(&want, 1, 2000, "同步 0x5a00"))
 		exit(1);
 	send_u8(0x5a);
-	if (!expect(&want, 1, 2000, "同步 0x5a"))
+	if (!expect(&want, 1, 2000, "同步 0x5a 第一帧"))
 		exit(1);
+	send_u8(0x5a);
 	/*
-	 * 5A C0 之后 DA 切到下载波特率：文档里可选 115200 与 921600，原始实现默认
-	 * 921600。两个字节仍按 115200 发出，随后主机换速再等待 DA 的 0xC0。
+	 * 最后这个 5A 让 DA 切换波特率；原厂先等 100 ms 再改主机 tty，
+	 * 随后用 0xC0 探测 DA 在新速率上的同步应答。
 	 */
-	send_u8(0x5a);
-	send_u8(0xc0);
-	usleep(50000);
+	usleep(100000);
 	set_baud(download_baud);
-	tcflush(tty_fd, TCIFLUSH);
-	usleep(50000);
-	want = 0xc0;
-	if (!expect(&want, 1, 3000, "同步换速"))
+	for (int i = 0; i < 20; i++) {
+		send_u8(0xc0);
+		if (read_exact(&got, 1, 500) && got == 0xc0) {
+			synced = true;
+			break;
+		}
+		printf("  等待 DA 换速应答（%d）\n", i + 1);
+	}
+	if (!synced) {
+		fprintf(stderr, "同步换速: DA 没有回 0xC0\n");
+		exit(1);
+	}
+	send_u8(0x5a);
+	want = 0x5a;
+	if (!expect(&want, 1, 2000, "同步 0x5a 回显"))
+		exit(1);
+	want = 0x69;
+	if (!expect(&want, 1, 2000, "同步 0x69 重同步"))
 		exit(1);
 	send_u8(0x5a);
-	if (!expect((unsigned char *)"\x5a\x69", 2, 2000, "同步报告"))
+	len = read_report(b, sizeof(b));
+	if (len < 2 || b[len - 1] != 0x5a) {
+		fprintf(stderr, "同步: flash 报告不完整（收到 %zu 字节）\n", len);
 		exit(1);
-	send_u8(0x5a);
-	if (!read_exact(b, sizeof(b), 2000)) {
-		fprintf(stderr, "同步: 没有收到 flash 报告\n");
+	}
+	len--;
+	if (len != 18 && len != 10) {
+		fprintf(stderr, "同步: flash 报告长度异常（%zu 字节）\n", len);
 		exit(1);
 	}
 	info->manufacturer = get_be16(b);
 	info->device1 = get_be16(b + 2);
 	info->device2 = get_be16(b + 4);
 	info->mount = get_be32(b + 6);
-	info->base = get_be32(b + 10);
-	info->size = get_be32(b + 14);
+	if (len == 18) {
+		info->base = get_be32(b + 10);
+		info->size = get_be32(b + 14);
+	} else {
+		/* DA 读 flash ID 失败时只回三个 ID 与 0xCAC */
+		info->base = 0;
+		info->size = 0;
+		fprintf(stderr, "警告: DA 未识别 flash，报告只有 10 字节\n");
+	}
 	printf("   flash: 厂商 %04x，设备 %04x/%04x，挂载 %08x，基址 %08x，容量 %08x\n",
 	       info->manufacturer, info->device1, info->device2, info->mount, info->base,
 	       info->size);
-	want = 0x5a;
-	if (!expect(&want, 1, 2000, "flash 报告尾"))
-		exit(1);
 	send_u8(0x5a);
 }
 

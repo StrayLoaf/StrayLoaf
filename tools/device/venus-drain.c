@@ -222,8 +222,24 @@ static bool nal_is_vcl(const uint8_t *nal, size_t len, int hevc)
 }
 
 /*
- * Annex-B 切访问单元：SPS、PPS、SEI 等非 VCL NAL 归到下一帧开头，连续两个 VCL NAL
- * 之间切开。这样每帧都是「参数集 + 一个 slice」，与固件按帧解析的输入一致。
+ * 本 NAL 是否开始一张新图像。多 slice 帧的后续 slice 不能切开，否则固件会把每个
+ * slice 当作一帧，输入时间戳重复并产生大量错误帧。
+ *
+ * H.264 的 slice header 以 ue(v) first_mb_in_slice 开头，值为 0 的编码是单比特 1，
+ * 也就是 NAL 头后首字节最高位；HEVC 的 slice header 首比特是
+ * first_slice_segment_in_pic_flag。两者都能在不解码 RBSP 的情况下读到。
+ */
+static bool nal_starts_picture(const uint8_t *nal, size_t len, int hevc)
+{
+	if (hevc)
+		return len > 2 && (nal[2] & 0x80);
+	return len > 1 && (nal[1] & 0x80);
+}
+
+/*
+ * Annex-B 切访问单元：已有 VCL 的访问单元遇到非 VCL NAL（参数集、SEI、AUD 等）
+ * 或新图像的首个 slice 时切开，同一张图像的后续 slice 留在同一帧。每帧都保留
+ * 起始码，固件按帧解析的输入因此完整。
  */
 static void annexb_frames(struct clip *clip, int hevc)
 {
@@ -248,12 +264,16 @@ static void annexb_frames(struct clip *clip, int hevc)
 		 * 就是因此从来没被解析过）。
 		 */
 		if (started) {
-			bool vcl = nal_is_vcl(clip->data + nal_start, pos - nal_start, hevc);
+			size_t len = pos - nal_start;
+			const uint8_t *nal = clip->data + nal_start;
+			bool vcl = nal_is_vcl(nal, len, hevc);
+			bool boundary = cur_has_vcl &&
+				(!vcl || nal_starts_picture(nal, len, hevc));
 
 			if (!have_cur) {
 				cur_start = nal_code;
 				have_cur = true;
-			} else if (vcl && cur_has_vcl) {
+			} else if (boundary) {
 				clip_push(clip, cur_start, nal_code - cur_start);
 				cur_start = nal_code;
 				cur_has_vcl = false;
@@ -267,14 +287,32 @@ static void annexb_frames(struct clip *clip, int hevc)
 		started = true;
 	}
 
-	/* 末尾的 NAL 还没被任何后续起始码界定：若是新的 VCL NAL，它自成最后一帧 */
-	if (have_cur && nal_is_vcl(clip->data + nal_start, clip->size - nal_start, hevc) &&
-	    cur_has_vcl) {
-		clip_push(clip, cur_start, nal_code - cur_start);
-		cur_start = nal_code;
+	if (started) {
+		size_t len = clip->size - nal_start;
+		const uint8_t *nal = clip->data + nal_start;
+		bool vcl = nal_is_vcl(nal, len, hevc);
+
+		if (!have_cur) {
+			cur_start = nal_code;
+			have_cur = true;
+		} else if (cur_has_vcl && vcl && nal_starts_picture(nal, len, hevc)) {
+			clip_push(clip, cur_start, nal_code - cur_start);
+			cur_start = nal_code;
+			cur_has_vcl = false;
+		}
+		if (vcl)
+			cur_has_vcl = true;
 	}
-	if (have_cur)
-		clip_push(clip, cur_start, clip->size - cur_start);
+	if (!have_cur)
+		return;
+
+	/* 末尾只有非 VCL NAL 时并回上一帧，不产生只有参数集的空帧 */
+	if (!cur_has_vcl && clip->count > 0) {
+		clip->frames[clip->count - 1].len =
+			clip->size - (size_t)(clip->frames[clip->count - 1].data - clip->data);
+		return;
+	}
+	clip_push(clip, cur_start, clip->size - cur_start);
 }
 
 /*
@@ -771,9 +809,22 @@ static void configure_capture(int fd, struct queue *cap)
 	unsigned int width = 0;
 	unsigned int height = 0;
 	unsigned int count;
+	struct v4l2_selection crop = {
+		.type = V4L2_BUF_TYPE_VIDEO_OUTPUT,
+		.target = V4L2_SEL_TGT_CROP,
+	};
+	struct v4l2_selection visible = {
+		.type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
+		.target = V4L2_SEL_TGT_COMPOSE,
+	};
 
 	get_capture_format(fd, &width, &height);
-	printf("SOURCE_CHANGE：CAPTURE %ux%u\n", width, height);
+	printf("SOURCE_CHANGE：CAPTURE %ux%u", width, height);
+	if (xioctl(fd, VIDIOC_G_SELECTION, &crop) == 0)
+		printf("，OUTPUT 裁剪 %ux%u", crop.r.width, crop.r.height);
+	if (xioctl(fd, VIDIOC_G_SELECTION, &visible) == 0)
+		printf("，可见区域 %ux%u", visible.r.width, visible.r.height);
+	printf("\n");
 
 	queue_release(fd, cap_type, cap);
 	set_format(fd, cap_type, V4L2_PIX_FMT_NV12, &width, &height);

@@ -18,8 +18,9 @@ width*height 的 yuv420p。两张 Y 平面的前 width*height 字节逐行对应
 参考帧由 ffmpeg 解码同一份码流得到：
     ffmpeg -i clip.264 -pix_fmt yuv420p -f rawvideo sw.yuv
 
-码流不得包含 B 帧（x264 加 `-bf 0`）：固件按显示顺序归还缓冲，有 B 帧时设备侧
-帧序与解码顺序不同，逐帧比对会错位。
+固件按显示顺序归还解码帧，带 B 帧时设备侧落盘顺序与解码顺序不同，与 ffmpeg 的
+显示顺序输出仍逐帧对应；码流含多 slice 时访问单元由 tools/device 下的两个工具
+按首个 slice 合并后再送入。
 """
 
 import argparse
