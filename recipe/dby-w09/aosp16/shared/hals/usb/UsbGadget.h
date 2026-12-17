@@ -6,8 +6,7 @@
 // configfs，函数目录与 functionfs 挂载由 usb-gadget.rc 预先建立。
 //
 // 两种函数要分开处理：ffs.* 由用户态进程（adbd、system_server 里的 MtpServer）
-// 写描述符，端点文件出现之后才能绑定 UDC；midi 与 rndis 是内核函数，链接后立刻
-// 可以绑定。
+// 写描述符，端点文件出现之后才能绑定 UDC；其余内核函数链接后立刻可以绑定。
 //
 // 实现侧把 configfs 的写入集中到 writeConfigfs()，UDC 枚举使用
 // std::filesystem 的 error_code 接口。组合表、函数表与超时常量集中在

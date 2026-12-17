@@ -312,8 +312,8 @@ int ssc_wait_event(struct ssc_client *c, struct ssc_event *ev, int timeout_ms)
 			/* 队列已满：先交还已缓存的事件，让调用方及时排空 */
 			return pending_pop(c, ev) == 0 ? 0 : -ENOSPC;
 		}
-		/* 传输层与解码错误（socket 已关闭、报文超长、字段缺失）不再空转，
-		 * 直接返回给调用方；-EAGAIN 表示这条报文与本客户端无关。 */
+		/* 传输层与解码错误（socket 已关闭、SSC 服务重启、报文超长、字段缺失）
+		 * 不再空转，直接返回给调用方；-EAGAIN 表示这条报文与本客户端无关。 */
 		if (ret != 0 && ret != -EAGAIN && ret != -ETIMEDOUT)
 			return ret;
 

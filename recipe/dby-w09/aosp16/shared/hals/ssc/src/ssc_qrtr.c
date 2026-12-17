@@ -2,14 +2,17 @@
  * QRTR 传输层。
  *
  * 服务发现经 QRTR 控制端口：向本节点的 QRTR_PORT_CTRL 发 NEW_LOOKUP，
- * 名字服务用 NEW_SERVER 回答服务所在的节点与端口。查找结果只对本次
- * 连接有效，SSC 重启后端口会变，调用方需要重做查找。
+ * 名字服务用 NEW_SERVER 逐条列出匹配的服务并以零地址结束列表；订阅在
+ * socket 存续期间保持，服务消失或重新出现时名字服务推送 DEL_SERVER 与
+ * NEW_SERVER。查找结果只对本次连接有效，SSC 重启后端口会变，因此通知
+ * 出现即向会话层报告连接中断。
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 #include "ssc_qrtr.h"
 
+#include <endian.h>
 #include <errno.h>
 #include <linux/qrtr.h>
 #include <poll.h>
@@ -18,11 +21,25 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 
 struct ssc_qrtr {
 	int fd;
+	/* 当前连接订阅的 SSC 服务，控制通知按它过滤 */
+	uint32_t watch_service;
+	uint32_t watch_instance;
 };
+
+static int64_t monotonic_ms(void)
+{
+	struct timespec ts;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		abort();
+
+	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 int ssc_qrtr_open(struct ssc_qrtr **out)
 {
@@ -134,6 +151,7 @@ int ssc_qrtr_lookup(struct ssc_qrtr *q, uint32_t service, uint32_t instance,
 	struct qrtr_ctrl_pkt pkt;
 	struct sockaddr_qrtr src, dst;
 	uint32_t local;
+	int64_t deadline;
 	ssize_t n;
 	int ret;
 
@@ -142,9 +160,9 @@ int ssc_qrtr_lookup(struct ssc_qrtr *q, uint32_t service, uint32_t instance,
 		return ret;
 
 	memset(&pkt, 0, sizeof(pkt));
-	pkt.cmd = QRTR_TYPE_NEW_LOOKUP;
-	pkt.server.service = service;
-	pkt.server.instance = instance;
+	pkt.cmd = htole32(QRTR_TYPE_NEW_LOOKUP);
+	pkt.server.service = htole32(service);
+	pkt.server.instance = htole32(instance);
 
 	memset(&dst, 0, sizeof(dst));
 	dst.sq_family = AF_QIPCRTR;
@@ -155,7 +173,15 @@ int ssc_qrtr_lookup(struct ssc_qrtr *q, uint32_t service, uint32_t instance,
 	if (ret)
 		return ret;
 
+	*node = 0;
+	*port = 0;
+	deadline = monotonic_ms() + timeout_ms;
 	for (;;) {
+		int64_t left = deadline - monotonic_ms();
+
+		if (left <= 0)
+			return -ETIMEDOUT;
+
 		/*
 		 * 名字服务可能返回一条比 qrtr_ctrl_pkt 短的报文，结构体先清零，
 		 * 避免上一轮的字段残留到本次应答。
@@ -163,23 +189,34 @@ int ssc_qrtr_lookup(struct ssc_qrtr *q, uint32_t service, uint32_t instance,
 		memset(&pkt, 0, sizeof(pkt));
 		memset(&src, 0, sizeof(src));
 
-		n = recv_datagram(q, &src, &pkt, sizeof(pkt), timeout_ms);
+		n = recv_datagram(q, &src, &pkt, sizeof(pkt), (int)left);
 		if (n < 0)
 			return (int)n;
-		if ((size_t)n < sizeof(pkt.cmd))
+		if (src.sq_port != QRTR_PORT_CTRL || (size_t)n != sizeof(pkt))
 			continue;
-		if (pkt.cmd != QRTR_TYPE_NEW_SERVER)
+		if (le32toh(pkt.cmd) != QRTR_TYPE_NEW_SERVER)
 			continue;
-		if (pkt.server.service != service)
-			continue;
-		if (pkt.server.node == 0 && pkt.server.port == 0) {
-			/* 名字服务用零地址表示服务缺席 */
-			return -ENOENT;
+
+		uint32_t svc = le32toh(pkt.server.service);
+		uint32_t inst = le32toh(pkt.server.instance);
+		uint32_t nid = le32toh(pkt.server.node);
+		uint32_t prt = le32toh(pkt.server.port);
+
+		if (nid == 0 && prt == 0) {
+			/* 零地址是列表结束标记，没有找到匹配服务即缺席 */
+			if (*node == 0 && *port == 0)
+				return -ENOENT;
+			q->watch_service = service;
+			q->watch_instance = instance;
+			return 0;
 		}
 
-		*node = pkt.server.node;
-		*port = pkt.server.port;
-		return 0;
+		if ((service == 0 || svc == service) &&
+		    (instance == 0 || inst == instance) &&
+		    *node == 0 && *port == 0) {
+			*node = nid;
+			*port = prt;
+		}
 	}
 }
 
@@ -200,18 +237,47 @@ ssize_t ssc_qrtr_recv(struct ssc_qrtr *q, uint32_t *node, uint32_t *port,
 		      void *buf, size_t len, int timeout_ms)
 {
 	struct sockaddr_qrtr src;
+	struct qrtr_ctrl_pkt pkt;
+	int64_t deadline = monotonic_ms() + timeout_ms;
 	ssize_t n;
 
-	n = recv_datagram(q, &src, buf, len, timeout_ms);
-	if (n < 0)
-		return n;
+	for (;;) {
+		int64_t left = deadline - monotonic_ms();
+		uint32_t cmd;
 
-	if (node != NULL)
-		*node = src.sq_node;
-	if (port != NULL)
-		*port = src.sq_port;
+		if (left <= 0)
+			return -ETIMEDOUT;
 
-	return n;
+		memset(&src, 0, sizeof(src));
+		n = recv_datagram(q, &src, buf, len, (int)left);
+		if (n < 0)
+			return n;
+
+		if (src.sq_port != QRTR_PORT_CTRL) {
+			if (node != NULL)
+				*node = src.sq_node;
+			if (port != NULL)
+				*port = src.sq_port;
+			return n;
+		}
+
+		/* 名字服务的控制通知不进入 QMI 解码，只观察订阅的 SSC 服务 */
+		if ((size_t)n != sizeof(pkt))
+			continue;
+		memcpy(&pkt, buf, sizeof(pkt));
+		cmd = le32toh(pkt.cmd);
+		if (cmd != QRTR_TYPE_NEW_SERVER && cmd != QRTR_TYPE_DEL_SERVER)
+			continue;
+		if (q->watch_service == 0 ||
+		    le32toh(pkt.server.service) != q->watch_service)
+			continue;
+		if (q->watch_instance != 0 &&
+		    le32toh(pkt.server.instance) != q->watch_instance)
+			continue;
+
+		/* 服务消失或重新出现，旧端口已不可用，交由调用方重建连接 */
+		return -ENOTCONN;
+	}
 }
 
 void ssc_qrtr_close(struct ssc_qrtr *q)

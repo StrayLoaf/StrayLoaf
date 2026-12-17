@@ -6,8 +6,8 @@
 // functionfs 挂载由 usb-gadget.rc 在 on fs 建立，本服务不创建它们。
 //
 // 与 init.usb.configfs.rc 的差别：该文件由属性触发器按固定组合写死链接与 UDC，
-// 每加一种组合就要加一段动作；这里按 GadgetFunction 的位图即时计算，midi、rndis
-// 与两者的 ,adb 组合因此不需要各自的触发器。
+// 每加一种组合就要加一段动作；这里按 GadgetFunction 的位图即时计算，NCM、UVC、
+// Accessory、MIDI 与 RNDIS 及其 ,adb 组合因此不需要各自的触发器。
 //
 // 装配失败时把上一个成功的组合装回去：gadget 停在拆下状态会让设备从主机侧消失，
 // 而 adbd 的 ffs 描述符只在重新打开 ep0 时才写回，没有事件能把设备拉回总线。
@@ -45,8 +45,8 @@ constexpr char kUdcClassDir[] = "/sys/class/udc";
 constexpr char kFfsRoot[] = "/dev/usb-ffs";
 // Google 的通用 VID，GSI 的 init.usb.configfs.rc 与 Pixel 的 gadget HAL 同值。
 constexpr char kVendorId[] = "0x18D1";
-// 配置里最多链接的函数数：MTP/PTP/MIDI/RNDIS 中最多选择一个，再加 ADB。
-// 拆解时按这个上限清理链接，多余的一格写不到时返回 ENOENT。
+// 配置里最多链接的函数数：现有组合最多是 RNDIS + NCM + ADB 三个函数，
+// 清理时按这个上限删除 f1 至 f4；多余的一格写不到时返回 ENOENT。
 constexpr int kMaxFunctions = 4;
 // 框架在 UsbService 里给 setCurrentUsbFunctions 的预算是 2500 ms
 // （SET_USB_FUNCTIONS_TIMEOUT_MS），内部留 500 ms 余量用于回调与拆装。
@@ -75,7 +75,7 @@ constexpr auto kFfsReadyPollInterval = std::chrono::milliseconds(10);
 constexpr auto kMonitorInterval = std::chrono::milliseconds(100);
 
 // 一条函数实例的描述。ffs_prefix 非空的函数由用户态进程写描述符，端点文件出现
-// 之后才能绑定 UDC；midi 与 rndis 是内核函数，链接后立即可绑定。
+// 之后才能绑定 UDC；其余是内核函数，链接后立即可绑定。
 struct FunctionSpec {
     int64_t bit;
     const char* instance;
@@ -84,19 +84,27 @@ struct FunctionSpec {
 };
 
 // 函数表与链接顺序取自 GSI 的 init.usb.configfs.rc 与 Pixel 的 gadget HAL：
-// mtp/ptp 与 midi 在前，adb 在后。链接顺序决定主机看到的接口顺序，宿主侧的
-// 驱动绑定不受影响。
+// mtp/ptp、网络与媒体函数在前，adb 在后。链接顺序决定主机看到的接口顺序，
+// 宿主侧的驱动绑定不受影响。
+//
+// AUDIO_SOURCE 位在 AIDL 中有定义，但 ACK 6.18 没有 f_audio_source 内核函数，
+// 因此不进入函数表；包含该位的组合按 CONFIGURATION_NOT_SUPPORTED 拒绝。
 constexpr FunctionSpec kFunctions[] = {
     {GadgetFunction::MTP, "ffs.mtp", "mtp", 3},
     {GadgetFunction::PTP, "ffs.ptp", "ptp", 3},
     {GadgetFunction::MIDI, "midi.gs5", nullptr, 0},
     {GadgetFunction::RNDIS, "rndis.gs4", nullptr, 0},
+    {GadgetFunction::NCM, "ncm.gs6", nullptr, 0},
+    {GadgetFunction::ACCESSORY, "accessory.gs2", nullptr, 0},
+    {GadgetFunction::UVC, "uvc.gs7", nullptr, 0},
     {GadgetFunction::ADB, "ffs.adb", "adb", 2},
 };
 
 // 每个组合对应的 VID/PID、配置字符串与 OS 描述符开关。PID 沿用 AOSP 设备树与
-// Pixel HAL 的取值，Windows 的 MTP 与 ADB 驱动按这一组识别用途；MIDI 与 RNDIS
-// 不需要 OS 描述符，打开反而多出一段主机必须解析的 BOS。
+// Pixel HAL 的取值，Windows 的 MTP 与 ADB 驱动按这一组识别用途；MIDI、RNDIS、
+// NCM、UVC 与 Accessory 本身不需要 OS 描述符，打开反而多出一段主机必须解析的
+// BOS，只有带 ADB 的组合与 MTP/PTP 打开。RNDIS | NCM 这个双网络组合在 AOSP
+// 中没有分配 PID，本机取 0x4EEF（不带 ADB）与 0x4EF0（带 ADB）。
 struct Combination {
     int64_t functions;
     const char* product;
@@ -114,6 +122,15 @@ constexpr Combination kCombinations[] = {
     {GadgetFunction::MIDI | GadgetFunction::ADB, "0x4EE9", "midi_adb", true},
     {GadgetFunction::RNDIS, "0x4EE3", "rndis", false},
     {GadgetFunction::RNDIS | GadgetFunction::ADB, "0x4EE4", "rndis_adb", true},
+    {GadgetFunction::NCM, "0x4EEB", "ncm", false},
+    {GadgetFunction::NCM | GadgetFunction::ADB, "0x4EEC", "ncm_adb", true},
+    {GadgetFunction::RNDIS | GadgetFunction::NCM, "0x4EEF", "rndis_ncm", false},
+    {GadgetFunction::RNDIS | GadgetFunction::NCM | GadgetFunction::ADB, "0x4EF0",
+     "rndis_ncm_adb", true},
+    {GadgetFunction::ACCESSORY, "0x2D00", "accessory", false},
+    {GadgetFunction::ACCESSORY | GadgetFunction::ADB, "0x2D01", "accessory_adb", true},
+    {GadgetFunction::UVC, "0x4EED", "uvc", false},
+    {GadgetFunction::UVC | GadgetFunction::ADB, "0x4EEE", "uvc_adb", true},
 };
 
 std::string gadgetPath(const std::string& relative) {
@@ -437,7 +454,7 @@ Status UsbGadget::applyFunctions(int64_t functions,
         return Status::ERROR;
     }
 
-    // 只有 ffs 函数需要等待描述符；midi 与 rndis 是内核函数，可以直接绑定
+    // 只有 ffs 函数需要等待描述符；其余内核函数可以直接绑定
     if (functionsHaveFfs(functions) && !endpointsReady(functions, deadline)) {
         LOG(ERROR) << "端点未在超时内就位，放弃绑定";
         return Status::ERROR;

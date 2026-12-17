@@ -68,6 +68,7 @@ int ssc_query(struct ssc_client *c, const char *data_type,
 int ssc_enable(struct ssc_client *c, const struct ssc_uid *uid, int stream_type,
 	       double sample_rate);
 int ssc_disable(struct ssc_client *c, const struct ssc_uid *uid);
+/* SSC 服务重启时返回 -ENOTCONN，调用方需要重建连接。 */
 int ssc_wait_event(struct ssc_client *c, struct ssc_event *ev, int timeout_ms);
 void ssc_event_free(struct ssc_event *ev);
 

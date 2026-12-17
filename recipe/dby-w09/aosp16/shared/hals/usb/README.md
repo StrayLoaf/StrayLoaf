@@ -1,6 +1,6 @@
 # vendor/usb-hal
 
-更新时间：2026-12-15 11:17 +08:00
+更新时间：2026-12-16 17:32 +08:00
 
 DBY-W09 上两个 USB HAL 的源码：端口 HAL（`android.hardware.usb-service.dby`）与
 gadget HAL（`android.hardware.usb.gadget-service.dby`）。两者分成独立进程，分别由
@@ -54,7 +54,8 @@ configfs 骨架、函数实例与 FunctionFS 挂载仍由 `shared/vendor/usb-gad
 ## 支持的组合与 VID/PID
 
 VID 固定为 `0x18D1`。PID、配置字符串与 MS OS 描述符开关沿用 AOSP 设备树与 Pixel
-gadget HAL 的数值，Windows 的 MTP 与 ADB 驱动按这组数值识别用途。
+gadget HAL 的数值，Windows 的 MTP 与 ADB 驱动按这组数值识别用途。`RNDIS|NCM`
+双网络组合在 AOSP 中没有分配 PID，本机取 `0x4EEF`（不带 ADB）与 `0x4EF0`（带 ADB）。
 
 | 功能组合 | PID | 配置字符串 | OS 描述符 |
 |:--|:--|:--|:--|
@@ -67,11 +68,32 @@ gadget HAL 的数值，Windows 的 MTP 与 ADB 驱动按这组数值识别用途
 | MIDI + ADB | `0x4EE9` | `midi_adb` | 开 |
 | RNDIS | `0x4EE3` | `rndis` | 关 |
 | RNDIS + ADB | `0x4EE4` | `rndis_adb` | 开 |
+| NCM | `0x4EEB` | `ncm` | 关 |
+| NCM + ADB | `0x4EEC` | `ncm_adb` | 开 |
+| RNDIS + NCM | `0x4EEF` | `rndis_ncm` | 关 |
+| RNDIS + NCM + ADB | `0x4EF0` | `rndis_ncm_adb` | 开 |
+| Accessory | `0x2D00` | `accessory` | 关 |
+| Accessory + ADB | `0x2D01` | `accessory_adb` | 开 |
+| UVC | `0x4EED` | `uvc` | 关 |
+| UVC + ADB | `0x4EEE` | `uvc_adb` | 开 |
 
 MTP、PTP 与 ADB 经由 FunctionFS 实现，实例分别是 `ffs.mtp`、`ffs.ptp`、`ffs.adb`，
-描述符由 MtpServer 与 adbd 写入；MIDI 与 RNDIS 是内核函数，实例 `midi.gs5` 与
-`rndis.gs4` 链接后即可绑定。MIDI 与 RNDIS 打开 OS 描述符只会让主机多解析一段 BOS。
-位图不在上表之内时，服务回报 `Status::CONFIGURATION_NOT_SUPPORTED`。
+描述符由 MtpServer 与 adbd 写入；MIDI、RNDIS、NCM、Accessory 与 UVC 是内核函数，实例
+`midi.gs5`、`rndis.gs4`、`ncm.gs6`、`accessory.gs2` 与 `uvc.gs7` 链接后即可绑定。
+UVC 的格式与头部链接由 `usb-gadget.rc` 预先建在 configfs 中，框架侧入口由
+`/vendor/build.prop` 的 `ro.usb.uvc.enabled=true` 打开。MIDI、RNDIS、NCM、UVC 与
+Accessory 单独出现时 OS 描述符保持关闭，带 ADB 的组合打开；打开只让主机多解析一段 BOS。
+
+AUDIO_SOURCE 位在 AIDL 中有定义，ACK 6.18 没有 `f_audio_source` 内核函数，HAL 的函数表
+与组合表不包含这一位，请求包含该位的组合回报 `Status::CONFIGURATION_NOT_SUPPORTED`。
+位图不在上表之内时，服务同样回报 `Status::CONFIGURATION_NOT_SUPPORTED`。
+
+`usb-gadget.rc` 还创建其余内核函数的实例，供手工 configfs 使用：`acm.gs8`、`gser.gs9`、
+`obex.gs10`、`ecm.gs11`、`geth.gs12`（ECM subset）、`eem.gs13`、`phonet.gs14`、
+`mass_storage.gs15`、`uac1.gs16`、`uac1_legacy.gs17`、`uac2.gs18`、`midi2.gs19`、
+`hid.gs20`、`printer.gs21`、`tcm.gs22`、`Loopback.gs23` 与 `SourceSink.gs24`。这些函数
+没有 GadgetFunction 位，由用户态按需设置属性并链接。legacy precomposed `g_*` 驱动不在
+内核中开启；USB3 链路与 Type-C 角色切换受设备树限制，保持现状。
 
 ## SELinux 域
 

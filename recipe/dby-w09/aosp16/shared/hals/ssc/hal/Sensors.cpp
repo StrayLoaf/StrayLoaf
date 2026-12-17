@@ -638,6 +638,11 @@ void Sensors::eventLoop() {
         if (ret == -ETIMEDOUT) {
             continue;
         }
+        if (ret == -ENOTCONN) {
+            /* 旧 QRTR 端口随 SDSP 重启失效，进程退出由 init 拉起新实例；
+             * 框架的死亡通知会重新连接并恢复传感器的启用状态。 */
+            LOG(FATAL) << "SSC 服务重启，退出等待 init 重启 sensors HAL";
+        }
         if (ret != 0) {
             LOG(WARNING) << "读取 SSC 事件失败：" << ret;
             usleep(100000);

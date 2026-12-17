@@ -1,6 +1,6 @@
 # vendor/sensors HAL（SSC 客户端）
 
-更新时间：2026-12-15 09:54 +08:00
+更新时间：2026-12-17 18:12 +08:00
 
 DBY-W09 的四路传感器都位于 SDSP（主线里的 SLPI，`0x5c00000`）的 SSC 上。采样与
 融合在固件内完成，HAL 只把 SSC 客户端收到的测量值改写进框架的 Event FMQ。本目录
@@ -12,9 +12,11 @@ DBY-W09 的四路传感器都位于 SDSP（主线里的 SLPI，`0x5c00000`）的
 QRTR 到测量值一共三层，每层各占一个源文件：
 
 - **QRTR**（`src/ssc_qrtr.c`）：`AF_QIPCRTR` 的 `SOCK_DGRAM`。名字服务在
-  `QRTR_PORT_CTRL`，`NEW_LOOKUP` 提问、`NEW_SERVER` 作答，SSC 的服务号 `0x190`、
-  instance `0`。零地址表示服务缺席，此时返回 `ENOENT`。查找结果只对本次连接有效，
-  SSC 重启后端口会变。
+  `QRTR_PORT_CTRL`，`NEW_LOOKUP` 提问、`NEW_SERVER` 列出匹配服务并以零地址结束列表，
+  SSC 的服务号 `0x190`、instance `0`。零地址终点之前没有匹配项表示服务缺席，此时返回
+  `ENOENT`。查找订阅在 socket 存续期间保持，服务消失或重新出现时名字服务推送
+  `DEL_SERVER` 与 `NEW_SERVER`；查找结果只对本次连接有效，这些通知到达即向会话层报告
+  `-ENOTCONN`。
 - **QMI**（`src/ssc_qmi.c`）：只作运输层。控制请求 `0x0020` 携带 protobuf，两条
   指示 `0x0021`、`0x0022` 承载应答与测量值。TLV 布局与 libqmi 的
   `qmi-service-ssc.json` 一致，data 是带 16 位内层长度的数组 TLV。
@@ -23,7 +25,8 @@ QRTR 到测量值一共三层，每层各占一个源文件：
 
 `src/ssc.c` 在三层之上给出会话接口：`ssc_discover()` 发送 SUID 请求询问某个数据
 类型的 uid，`ssc_query()` 再读取属性，`ssc_enable()`、`ssc_disable()` 启停上报，
-`ssc_wait_event()` 把测量值排进队列交给 HAL。消息号由固件固定：SUID 请求
+`ssc_wait_event()` 把测量值排进队列交给 HAL，SSC 服务消失或重新出现时返回
+`-ENOTCONN`。消息号由固件固定：SUID 请求
 512、应答 768，属性请求 1、应答 128，连续上报 513、变化上报 514，停上报 10，
 测量值 1025。
 
@@ -139,6 +142,10 @@ vendor 的 `file_contexts` 时那份分区还在未挂载状态，节点会停�
   服务」。HAL 每秒重试一次、最多 60 次，仍然失败则进程退出；init 按普通服务机制
   重启它。`shutdown critical` 只改变关机阶段的终止行为。60 秒的窗口要覆盖 SLPI
   固件与 hexagonrpcd 的启动时间。
+- **SDSP 重启或退出**：QRTR 查找订阅收到名字服务推送的 `DEL_SERVER` 或 `NEW_SERVER`
+  后，`ssc_qrtr_recv()` 返回 `-ENOTCONN`，`ssc_wait_event()` 把错误交给 HAL 事件循环。
+  HAL 以 `LOG(FATAL)` 退出，由 init 拉起新实例；框架收到 binder 死亡通知后重新连接
+  并恢复传感器的启用状态。hexagonrpcd 在 FastRPC 连接断开后同样由 init 重启。
 - **`sns_reg` 缺失或为空**：固件因此注册失败，`ssc_query()` 对每种数据类型等待
   2 秒后报告超时或 `ENOENT`；四路都没有结果时 HAL 记录「SSC 上没有任何可用传感器」
   并退出。hexagonrpcd 的 `stdio_to_kmsg` 会把固件申请而缺失的路径写进内核日志。
@@ -158,7 +165,7 @@ vendor 的 `file_contexts` 时那份分区还在未挂载状态，节点会停�
 | `hal/main.cpp` | 注册 binder 服务，日志写入 logd |
 | `src/ssc.c`、`src/ssc.h` | 会话层：发现、属性、启停、事件队列、报文解码 |
 | `src/ssc_qmi.c`、`src/ssc_qmi.h` | QMI 消息的构造与解析 |
-| `src/ssc_qrtr.c`、`src/ssc_qrtr.h` | QRTR 的收发与服务发现 |
+| `src/ssc_qrtr.c`、`src/ssc_qrtr.h` | QRTR 的收发、服务发现与重启通知 |
 | `src/ssccli.c` | 命令行探针，打印四路属性或订阅一路读数 |
 | `proto/*.proto` | 信封与传感器报文，派生自 libssc |
 | `third_party/protobuf-c/` | protobuf-c 的运行时源码与头，`BSD-2-Clause` |
