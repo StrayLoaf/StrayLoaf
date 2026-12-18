@@ -1,6 +1,6 @@
 # StrayLoaf
 
-更新时间：2026-12-15 12:49 +08:00
+更新时间：2026-12-18 18:38 +08:00
 
 StrayLoaf 是一套镜像构建工具，按配方为设备产出内核与系统镜像，并把镜像写入设备、在设备上执行检查项。
 
@@ -28,6 +28,7 @@ StrayLoaf 是一套镜像构建工具，按配方为设备产出内核与系统�
 
 - [AOSP 16 QPR2（DBY-W09）](docs/DBY-W09/AOSP16-QPR2.md)：支持情况、使用方法与常见问题
 - [Skyward（DBY-W09）](docs/DBY-W09/skyward.md)：recovery 链的四份分区、复用 ACK 6.18 内核的模块与固件、构建与升级上游
+- [参考分区表（DBY-W09）](docs/DBY-W09/partition-table.md)：六个 LUN 的 GPT 条目、偏移、容量与用途
 
 配方字段 [docs/recipe.md](docs/recipe.md)，
 加工段 [docs/oven.md](docs/oven.md)，
@@ -65,15 +66,17 @@ gloves bake dby-w09/archlinux --answer 'bd-address=02 00 00 00 00 01'
 
 - Python 3.14 与 [uv](https://docs.astral.sh/uv/)
 - 编译：`make`、`clang`、`rustc`、`cargo`、`cargo-ndk`、`aarch64-linux-gnu-gcc`、`ccache`、
-  `depmod`、`dtc`
+  `depmod`、`dtc`、`cmake`、`meson`、`ninja`、`pkg-config`
 - 镜像与打包：`mkimage`、`mkenvimage`、`mkfs.ext4`、`mke2fs`、`debugfs`、`e2fsck`、
   `mkfs.f2fs`、`sload.f2fs`、`mkfs.vfat`、`mtools`、`bsdtar`、`cpio`、`gzip`、`lz4`、
   `zstd`、`erofs-utils`
 - Android：`mkbootimg`、`mkdtboimg`、`avbtool`、`lpmake`、`lpdump`、`e2fsdroid`、`fastboot`、
-  `adb`、`aapt2`、`zipalign`、`apksigner`、`java`
+  `adb`、`aapt2`、`zipalign`、`apksigner`、`java`、`javac`、`d8`、`zip`
 - rootfs：`pacman`、`pacman-key`、`systemctl`、`visudo`
 - 沙箱：`unshare`、`newuidmap`、`newgidmap`、`qemu-aarch64-static`、`xxh128sum`
 - 其他：`git`、`openssl`、`ssh`、`rg`、`edl`（EDL 通道需要）、`aria2`（可选，用于下载）
+
+`camera` 单元构建还用到 `python3` 的 `jinja2`、`ply` 与 `yaml` 模块。
 
 开烤前按配方与阶段核对一遍，缺件一次列全。`aarch64-linux-gnu-gcc` 与 `ccache` 由配方
 声明，其余工具由 `gloves/toolchain.py` 的清单核对。
@@ -122,7 +125,8 @@ StrayLoaf 会写入设备分区并替换系统镜像。刷写过程存在风险�
 视频硬解的 Codec2 组件移植了 gaokun3-dev 的 v4l2_codec2 补丁。
 
 感谢 protobuf-c、liblp、avbtool 与 soong 的项目与维护者。
+感谢 GitHub 用户 [@LCX555666](https://github.com/LCX555666) 在 Type-C 全功能支持与 PD 充电修复上的贡献。
 
 详见 `ACKNOWLEDGEMENTS.md`。
 
-版本：0.0.2
+版本：0.0.3

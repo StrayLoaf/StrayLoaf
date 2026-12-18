@@ -1,6 +1,6 @@
 # 致谢与第三方组件
 
-更新时间：2026-12-15 10:05 +08:00
+更新时间：2026-12-18 18:38 +08:00
 
 下表列出本仓库收有的第三方成果。本项目原创的代码、脚本、文档与配方采用
 `GPL-3.0-or-later`，全文见根目录 `LICENSE`；各组件沿用原有许可证，仓库内随组件保存的
@@ -12,6 +12,8 @@
 | libssc 的协议与报文结构 | `recipe/dby-w09/aosp16/shared/hals/ssc` 的 `proto/` 与 `src/` | `GPL-3.0-or-later` | libssc |
 | AOSP 音频 HAL 默认实现 | `recipe/dby-w09/aosp16/shared/hals/audio` | `Apache-2.0`，见各文件头 | AOSP `hardware/interfaces/audio/aidl/default`，`android-16.0.0_r4` |
 | AOSP 视频 HAL | `recipe/dby-w09/aosp16/shared/hals/video` | 上游 BSD 式许可证，见该目录 `NOTICE` 与 `MODULE_LICENSE_BSD` | AOSP `external/v4l2_codec2`，`android-16.0.0_r4` |
+| libcamera 0.8.0 | `recipe/dby-w09/aosp16/shared/hals/camera/libcamera` | `LGPL-2.1-or-later` 等，各文件按文件头 SPDX 声明，见 `COPYING.rst` 与 `LICENSES/` | libcamera `v0.8.0`（提交 `df8e348`） |
+| 时区边界数据 | `recipe/dby-w09/aosp16/shared/apps/timezone/assets/tzdata.bin` | `ODbL-1.0`，见该目录 `NOTICE` | timezone-boundary-builder 2025b |
 | gaokun3-dev 的 Codec2 补丁 | `recipe/dby-w09/aosp16/shared/hals/video/components`，移植 `0005`、`0006`、`0015` 三条 | `GPL-3.0-or-later`，其中内核补丁为 `GPL-2.0-only` | `gaokun3-dev/gaokun-android` |
 | FFmpeg 7.1（`libavcodec`、`libavformat`、`libswscale`、`libswresample`、`libavutil`） | `tools/video-probe`，构建期从 `.tmp/ffmpeg/src` 获取源码编静态库 | `LGPL-2.1-or-later` | FFmpeg `release/7.1` |
 | 内核补丁与设备树 | `recipe/dby-w09/aosp16/shared/patches`、`recipe/dby-w09/aosp16/shared/dts`、`recipe/dby-w09/archlinux/patches` | `GPL-2.0-only` | Linux 内核、qualcomm-linux |
@@ -26,3 +28,5 @@
 
 各 HAL 的组合许可证与移植补丁的位置见
 `recipe/dby-w09/aosp16/shared/hals/README.md`。
+
+感谢 GitHub 用户 [@LCX555666](https://github.com/LCX555666) 在 Type-C 全功能支持与 PD 充电修复上的贡献。

@@ -1,6 +1,6 @@
 [project]
 name = "strayloaf"
-version = "0.0.2"
+version = "0.0.3"
 description = "设备镜像构建与交付工具"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.14"
@@ -36,6 +36,7 @@ packages = ["gloves", "oven"]
 [tool.ruff]
 line-length = 100
 target-version = "py314"
+extend-exclude = ["recipe/dby-w09/aosp16/shared/hals/camera/libcamera"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
