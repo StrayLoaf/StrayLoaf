@@ -457,6 +457,13 @@ def test_lights_在真实_AOSP_树里编出并落盘(tmp_path: Path, capsys) -> 
         pytest.skip("缺少 rg")
     if not (AOSP / "out/soong/soong.aosp_arm64.variables").is_file():
         pytest.skip(f"AOSP 树没有 lunch 过: {AOSP}")
+    graph = AOSP / soong.SOONG_NINJA
+    if graph.is_file():
+        with graph.open("rb") as handle:
+            handle.seek(max(0, graph.stat().st_size - 4096))
+            tail = handle.read()
+        if not tail.endswith(b"\n") or tail.rstrip().endswith(b"$"):
+            pytest.skip(f"AOSP 树的 ninja 图截断: {graph}")
     if not (SOURCE / "Android.bp").is_file():
         pytest.skip(f"缺少 HAL 源码: {SOURCE}")
 
