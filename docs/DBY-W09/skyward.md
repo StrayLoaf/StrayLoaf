@@ -1,6 +1,6 @@
 # Skyward（DBY-W09）
 
-更新时间：2026-12-15 09:58 +08:00
+更新时间：2026-12-18 18:19 +08:00
 
 Skyward 是使用 Rust 编写的 recovery，仓库为 [kirklin/skyward](https://github.com/kirklin/skyward)，
 许可证 AGPL-3.0-or-later。这台平板上的配方名为 `dby-w09/skyward`，产出四份分区载荷，写入
@@ -125,7 +125,7 @@ Skyward、编译宿主侧的 `skyward-pack`、由打包器把用户态叠入原�
   `aptouch_daemon`；`first_commit_after_ms` 与 `panel_turns_off` 这两项的经验来自厂商内核，
   更换内核后按实测结果调整。
 - 背光上限读取 `max_brightness`，取值应为 1023；将面板亮度设为最大值后松开，亮度曲线由
-  rt8555 的 CIE 1931 映射给出。
+  Skyward 用户态的混合对数伽马（HLG）曲线给出，rt8555 驱动负责线性映射到芯片原始级别。
 
 ## 升级上游
 

@@ -1,6 +1,6 @@
 # vendor/qtee
 
-更新时间：2026-12-15 10:26 +08:00
+更新时间：2026-12-17 08:58 +08:00
 
 `/dev/qseecom` 的最小客户端库与原始请求探针。当前配方不包含这个组件，源码与
 `Makefile` 作为 TEE 探针的参考保留；内核侧的字符设备与 ioctl 来自
@@ -70,7 +70,7 @@ U-Boot fastboot；读取日志需要再经 EDL 回读 rawdump。探测脚本默�
 | `link <路径>` | 输出符号链接的目标 |
 | `wait <秒>` | 延后后面的请求 |
 | `tzlog` | 读回用 SCM 登记给 QSEE OS 的 `qsee_log` 缓冲 |
-| `tzdiag` | 读取 TZBSP 诊断区；内核侧默认关闭 |
+| `tzdiag` | 经 `qcom_qseecom_dev.tz_diag_phys` 读取 TZBSP 诊断区；本机诊断区地址为 `0x14695000`，内核侧默认关闭 |
 | `action halt\|poweroff\|reboot\|exec-init` | 探测结束后的动作，默认 `halt` |
 
 `listener` 的三种模式：`observe` 只把请求写入日志；`ssd-ro` 按 libssd 的帧格式
@@ -78,9 +78,15 @@ U-Boot fastboot；读取日志需要再经 EDL 回读 rawdump。探测脚本默�
 之前先备份分区镜像，试错之后可以原样写回。监听者数量上限为 16。
 
 `prngclk` 返回时钟使能结果、频率、PRNG 状态寄存器与 `clk_summary` 片段，用来
-判定 TZ 的 CE1 随机数是否只差这颗时钟。`tzlog` 读到的缓冲一直是全零；`tzdiag`
-读取一次会挂起整台设备，因此脚本里只保留 `tzlog`。`mmio` 的读没有保护，访问
-没有 slave 的地址会让整机挂起，只能断电恢复。
+判定 TZ 的 CE1 随机数是否只差这颗时钟。2026-12-17 实测 `0x20e`/`0x706` 的两次
+32 字节 PRNG 与 `0x1001` 的 8/32 字节 PRNG 都成功，`0x108` 的 `-49` 出在
+`0x5fb8` 前置步骤。`tzlog` 读到的缓冲一直是全零，在
+`CONFIG_QCOM_TZMEM_MODE_SHMBRIDGE=y` 内核上确认共享内存桥启用后仍全零；`0x146bf720`
+是 IMEM 中存放诊断区物理地址的指针槽，本机读到 `0x14695000`，把
+`qcom_qseecom_dev.tz_diag_phys` 设为该值并映射 0x3000 字节可读出 `adzt` 表头与空环形
+日志；旧 `tzdiag` 直接把 `0x146bf720` 当诊断区映射 0x3000 字节，会越过 IMEM 窗口挂起
+整机，因此脚本保留 `tzlog`。`mmio` 的读没有保护，访问没有 slave 的地址会让整机
+挂起，只能断电恢复。
 
 ## sweep 的命中行为
 

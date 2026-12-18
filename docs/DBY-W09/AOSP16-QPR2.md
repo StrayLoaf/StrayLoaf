@@ -1,6 +1,6 @@
 # AOSP 16 QPR2（DBY-W09）
 
-更新时间：2026-12-15 09:58 +08:00
+更新时间：2026-12-18 12:39 +08:00
 
 AOSP 16 QPR2 为华为 MatePad 11 2021（`DBY-W09`）上的 Android 系统镜像，配方名为
 `dby-w09/aosp16`。system 来自 AOSP 官方 arm64 GSI，vendor 分区由本仓库构建，内核为 ACK 6.18
@@ -21,14 +21,16 @@ GSI 构建号：`CP11.251209.009.A1`
 | Wi-Fi | 可用 | QCA6391，ath11k |
 | 蓝牙 | 可用 | QCA6391，磁吸键盘与触控笔 |
 | 传感器 | 可用 | 加速度计与环境光，SDSP 经 hexagonrpcd |
-| 定位（GNSS） | 计划中 | 板载 Airoha AG3335，经 QUPv3 SE0 四线 UART 连接；原厂由 HIDL 2.0 HAL 与 anld 守护进程驱动。内核侧的电源与唤醒控制、SE0 串口已接入并上机验证（0033 补丁，`/dev/ttyHS1`、`/dev/airoha_gps`），探针判定芯片需要主机下发固件 |
+| 定位（GNSS） | 可用 | 板载 Airoha AG3335，经 QUPv3 SE0 四线 UART 连接；AIDL V6 GNSS HAL 直控 `/dev/airoha_gps` 与 `/dev/ttyHS1`，主机不携带固件镜像。NMEA 回调已验证，室内无卫星；当前固件为 L1 单频版，GPS/GLONASS/Galileo/BeiDou/QZSS 可用，L5 与 NavIC 要换固件包 |
 | 电池与充电状态 | 可用 | 本项目自编的 Health HAL 与存储支，插拔由 SMB5 的输入中断通知，另每 60 秒一份心跳；见 `shared/hals/health/README.md` |
+| 快充与 PD 输入控制 | 可用 | 新增 `dby_charger` 与 PM8150B Type-C sink 节点，覆盖 SMB5 输入限流、PD 5V/9V 合同、RT8979 ACCP、FCP 9V 降压与 RT9759 SCP 直充；实机原装 40W 适配器确认 SCP 直充（约 9V/2.25A、电池侧约 4A）与拔插恢复，PD 适配器确认固定 9V/1.5A 降压充电（VBUS 约 9V，电池侧约 1.5–2A），FCP 留待对应适配器验证 |
+| 硬件时钟（RTC） | 可用 | PM8150 的 `rtc-pm8xxx` 与 SDAM offset 驱动经首阶段模块加载，开机时用 RTC 设置系统时间，NTP 与手动校时经 `/dev/rtc0` 回写偏移槽，与原厂系统共用时间基准 |
 | 指示灯与震动 | 可用 | PM8150L 多色 LED 与 ERM 马达 |
-| 摄像头 | 计划中 | vendor 侧没有相机 HAL |
-| 视频硬件解码 | 部分可用 | `MediaCodec` 一侧（`c2.v4l2.*`）已能出帧并正常收尾（`LAST` 到达），输出块回收仍在处理；直接操作 `/dev/video1` 的 H.264、HEVC、VP9 解码可用 |
+| 摄像头 | 进行中 | 后摄 Samsung S5K3L6 与前摄 Hynix Hi-846 已通过 CAMSS 采集 RAW 帧，对焦马达 DW9714V 已绑定；vendor 侧 libcamera 后端与 AIDL CameraProvider V1 已接入，cameraserver 枚举两个内部相机；预览、JPEG 与 DW9714V 对比度自动对焦已实现，标定属于后续阶段 |
+| 视频硬件解码 | 可用 | `MediaCodec` 一侧（`c2.v4l2.*`）的 H.264、HEVC 解码与容器播放已通过，I/P/B、多 slice、AUD、开放 GOP 与隔行 MBAFF 码流与软件解码逐帧一致；设备节点编号随启动变化，组件与 ueventd 已适配 |
 | 蜂窝网络 | 不支持 | 本机型为 Wi-Fi 版 |
-| 自动时区 | 不可用 | 本机型没有蜂窝网络，NITZ 通道不存在；AOSP 未配置定位时区 provider，框架判定为 `NOT_SUPPORTED`。GNSS 接通之后另行处理 |
-| TEE | 计划中 | 密钥暂时由软件实现|
+| 自动时区 | 可用 | 本机型没有蜂窝网络，自动时区由自建定位时区 provider（`org.strayloaf.dby.timezone`）提供：每 30 分钟单次 GPS 定位加离线边界表。用北京坐标 mock 实测自动写入 `Asia/Shanghai`，置信度 100；真实定位待室外确认 |
+| TEE | 进行中 | 硬件路径已通到 `keymaster64`（app id `0x1`），PRNG 服务实测可用，`0x108` 的 `-49` 定位到 `0x5fb8` 前置步骤（`addkeyId` 堆缓冲 PRNG 或 `get_current_time`）；当前密钥由软件 KeyMint 实现 |
 
 ## HAL
 
@@ -37,13 +39,15 @@ vendor 侧的 HAL 有两类来源：来自模拟器镜像的参考实现，与�
 | 单元 | 来源 | 说明 |
 |:--|:--|:--|
 | KeyMint、power、Wi-Fi、蓝牙、图形栈 | 导入 | 来自 Android 36 模拟器镜像的 vendor 分区，落在 `pantry/dby-w09/hal/` 下 |
-| lights、vibrator、usb、health、sensors、audio | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/`；audio 为 AOSP AIDL 参考实现的设备化复刻，health 为本项目按 PM8150B 的节点重写的实现 |
+| lights、vibrator、usb、health、sensors、audio、gnss | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/`；audio 为 AOSP AIDL 参考实现的设备化复刻，health 为本项目按 PM8150B 的节点重写的实现，gnss 直控 AG3335 串口与电源节点 |
+| timezone（定位时区 provider） | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/apps/timezone/`，以普通 APK 装进 `/vendor/app/StrayLoafTimeZone/`；离线边界表由 `tools/host/tz-boundary-compact.py` 生成 |
 | media（Venus 的 Codec2 组件，`c2.v4l2.*`） | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/video/`，来自 AOSP `external/v4l2_codec2`；阶段目录落在 `vendor/strayloaf/dby-w09/hals/video`，因为 `libchrome` 的 visibility 只对 `//vendor` 开放 |
+| camera（libcamera 后端与 AIDL CameraProvider V1） | 自编 | 源码在 `recipe/dby-w09/aosp16/shared/hals/camera/`，含上游 libcamera 0.8.0 与 provider；由 `build.script` 用 NDK 独立交叉编译，不经 Soong；M0 已注册 `internal/0` 并枚举前后摄，见该目录 `README.md` |
 | display-overlay、device-overlay | 自编 | 框架配置覆盖包，源码在 `recipe/dby-w09/aosp16/shared/overlays/` |
 
 参考实现按清单从 `pantry/dby-w09/hal/` 导入，与编译无关。自编单元有两条途径，由 `--hal`
 选择，`fetch` 与 `bake` 都接受这个选项；配方为每个单元同时声明 `build.soong`（覆盖包为
-`build.apk`）与 `prebuilt`：缺省现场编译，`--hal prebuilt` 时改为
+`build.apk`，camera 为 `build.script`）与 `prebuilt`：缺省现场编译，`--hal prebuilt` 时改为
 从 `pantry/dby-w09/hal/` 下的预制目录导入。audio 的预制件还要按 NEEDED 闭包补齐 vendor
 变体库，需要的库在配方 `audio` 单元的 `build.soong.modules` 里列出；复制与复核步骤见
 [加工段](../oven.md#编译)。
@@ -71,8 +75,9 @@ gloves bake dby-w09/aosp16 --answer 'bd-address=02 00 00 00 00 01'
 
 `--hal prebuilt` 时自编 HAL 单元改从现成目录导入，这些单元的源码同步与 soong/apk 编译环节
 一并略过；内核等其它原料仍经 `prepare` 展开、在 `mix` 编译。预制目录位于
-`pantry/dby-w09/hal/` 下，按单元用 `audio-hal`、`media-c2`、`lights-hal`、`vibrator-hal`、
-`usb-hal`、`health-hal`、`sensors-hal`、`display-overlay` 与 `device-overlay`：
+`pantry/dby-w09/hal/` 下，按单元用 `audio-hal`、`media-c2`、`gnss-hal`、`timezone-hal`、
+`lights-hal`、`vibrator-hal`、`usb-hal`、`health-hal`、`sensors-hal`、`display-overlay` 与
+`device-overlay`：
 
 ```bash
 gloves bake dby-w09/aosp16 --hal prebuilt --answer 'bd-address=02 00 00 00 00 01'
@@ -179,15 +184,15 @@ adb shell 'dev=$(awk "\$2 == \"/vendor\" { print \$1 }" /proc/mounts); \
 ### 4. 验收
 
 验收前先执行 `adb root`：Venus 的两项要读取 `/sys/class/video4linux` 与 `/vendor/firmware`，
-shell 域对这两个位置没有读许可。
+RTC 的两项要读取 `/sys/class/rtc/rtc0/since_epoch`，shell 域对这些位置没有读许可。
 
 ```bash
 adb root
 gloves taste <loaf_id>
 ```
 
-检查项包括开机完成、`super` 块设备、vendor 挂载、Health 服务、Venus 设备与固件，以及
-`media-c2` 的 Codec2 store。`taste --dry-run` 只打印检查项。
+检查项包括开机完成、RTC 设备与系统时间的一致性、`super` 块设备、vendor 挂载、Health 服务、
+GNSS 服务、Venus 设备与固件，以及 `media-c2` 的 Codec2 store。`taste --dry-run` 只打印检查项。
 
 ### 5. 开启 120 Hz 刷新率
 
