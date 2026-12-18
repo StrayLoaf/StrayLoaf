@@ -1,0 +1,13 @@
+# 相机后端服务：AIDL CameraProvider 实例 internal/0，内部加载 libcamera 的
+# camera3 HAL 模块（/vendor/lib64/hw/camera.default.so）。服务以 cameraserver
+# 身份运行并带 media 组访问 /dev/media*、/dev/v4l-subdev* 与 /dev/video*；
+# renderD128 为 0666，GPU 软件 ISP 经它使用 Turnip。服务名对应的 SELinux
+# 类型 hal_camera_service 由平台 plat_service_contexts 提供。
+service vendor.camera.provider /vendor/bin/hw/android.hardware.camera.provider-V1-service
+    interface aidl android.hardware.camera.provider.ICameraProvider/internal/0
+    class hal
+    user cameraserver
+    group system media camera
+    capabilities SYS_NICE
+    setenv LIBCAMERA_LOG_LEVELS *:WARN
+    setenv LIBCAMERA_LOG_FILE syslog

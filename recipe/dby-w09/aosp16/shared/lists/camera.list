@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 相机后端：libcamera 0.8.0 simple pipeline 与 softisp 软件 ISP，加上 AIDL
+# CameraProvider 服务端。整套由 camera 单元的 build.script 独立交叉编译，产物
+# 根为 ``camera-root``。
+#
+# camera.default.so 是 libcamera 的 camera3 HAL 模块，由 provider 经
+# hw_get_module(camera) 按 ro.hardware 链最后落到 default 名字加载；其余库构成
+# 它的 NEEDED 闭包。LLNDK 提供的 libc、libm、libdl、liblog、libbinder_ndk、
+# libEGL 与 libGLESv2 不在此列出；libc++_shared.so 不在系统镜像中，随本单元提供。
+#
+# 两列之后是 SELinux 标签与产物根。camera.default.so、软 ISP 与 IPA 只在相机
+# 服务进程里加载，标 vendor_file；配置文件同样由服务读取。
+bin/hw/android.hardware.camera.provider-V1-service	hal_camera_default_exec	camera-root
+lib64/hw/camera.default.so	vendor_file	camera-root
+lib64/libcamera.so	vendor_file	camera-root
+lib64/libcamera-base.so	vendor_file	camera-root
+lib64/libc++_shared.so	vendor_file	camera-root
+lib64/libcamera/ipa/ipa_softisp.so	vendor_file	camera-root
+etc/camera/libcamera/camera_hal.yaml	vendor_configs_file	camera-root
+etc/camera/libcamera/ipa/softisp/uncalibrated.yaml	vendor_configs_file	camera-root
