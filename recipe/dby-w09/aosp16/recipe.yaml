@@ -216,6 +216,18 @@ inputs:
                to: lib64/android.hidl.token@1.0-utils.so}
             - {name: libstagefright_aidl_bufferpool2,
                to: lib64/libstagefright_aidl_bufferpool2.so}
+    # 相机后端：libcamera 0.8.0 的 simple pipeline 与 softisp 软件 ISP，外加
+    # AIDL CameraProvider 服务端。构建脱离 Soong，由 build.script 用 NDK 交叉编译，
+    # 产物含 libcamera、IPA、camera3 HAL 模块、provider 可执行文件与调参目录。
+    camera:
+      version: dby-w09
+      source: local
+      path: recipe/dby-w09/aosp16/shared/hals/camera
+      prebuilt: "pantry:hal/camera-hal"
+      build:
+        script: shared/hals/camera/build.sh
+        outputs:
+          - {from: out, to: .}
     lights:
       version: dby-w09
       source: local
@@ -229,6 +241,22 @@ inputs:
                to: bin/hw/android.hardware.lights-service.dby}
             - {name: android.hardware.light-V2-ndk,
                to: lib64/android.hardware.light-V2-ndk.so}
+    # Airoha AG3335 的 GNSS HAL：控制 /dev/airoha_gps 上电与 GPIO169 唤醒，直接向
+    # /dev/ttyHS1 发 $PAIR 命令并解析 NMEA。接口声明为 AIDL V6，兼容矩阵 202504
+    # 的范围是 2 至 6；V7 的接口库不出现在 FCM 202504 里。
+    gnss:
+      version: dby-w09
+      source: local
+      path: recipe/dby-w09/aosp16/shared/hals/gnss
+      prebuilt: "pantry:hal/gnss-hal"
+      build:
+        soong:
+          stage: device/strayloaf/dby-w09/hals/gnss
+          modules:
+            - {name: android.hardware.gnss-service.dby,
+               to: bin/hw/android.hardware.gnss-service.dby}
+            - {name: android.hardware.gnss-V6-ndk,
+               to: lib64/android.hardware.gnss-V6-ndk.so}
     vibrator:
       version: dby-w09
       source: local
@@ -327,6 +355,30 @@ inputs:
       build:
         apk:
           to: overlay/StrayLoafDeviceConfig.apk
+
+    # 定位时区 provider：没有蜂窝网络的机型靠它上报自动时区。普通系统应用 APK，
+    # Java 源码由 build.script 用宿主 JDK 与 Android SDK 工具编译，签名沿用 AOSP
+    # 平台测试密钥；--hal prebuilt 时直接使用 pantry 里的预制产物。
+    timezone:
+      version: dby-w09
+      source: local
+      path: recipe/dby-w09/aosp16/shared/apps/timezone
+      prebuilt: "pantry:hal/timezone-hal"
+      build:
+        script: shared/apps/timezone/build.sh
+        outputs:
+          - {from: out/StrayLoafTimeZone.apk, to: StrayLoafTimeZone.apk}
+    # 配件伴随应用：扫描并配对 M-Pencil 3 与磁吸键盘，维护辅助 GATT 保活
+    # 并读取标准电量特征。产物同样用平台测试密钥签名，装进 /vendor/app。
+    accessory:
+      version: dby-w09
+      source: local
+      path: recipe/dby-w09/aosp16/shared/apps/accessory
+      prebuilt: "pantry:hal/accessory-hal"
+      build:
+        script: shared/apps/accessory/build.sh
+        outputs:
+          - {from: out/StrayLoafAccessory.apk, to: StrayLoafAccessory.apk}
   pantry:
     # ABL 启动时对 ramdisk 分区运行 avb_slot_verify，缺签名 footer 就判定 Unbootable 并
     # 进入 fastboot；这份两兆的原厂镜像带 footer，与服务其余步骤一并写回
@@ -622,18 +674,26 @@ vendor:
     display-overlay: "@artifacts/display-overlay"
     device-overlay: "@artifacts/device-overlay"
     lights-root: "@artifacts/lights"
+    gnss-root: "@artifacts/gnss"
+    timezone-root: "@artifacts/timezone"
+    accessory-root: "@artifacts/accessory"
     media-root: "@artifacts/media"
     vibrator-root: "@artifacts/vibrator"
     usb-root: "@artifacts/usb"
     audio-root: "@artifacts/audio"
+    camera-root: "@artifacts/camera"
   lists:
     - list: shared/lists/vendor-hal.list
       roots: [hal-root, sensors-root, display-overlay,
               device-overlay, bluetooth-root, audio-root, lights-root, vibrator-root,
               usb-root, media-root]
     - {list: shared/lists/health.list, roots: [health-root]}
+    - {list: shared/lists/gnss.list, roots: [gnss-root]}
+    - {list: shared/lists/timezone.list, roots: [timezone-root]}
+    - {list: shared/lists/accessory.list, roots: [accessory-root]}
     - {list: shared/lists/vendor-system.list, roots: [vendor-system]}
     - {list: shared/lists/graphics-hal.list, roots: [graphics-root, graphics-turnip]}
+    - {list: shared/lists/camera.list, roots: [camera-root]}
 
   # 清单装不下的内容：rc、VINTF 片段、属性与策略文件逐项声明。路径相对本配方目录。
   files:
@@ -700,6 +760,21 @@ vendor:
     - {from: shared/vendor/vibrator.rc, to: etc/init/vibrator-default.rc, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.light.xml, to: etc/vintf/manifest/android.hardware.light.xml, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.vibrator.xml, to: etc/vintf/manifest/android.hardware.vibrator.xml, label: vendor_configs_file}
+    # GNSS：AIDL V6 服务直接控制 AG3335，rc、VINTF 与定位特性清单由本项目提供，
+    # 二进制和接口库在 gnss.list。
+    - {from: shared/vendor/gnss.rc, to: etc/init/gnss-default.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.gnss.xml, to: etc/vintf/manifest/android.hardware.gnss.xml, label: vendor_configs_file}
+    - {from: shared/vendor/permissions/android.hardware.location.gps.xml, to: etc/permissions/android.hardware.location.gps.xml, label: vendor_configs_file}
+    # 定位时区 provider 的默认权限例外：首次启动授予三项定位权限，供系统绑定期间
+    # 在后台读取单次 GPS 定位。APK 本身在 timezone.list。
+    - {from: shared/apps/timezone/default-permissions.xml, to: etc/default-permissions/strayloaf-timezone.xml, label: vendor_configs_file}
+    # 已有用户升级 vendor 时启动默认权限指纹未变化，default-permissions 不会重跑；
+    # 这个 init 动作在每次 boot_completed 显式授予三项定位权限，脚本的 shell 域
+    # 执行 /system/bin/cmd 所需 entrypoint 在 vendor_sepolicy.cil。
+    - {from: shared/apps/timezone/timezone.rc, to: etc/init/strayloaf-timezone.rc, label: vendor_configs_file}
+    # 配件伴随应用的默认权限与启动补授：蓝牙扫描、蓝牙连接、精确位置与通知。
+    - {from: shared/apps/accessory/default-permissions.xml, to: etc/default-permissions/strayloaf-accessory.xml, label: vendor_configs_file}
+    - {from: shared/apps/accessory/accessory.rc, to: etc/init/strayloaf-accessory.rc, label: vendor_configs_file}
 
     # 健康 HAL 与存储支：rc 与 VINTF 片段由本项目提供，二进制与 AIDL 库在
     # health.list。服务名沿用参考实现的 vendor.health-default。
@@ -707,6 +782,9 @@ vendor:
     - {from: shared/vendor/health-storage.rc, to: etc/init/health-storage-default.rc, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.health.xml, to: etc/vintf/manifest/android.hardware.health.xml, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.health.storage.xml, to: etc/vintf/manifest/android.hardware.health.storage.xml, label: vendor_configs_file}
+    # 相机：libcamera 后端的 rc 与 VINTF 片段；产物在 camera-root。
+    - {from: shared/vendor/camera.rc, to: etc/init/camera.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.camera.provider.xml, to: etc/vintf/manifest/android.hardware.camera.provider.xml, label: vendor_configs_file}
 
     # USB：configfs 骨架与 FunctionFS 挂载在 usb-gadget.rc，两个用途组合的装配
     # 交给 IUsbGadget HAL（usb-gadget-hal.rc）；端口 HAL 只回答数据角色。二进制与
@@ -855,6 +933,11 @@ taste:
   checks:
     # 首阶段挂载与切换根完成之后，init 才会把这一项置 1
     - {name: boot-complete, run: getprop sys.boot_completed, expect_contains: "1", timeout: 180}
+    # 硬件 RTC：PM8150 的 rtc0 由 rtc-pm8xxx 注册，since_epoch 来自计数器加 SDAM
+    # 偏移；系统时间与它相差不超过 5 秒，用于确认 hctosys 与 SystemClockTime 的回写
+    # 都在工作。两项都要求 adbd 以 root 运行，sysfs_rtc 没有开放给 shell 域。
+    - {name: rtc-device, run: "cat /sys/class/rtc/rtc0/since_epoch", expect_nonempty: true, timeout: 30}
+    - {name: rtc-time, run: "s=$(date +%s); r=$(cat /sys/class/rtc/rtc0/since_epoch); d=$((s > r ? s - r : r - s)); [ $d -le 5 ] && echo ok", expect: ok, timeout: 30}
     # super 的块设备由首阶段 init 按 androidboot.boot_devices 创建
     - {name: super-by-name, run: ls -l /dev/block/by-name/super, expect_nonempty: true}
     # vendor 由 fs_mgr 从 super 展开后挂载
@@ -865,6 +948,10 @@ taste:
     - {name: hal-health-impl, run: pidof android.hardware.health-service.dby, expect_nonempty: true, timeout: 30}
     # 内核侧的两条输入中断：名字由驱动的 devm_request_irq 传入，挂在 SPMI 中断控制器下
     - {name: hal-health-irqs, run: "grep -c -E 'usbin-plugin|dc-in' /proc/interrupts", expect_contains: "2", timeout: 30}
+    # GNSS HAL 注册 IGnss/default，进程为本项目自写二进制。不在这里启动定位，避免
+    # 检查项影响功耗与状态，接口实例与进程在位即可。
+    - {name: hal-gnss, run: "service list | grep android.hardware.gnss.IGnss/default", expect_nonempty: true, timeout: 30}
+    - {name: hal-gnss-impl, run: pidof android.hardware.gnss-service.dby, expect_nonempty: true, timeout: 30}
     # venus 是 vendor_dlkm 模块，节点比 HAL 晚一些；解码器与编码器各一个，名字是
     # qcom-venus-decoder 与 qcom-venus-encoder。这一项与下一项都要求 adbd 以 root
     # 运行（adb root）：shell 域对 vendor_sysfs_video4linux_file 与

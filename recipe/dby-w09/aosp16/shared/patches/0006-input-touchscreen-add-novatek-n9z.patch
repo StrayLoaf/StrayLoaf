@@ -463,10 +463,10 @@ index 000000000..b1c728e30
 +	ts->pen_pressure = pressure;
 +}
 +
-+/* 笔身轻点切换橡皮，与厂商默认行为一致（轻点一下切到橡皮，再点回到笔）。 */
++/* 笔身轻点切换橡皮；会话未建立时忽略，避免 BTN_TOOL_RUBBER 留在按下状态。 */
 +void nvt_pen_hid_tap(struct nvt_data *ts)
 +{
-+	if (!ts->pen_input)
++	if (!ts->pen_input || !ts->pen_active)
 +		return;
 +
 +	ts->pen_eraser = !ts->pen_eraser;
@@ -1057,7 +1057,7 @@ new file mode 100644
 index 000000000..1b76d4e40
 --- /dev/null
 +++ b/drivers/input/touchscreen/novatek-n9z-core.c
-@@ -0,0 +1,1227 @@
+@@ -0,0 +1,1318 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Novatek N9Z 系列 SPI 触摸控制器驱动：总线、面板电源与中断。
@@ -1196,6 +1196,18 @@ index 000000000..1b76d4e40
 +module_param_cb(pen_enable, &nvt_pen_uint_ops, &pen_enable, 0644);
 +MODULE_PARM_DESC(pen_enable, "HPP3.0 主动笔协议：0 关闭，1 使能");
 +
++/* 本机 M-Pencil 3 的笔 ID，来自 HarmonyOS aptouch_daemon 实测 */
++#define NVT_PEN_ID 6
++
++/*
++ * 笔检测频点。hid-huawei-pencil 从 0x55 报文的第 1、2 字节取得两个
++ * 频点索引后写入，固件经 CA 00 下发；0xFFFF 表示尚未取得。固件先
++ * 锁定笔的上行频率，才能稳定进入 HPP3.0 笔扫描并输出同步字帧。
++ */
++static unsigned int pen_freq = 0xFFFF;
++module_param(pen_freq, uint, 0444);
++MODULE_PARM_DESC(pen_freq, "笔检测频点，0xFFFF 未设置");
++
 +/*
 + * 诊断参数：直接下发一条 6 字节固件命令，格式为
 + * "cmd sub arg0 arg1"（十六进制）。用于在没有用户态工具的情况下做
@@ -1210,6 +1222,9 @@ index 000000000..1b76d4e40
 +	.maxlen = sizeof(pen_raw),
 +	.string = pen_raw,
 +};
++
++static void nvt_irq_disable(struct nvt_data *ts);
++static void nvt_irq_enable(struct nvt_data *ts);
 +
 +static int nvt_pen_raw_set(const char *val, const struct kernel_param *kp)
 +{
@@ -1237,10 +1252,13 @@ index 000000000..1b76d4e40
 +	 * 命令寄存器。
 +	 */
 +	mutex_lock(&ts->power_lock);
-+	if (!ts->panel_on || !ts->afe_ready)
++	if (!ts->panel_on || !ts->afe_ready) {
 +		ret = -EAGAIN;
-+	else
++	} else {
++		nvt_irq_disable(ts);
 +		ret = nvt_send_fw_cmd(ts, cmd, sub, arg0, arg1);
++		nvt_irq_enable(ts);
++	}
 +	mutex_unlock(&ts->power_lock);
 +
 +	dev_info(&ts->spi->dev, "pen raw %02x %02x %02x %02x: %d\n",
@@ -1258,10 +1276,10 @@ index 000000000..1b76d4e40
 +
 +/*
 + * AFE 心跳。0x3B(0x02,0) 让固件输出带 a5 5a 5a a5 同步字的笔扫描帧。
-+ * 参数为发送间隔毫秒，0 关闭。命令在 workqueue 中下发，不占用中断
-+ * 线程。
++ * 参数为发送间隔毫秒，缺省 500，0 关闭。命令在 workqueue 中下发，
++ * 不占用中断线程。
 + */
-+static unsigned int pen_heartbeat_ms;
++static unsigned int pen_heartbeat_ms = 500;
 +module_param_cb(pen_heartbeat_ms, &nvt_pen_uint_ops, &pen_heartbeat_ms, 0644);
 +MODULE_PARM_DESC(pen_heartbeat_ms, "笔扫描心跳间隔，毫秒，0 关闭");
 +
@@ -1578,6 +1596,8 @@ index 000000000..1b76d4e40
 +		/* 固件复位后恢复默认扫描配置，笔配置需要重新下发 */
 +		ts->pen_enable_applied = 0;
 +		ts->pen_status_applied = 0xFF;
++		ts->pen_freq_applied = 0xFFFF;
++		ts->pen_id_applied = 0;
 +		ts->pen_heartbeat_until = 0;
 +		nvt_irq_enable(ts);
 +		dev_info(&ts->spi->dev, "AFE ready (attempt %u)\n",
@@ -1645,8 +1665,8 @@ index 000000000..1b76d4e40
 +
 +/*
 + * 蓝牙笔会话。hid-huawei-pencil 在笔的 HID 设备出现与消失时调用：
-+ * 固件只在笔的蓝牙会话建立后接受 HPP3.0 切换，因此会话建立时同时
-+ * 置位使能与连接状态，由 pen_cmd_work 在 AFE 就绪后下发；断开时
++ * 固件只在笔的蓝牙会话建立后接受 HPP3.0 切换，因此会话建立时先
++ * 置位连接状态，收到 0x55 报文取得检测频点后再置位使能；断开时
 + * 撤回两项，固件回到手指扫描。
 + *
 + * 触摸驱动尚未 probe 时返回 -ENODEV，HID 侧据此重新排队 probe。
@@ -1665,7 +1685,6 @@ index 000000000..1b76d4e40
 +	}
 +
 +	WRITE_ONCE(pen_status, 1);
-+	WRITE_ONCE(pen_enable, 1);
 +	schedule_delayed_work(&ts->pen_cmd_work, 0);
 +out:
 +	mutex_unlock(&nvt_cmd_lock);
@@ -1682,12 +1701,43 @@ index 000000000..1b76d4e40
 +	if (ts) {
 +		WRITE_ONCE(pen_status, 0);
 +		WRITE_ONCE(pen_enable, 0);
++		WRITE_ONCE(pen_freq, 0xFFFF);
 +		schedule_delayed_work(&ts->pen_cmd_work, 0);
 +		nvt_release_pen(ts);
 +	}
 +	mutex_unlock(&nvt_cmd_lock);
 +}
 +EXPORT_SYMBOL_GPL(nvt_pen_link_detach);
++
++/*
++ * 收到笔的 0x55 报文后更新检测频点，并在会话存在时激活 HPP3.0。
++ * 频点保持不变时不重复排队，避免每条压力报文都触发固件命令。
++ */
++void nvt_pen_link_freq(unsigned int freq)
++{
++	struct nvt_data *ts;
++	bool changed = false;
++
++	mutex_lock(&nvt_cmd_lock);
++	ts = nvt_cmd_ctx;
++	if (ts && READ_ONCE(pen_status) == 1) {
++		if (READ_ONCE(pen_freq) != freq) {
++			bool first = READ_ONCE(pen_freq) == 0xFFFF;
++
++			WRITE_ONCE(pen_freq, freq);
++			changed = true;
++			/* 只在本次会话首次取得频点时自动使能，保留手工关闭入口 */
++			if (first && READ_ONCE(pen_enable) != 1) {
++				WRITE_ONCE(pen_enable, 1);
++				changed = true;
++			}
++		}
++		if (changed)
++			schedule_delayed_work(&ts->pen_cmd_work, 0);
++	}
++	mutex_unlock(&nvt_cmd_lock);
++}
++EXPORT_SYMBOL_GPL(nvt_pen_link_freq);
 +
 +void nvt_pen_link_pressure(unsigned int pressure)
 +{
@@ -1727,8 +1777,9 @@ index 000000000..1b76d4e40
 +{
 +	struct nvt_data *ts = container_of(work, struct nvt_data,
 +					   pen_cmd_work.work);
-+	unsigned int enable, status, heartbeat_ms;
++	unsigned int enable, status, freq, heartbeat_ms;
 +	bool reschedule = false;
++	bool irq_paused = false;
 +	int ret;
 +
 +	mutex_lock(&ts->power_lock);
@@ -1742,18 +1793,15 @@ index 000000000..1b76d4e40
 +
 +	enable = READ_ONCE(pen_enable);
 +	status = READ_ONCE(pen_status);
++	freq = READ_ONCE(pen_freq);
 +	heartbeat_ms = READ_ONCE(pen_heartbeat_ms);
 +
-+	if (enable <= 1 && enable != ts->pen_enable_applied) {
-+		ret = nvt_pen_set_hpp3(ts, enable == 1);
-+		dev_info(&ts->spi->dev, "pen hpp3.0 %s: %d\n",
-+			 enable ? "enable" : "disable", ret);
-+		if (!ret) {
-+			ts->pen_enable_applied = enable;
-+			/* 协议切换后固件重新扫描，连接状态需要重新下发 */
-+			ts->pen_status_applied = 0xFF;
-+		}
-+	}
++	/*
++	 * 固件命令由多次 SPI 传输组成，中断线程的帧读取会改变芯片
++	 * 页地址，必须暂停中断后再下发，避免命令载荷被帧读取打断。
++	 */
++	nvt_irq_disable(ts);
++	irq_paused = true;
 +
 +	if (status <= 2 && status != ts->pen_status_applied) {
 +		ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_STYLUS_STATUS,
@@ -1764,13 +1812,49 @@ index 000000000..1b76d4e40
 +			ts->pen_status_applied = status;
 +	}
 +
-+	if (heartbeat_ms &&
++	if (enable == 1 && freq != 0xFFFF &&
++	    freq != ts->pen_freq_applied) {
++		ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_STYLUS_PARAM,
++				      NVT_STYLUS_PARAM_FREQ,
++				      freq >> 8, freq);
++		dev_info(&ts->spi->dev, "pen freq %04x: %d\n", freq, ret);
++		if (!ret)
++			ts->pen_freq_applied = freq;
++	}
++
++	if (enable == 1 && ts->pen_id_applied != NVT_PEN_ID) {
++		ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_STYLUS_PARAM,
++				      NVT_STYLUS_PARAM_ID, NVT_PEN_ID, 0);
++		dev_info(&ts->spi->dev, "pen id %u: %d\n", NVT_PEN_ID, ret);
++		if (!ret)
++			ts->pen_id_applied = NVT_PEN_ID;
++	}
++
++	if (enable == 1 && heartbeat_ms &&
 +	    time_after_eq(jiffies, ts->pen_heartbeat_until)) {
 +		ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_KEEPALIVE,
 +				      NVT_FW_HANDSHAKE, 0x02, 0x00);
 +		if (!ret)
 +			ts->pen_heartbeat_until = jiffies +
 +						  msecs_to_jiffies(heartbeat_ms);
++	}
++
++	if (enable <= 1 && enable != ts->pen_enable_applied) {
++		ret = nvt_pen_set_hpp3(ts, enable == 1);
++		dev_info(&ts->spi->dev, "pen hpp3.0 %s: %d\n",
++			 enable ? "enable" : "disable", ret);
++		if (!ret) {
++			ts->pen_enable_applied = enable;
++			if (enable) {
++				/* 协议切换后固件重新扫描，连接状态需要重新下发 */
++				ts->pen_status_applied = 0xFF;
++			} else {
++				/* 断开后清理会话配置，下一次连接重新下发 */
++				ts->pen_freq_applied = 0xFFFF;
++				ts->pen_id_applied = 0;
++				ts->pen_heartbeat_until = 0;
++			}
++		}
 +	}
 +
 +	/*
@@ -1780,9 +1864,14 @@ index 000000000..1b76d4e40
 +	 */
 +	reschedule = (enable <= 1 && enable != ts->pen_enable_applied) ||
 +		     (status <= 2 && status != ts->pen_status_applied) ||
-+		     heartbeat_ms != 0;
++		     (enable == 1 && freq != 0xFFFF &&
++		      freq != ts->pen_freq_applied) ||
++		     (enable == 1 && ts->pen_id_applied != NVT_PEN_ID) ||
++		     (enable == 1 && heartbeat_ms != 0);
 +
 +out:
++	if (irq_paused)
++		nvt_irq_enable(ts);
 +	mutex_unlock(&ts->power_lock);
 +	if (reschedule)
 +		schedule_delayed_work(&ts->pen_cmd_work,
@@ -2101,6 +2190,8 @@ index 000000000..1b76d4e40
 +	INIT_DELAYED_WORK(&ts->pen_cmd_work, nvt_pen_cmd_work);
 +	ts->pen_enable_applied = 0;
 +	ts->pen_status_applied = 0xFF;
++	ts->pen_freq_applied = 0xFFFF;
++	ts->pen_id_applied = 0;
 +
 +	ts->tx_buf = devm_kzalloc(&spi->dev, NVT_FRAME_MAX_LEN, GFP_KERNEL);
 +	ts->rx_buf = devm_kzalloc(&spi->dev, NVT_FRAME_MAX_LEN, GFP_KERNEL);
@@ -2597,7 +2688,7 @@ new file mode 100644
 index 000000000..97ae45240
 --- /dev/null
 +++ b/drivers/input/touchscreen/novatek-n9z.h
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,347 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Novatek N9Z 系列 SPI 触摸控制器驱动共享定义。
@@ -2888,6 +2979,8 @@ index 000000000..97ae45240
 +	u8 pen_stamp;
 +	unsigned int pen_enable_applied;
 +	unsigned int pen_status_applied;
++	unsigned int pen_freq_applied;
++	unsigned int pen_id_applied;
 +	unsigned long pen_heartbeat_until;
 +
 +	/*
@@ -2938,6 +3031,7 @@ index 000000000..97ae45240
 +/* 蓝牙笔会话，hid-huawei-pencil 调用，见 novatek-n9z-core.c */
 +int nvt_pen_link_attach(void);
 +void nvt_pen_link_detach(void);
++void nvt_pen_link_freq(unsigned int freq);
 +void nvt_pen_link_pressure(unsigned int pressure);
 +void nvt_pen_link_tap(void);
 +

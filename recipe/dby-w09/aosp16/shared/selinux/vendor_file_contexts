@@ -77,6 +77,12 @@
 # supplicant 在其中建 wpa/ 与 wpa/sockets/，并把自己那份 wpa_supplicant.conf 写进去。
 /data/vendor/wifi(/.*)?		u:object_r:wpa_data_file:s0
 
+# GNSS。HAL 的 exec 类型在 vendor_sepolicy.cil 里声明；两个设备节点标成平台的
+# gnss_device，让 hal_gnss_default 的 chr_file 许可与 ueventd 的属主修改规则生效。
+/(vendor|system/vendor)/bin/hw/android\.hardware\.gnss-service\.dby	u:object_r:hal_gnss_default_exec:s0
+/dev/airoha_gps	u:object_r:gnss_device:s0
+/dev/ttyHS1	u:object_r:gnss_device:s0
+
 # 传感器。HAL 与 hexagonrpcd 的域与 exec 类型在 vendor_sepolicy.cil 里声明。
 /(vendor|system/vendor)/bin/hw/android\.hardware\.sensors-service\.dby-w09	u:object_r:hal_sensors_default_exec:s0
 /(vendor|system/vendor)/bin/hexagonrpcd	u:object_r:hexagonrpcd_exec:s0
@@ -110,3 +116,10 @@
 # 里声明，属性 hal_usb 与 hal_usb_gadget 及两个服务名的映射由平台的 vendor 策略提供。
 /(vendor|system/vendor)/bin/hw/android\.hardware\.usb-service\.dby	u:object_r:hal_usb_default_exec:s0
 /(vendor|system/vendor)/bin/hw/android\.hardware\.usb\.gadget-service\.dby	u:object_r:hal_usb_gadget_default_exec:s0
+
+# 相机 media controller 与 v4l2 子设备节点。内核沿用平台默认把 /dev/media* 与
+# /dev/v4l-subdev* 落在 device 类型，平台策略的 hal_camera 域只对 video_device 的
+# chr_file 有读写许可；两个节点与 /dev/video* 同样标成 video_device。ueventd.rc
+# 里的属主规则同时改成 media:media 0660。
+/dev/media[0-9]*	u:object_r:video_device:s0
+/dev/v4l-subdev[0-9]*	u:object_r:video_device:s0

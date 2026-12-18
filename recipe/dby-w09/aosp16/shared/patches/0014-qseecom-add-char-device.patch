@@ -98,10 +98,10 @@ index 000000000..8eabb2c71
 +
 +/* TZ 侧日志缓冲的尺寸：diag 版本决定用哪一档，见 qseecom_log_init() */
 +/*
-+ * TZ 诊断区（TZBSP 自己的日志环形缓冲）。地址来自同代机型的 tz-log 节点：
-+ * kona.dtsi 的 tz-log@146bf720，长度 0x3000。实测本机读它会挂住整台设
-+ * （HLOS 侧被 XPU 拦下后总线停住，不是可恢复的缺页），因此默认不映射，
-+ * 需要时用 qcom_qseecom_dev.tz_diag_phys=0x146bf720 显式打开。
++ * TZ 诊断区（TZBSP 自己的日志环形缓冲）。0x146bf720 是 IMEM 中的指针槽，
++ * 读到诊断区物理地址（本机 0x14695000）后再映射 0x3000 字节。直接从
++ * 0x146bf720 映射 0x3000 字节会越过 IMEM 窗口并挂住整机，因此默认不映射；
++ * 需要时用 qcom_qseecom_dev.tz_diag_phys=0x14695000 显式打开。
 + */
 +static unsigned long qseecom_tz_diag_phys;
 +module_param_named(tz_diag_phys, qseecom_tz_diag_phys, ulong, 0444);

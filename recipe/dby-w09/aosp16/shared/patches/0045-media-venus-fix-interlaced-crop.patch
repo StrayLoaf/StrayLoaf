@@ -1,0 +1,38 @@
+--- a/drivers/media/platform/qcom/venus/vdec.c
++++ b/drivers/media/platform/qcom/venus/vdec.c
+@@ -1558,6 +1558,7 @@ static void vdec_event_change(struct venus_inst *inst,
+ 		.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION };
+ 	struct device *dev = inst->core->dev_dec;
+ 	struct v4l2_format format = {};
++	u32 crop_height;
+ 
+ 	mutex_lock(&inst->lock);
+ 
+@@ -1586,6 +1587,27 @@ static void vdec_event_change(struct venus_inst *inst,
+ 		inst->crop.height = ev_data->height;
+ 	}
+ 
++	/*
++	 * H.264 隔行（frame_mbs_only_flag 为 0）的 CropUnitY 是
++	 * SubHeightC * (2 - frame_mbs_only_flag)，4:2:0 时取 4；本机固件按 2 计算
++	 * input_crop 的高度与顶部偏移，720p MBAFF 的 736 行编码高度上报成 728，
++	 * 实际可见高度是 720。按同样的线性关系还原：可见高度 = 2 * 上报高度 -
++	 * 编码高度，顶部偏移同样乘 2。只对 H.264 的隔行会话处理，其余编码与
++	 * 逐行的裁剪保持固件原值。
++	 */
++	if (inst->hfi_codec == HFI_VIDEO_CODEC_H264 &&
++	    ev_data->pic_struct != HFI_INTERLACE_FRAME_PROGRESSIVE &&
++	    ev_data->input_crop.height > 0 &&
++	    ev_data->input_crop.height <= ev_data->height) {
++		crop_height = 2 * ev_data->input_crop.height - ev_data->height;
++		if (crop_height > 0 && crop_height <= ev_data->input_crop.height) {
++			inst->crop.top = 2 * ev_data->input_crop.top;
++			inst->crop.height = crop_height;
++			if (inst->crop.top + inst->crop.height > ev_data->height)
++				inst->crop.top = ev_data->height - inst->crop.height;
++		}
++	}
++
+ 	inst->fw_min_cnt = ev_data->buf_count;
+ 	/* overwriting this to 11 for vp9 due to fw bug */
+ 	if (inst->hfi_codec == HFI_VIDEO_CODEC_VP9)

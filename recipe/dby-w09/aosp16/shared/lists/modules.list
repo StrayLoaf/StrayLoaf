@@ -28,6 +28,11 @@ qcom_spmi-regulator
 # PON 的 probe 生成 pwrkey 与 resin 子设备，pm8941-pwrkey 由后面“输入与电源事件”
 # 一节加载。
 qcom-pon
+# RTC 与它的偏移存储。qcom-spmi-pmic populate 出 pmic@0 的子节点后，spmi-sdam
+# 才能绑定 nvram@b100 并注册 offset 单元；rtc-pm8xxx 的 probe 第一步就取这个单元，
+# 提供者缺席时停在 -EPROBE_DEFER，因此 sdam 排在 rtc 之前。
+nvmem_qcom-spmi-sdam
+rtc-pm8xxx
 smd-rpm
 # IPCC 是 smp2p 的中断控制器，sm8250.dtsi 的 smp2p 节点用 interrupts-extended
 # 指向它。它需要先于 smp2p 注册，否则后者的 platform_get_irq 永远拿不到中断。
@@ -81,6 +86,12 @@ hid-huawei-pencil
 rt8555
 
 # 充电与无线供电
+# VBUS 稳压器是 typec 节点的 vdd-vbus supply，typec 先注册，dby_charger 才能
+# 通过 power-supplies 拿到 TCPM 的合同信息；电池驱动的状态覆盖又读取
+# dby-charger 的 CHARGE_TYPE，因此按这个顺序加载。
+qcom_usb_vbus-regulator
+qcom_pmic_tcpm
+dby_charger
 pm8150b_battery
 mt5727
 
@@ -120,6 +131,16 @@ clk-rpmh
 gcc-sm8250
 phy-qcom-qmp-ufs
 ufs-qcom
+
+# 摄像头：CAMCC 的父时钟来自 gcc-sm8250，因此排在它之后；i2c-qcom-cci
+# 需要 CAMCC 的 CCI 时钟，CAMSS 与两颗传感器再依次绑定到 CCI 适配器。
+camcc-sm8250
+i2c-qcom-cci
+qcom-camss
+v4l2-cci
+s5k3l6
+hi846
+dw9714
 
 # CPU 调频：EPSS 的 L3 互连与硬件调频驱动。
 # sm8250.dtsi 的 CPU 节点用 interconnects 指向 interconnect@18590000，provider

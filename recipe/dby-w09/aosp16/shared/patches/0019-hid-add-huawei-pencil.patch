@@ -36,7 +36,7 @@ new file mode 100644
 index 000000000..cc2b2324b
 --- /dev/null
 +++ b/drivers/hid/hid-huawei-pencil.c
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,157 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * HUAWEI M-Pencil 的 HID 桥。
@@ -46,10 +46,12 @@ index 000000000..cc2b2324b
 + * 的键盘报文。这里不创建 input 设备，只把两个字段交给 novatek-n9z，
 + * 由它与其触摸设备合成，并借笔的连接与断开驱动 HPP3.0 会话。
 + *
-+ * 报文布局（实测）：0x55 的首字节为报告 ID，随后 2 字节常量 8b c3，
-+ * 压力从偏移 3 起按小端有符号 16 位排列四路，前两路与后两路各自
-+ * 相等，第一路。轻点在同一时刻发出按键的按下与抬起两条记录，
-+ * 按 100 ms 窗口去重后算一次轻点。
++ * 报文布局（实测）：0x55 的首字节为报告 ID，随后 2 字节是检测频点
++ * 索引（本机实测 8b c3），压力从偏移 3 起按小端有符号 16 位排列四路，
++ * 前两路与后两路各自相等，第一路。轻点在同一时刻发出按键的按下与
++ * 抬起两条记录，按 100 ms 窗口去重后算一次轻点。
++ *
++ * 触摸驱动需要频点先于使能下发，固件才会输出带同步字的笔扫描帧。
 + */
 +#include <linux/hid.h>
 +#include <linux/jiffies.h>
@@ -74,6 +76,7 @@ index 000000000..cc2b2324b
 + */
 +int nvt_pen_link_attach(void);
 +void nvt_pen_link_detach(void);
++void nvt_pen_link_freq(unsigned int freq);
 +void nvt_pen_link_pressure(unsigned int pressure);
 +void nvt_pen_link_tap(void);
 +
@@ -88,6 +91,12 @@ index 000000000..cc2b2324b
 +	case HP_REPORT_PRESSURE:
 +		if (size < 5)
 +			break;
++		/*
++		 * 第 1、2 字节是笔的检测频点索引；0xf2 以上是无效值。
++		 * 先交频点，再交压力，触摸驱动取得频点后才使能 HPP3.0。
++		 */
++		if (data[1] < 0xf2 && data[2] < 0xf2)
++			nvt_pen_link_freq((data[1] << 8) | data[2]);
 +		/* 四路压力：倾斜时前后两组分离，书写只用第一路 */
 +		nvt_pen_link_pressure((u16)get_unaligned_le16(data + 3));
 +		break;
@@ -142,8 +151,19 @@ index 000000000..cc2b2324b
 +	if (ret)
 +		goto detach;
 +
++	/*
++	 * 只连 hidraw 时没有 input 设备会被打开，传输层因此停在关闭状态。
++	 * Android 蓝牙栈等待 UHID_OPEN，10 秒内没有收到就主动断开 HOGP，
++	 * 笔的厂商通知与压力报文随之全部停止；显式打开传输层发出通知。
++	 */
++	ret = hid_hw_open(hdev);
++	if (ret)
++		goto stop;
++
 +	return 0;
 +
++stop:
++	hid_hw_stop(hdev);
 +detach:
 +	nvt_pen_link_detach();
 +	return ret;
@@ -151,6 +171,7 @@ index 000000000..cc2b2324b
 +
 +static void huawei_pencil_remove(struct hid_device *hdev)
 +{
++	hid_hw_close(hdev);
 +	hid_hw_stop(hdev);
 +	nvt_pen_link_detach();
 +}

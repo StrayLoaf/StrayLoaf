@@ -62,7 +62,7 @@ new file mode 100644
 index 000000000..4018f4cb8
 --- /dev/null
 +++ b/drivers/power/supply/mt5727.c
-@@ -0,0 +1,1421 @@
+@@ -0,0 +1,1458 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * MediaTek MT5727 wireless power transmitter.
@@ -71,7 +71,11 @@ index 000000000..4018f4cb8
 + * wireless power transmitter.  A single power stage feeds two coils
 + * through an analog switch: one coil charges the magnetic keyboard, the
 + * other one the M-Pencil.  The accessories talk Bluetooth for data, so
-+ * this driver only has to keep the receiver side powered.
++ * this driver only has to keep the selected receiver side powered.
++ *
++ * Coil selection follows the vendor driver: each hall approach switches
++ * to that accessory's coil, and the last approaching side wins when both
++ * accessories stay attached.
 + *
 + * The chip runs the Qi transmitter state machine in its own firmware.
 + * The driver configures the power limits, ping parameters and FOD
@@ -249,6 +253,8 @@ index 000000000..4018f4cb8
 +	bool vin_reported;
 +
 +	enum mt5727_coil coil;
++	bool pen_online;
++	bool kb_online;
 +	unsigned long start_jiffies;
 +	bool retried;
 +	int mode_errors;
@@ -955,7 +961,7 @@ index 000000000..4018f4cb8
 +static void mt5727_hall_work(struct work_struct *work)
 +{
 +	struct mt5727 *mt = container_of(work, struct mt5727, hall_work.work);
-+	enum mt5727_coil coil = MT5727_COIL_KEYBOARD;
++	enum mt5727_coil coil = mt->coil;
 +	bool notify = false;
 +	bool kb;
 +	bool pen;
@@ -974,26 +980,57 @@ index 000000000..4018f4cb8
 +	if (!mt->auto_enabled)
 +		goto out;
 +
-+	if (!kb && !pen) {
-+		if (mt->tx_on)
-+			mt5727_stop_locked(mt);
-+		goto out;
++	/*
++	 * 跟随原厂 wireless_tx_pen_kb 的事件顺序：笔霍尔先处理，
++	 * 键盘霍尔后处理。哪一侧靠近就切到哪一侧线圈；两件都
++	 * 在位时，后靠近的一侧占用线圈，单侧离开不停止发射。
++	 */
++	if (pen != mt->pen_online) {
++		if (pen) {
++			int ret;
++
++			mt->pen_online = true;
++			coil = MT5727_COIL_PEN;
++			if (!mt->tx_on || mt->coil != coil) {
++				dev_info(&mt->client->dev,
++					 "pen hall active\n");
++				ret = mt5727_start_locked(mt, coil);
++				if (ret)
++					dev_err(&mt->client->dev,
++						"cannot start transmitter: %d\n",
++						ret);
++				else
++					notify = true;
++			}
++		} else {
++			if (!(mt->pen_online && mt->kb_online) && mt->tx_on)
++				mt5727_stop_locked(mt);
++			mt->pen_online = false;
++		}
 +	}
 +
-+	/* 键盘是主要用途；笔优先会令常驻的笔让键盘永远等不到供电 */
-+	coil = kb ? MT5727_COIL_KEYBOARD : MT5727_COIL_PEN;
++	if (kb != mt->kb_online) {
++		if (kb) {
++			int ret;
 +
-+	if (!mt->tx_on || mt->coil != coil) {
-+		int ret;
-+
-+		dev_info(&mt->client->dev, "%s hall active\n",
-+			 kb ? "keyboard" : "pen");
-+		ret = mt5727_start_locked(mt, coil);
-+		if (ret)
-+			dev_err(&mt->client->dev,
-+				"cannot start transmitter: %d\n", ret);
-+		else
-+			notify = true;
++			mt->kb_online = true;
++			coil = MT5727_COIL_KEYBOARD;
++			if (!mt->tx_on || mt->coil != coil) {
++				dev_info(&mt->client->dev,
++					 "keyboard hall active\n");
++				ret = mt5727_start_locked(mt, coil);
++				if (ret)
++					dev_err(&mt->client->dev,
++						"cannot start transmitter: %d\n",
++						ret);
++				else
++					notify = true;
++			}
++		} else {
++			if (!(mt->pen_online && mt->kb_online) && mt->tx_on)
++				mt5727_stop_locked(mt);
++			mt->kb_online = false;
++		}
 +	}
 +
 +out:

@@ -22,9 +22,32 @@ CONFIG_SPMI_MSM_PMIC_ARB=m
 # resin 两个子设备；缺席时 pm8941-pwrkey 匹配不到任何设备，三颗键里有两颗不会出现。
 CONFIG_POWER_RESET_QCOM_PON=m
 
+# RTC：主 PMIC 的计数器对 AP 只读（寄存器写入返回 EPERM），Unix 时间基准存在
+# PM8150 SDAM 0xb1bc 的 4 字节小端偏移里，含义是计数器归零时刻的 Unix 秒。
+# rtc-pm8xxx 在设备树没写 allow-set-time 时走 offset 路径：读时间加偏移，设时间
+# 只改 SDAM，不碰计数器。板级设备树的 rtc@6000 与 nvram@b100 就是给它用的，
+# 原厂内核读同一槽，因此 Android 与 HarmonyOS 的时间可以互相继承。
+#
+# SDAM 的 nvmem 提供者必须先于 RTC 注册：rtc-pm8xxx 的 probe 第一步就按
+# nvmem-cell-names 取 offset 单元，提供者缺席时拿到 -EPROBE_DEFER。两者的依赖
+# 关系不在 modules.dep 里，顺序由 modules.list 保证。
+#
+# GKI 已打开 RTC_HCTOSYS 与 RTC_SYSTOHC 并指向 rtc0：rtc0 注册时由 class.c 的
+# __devm_rtc_register_device 调 rtc_hctosys 设置系统时间，用户态报告 NTP 同步后
+# 每 11 分钟回写一次。Android 在设置时间时还会经 SystemClockTime 直接对
+# /dev/rtc0 下发 RTC_SET_TIME，走的是同一条 offset 路径。
+CONFIG_RTC_DRV_PM8XXX=m
+CONFIG_NVMEM_SPMI_SDAM=m
+
 # 电源管理与时钟
 CONFIG_MFD_SPMI_PMIC=m
 CONFIG_REGULATOR_QCOM_SPMI=m
+# PM8150B Type-C 与 PD PHY：作为 sink 协商 5V/2A 与 9V/1.5A。
+# REGULATOR_QCOM_USB_VBUS 提供节点里的 vdd-vbus supply，缺少时 typec probe 失败。
+CONFIG_REGULATOR_QCOM_USB_VBUS=m
+CONFIG_TYPEC_QCOM_PMIC=m
+# SMB5 输入控制、RT8979 ACCP 与 RT9759 直充。
+CONFIG_BATTERY_DBY_CHARGER=m
 CONFIG_QCOM_SMD_RPM=m
 CONFIG_QCOM_SMEM=y
 CONFIG_QCOM_SMP2P=m
@@ -114,13 +137,25 @@ CONFIG_PHY_QCOM_QMP_UFS=m
 # QMP USB3 PHY 用不到。
 CONFIG_PHY_QCOM_USB_SNPS_FEMTO_V2=m
 
-# RNDIS 函数（USB 网络共享）。gki_defconfig 只开了 NCM、ECM、EEM 与 MIDI，
-# 把 RNDIS 留成未设置；而盖序列表的“USB 网络共享”项发的就是 FUNCTION_RNDIS，
-# 内核里没有 rndis 函数时 configfs 建不出 functions/rndis.gs4。函数集是 USB
-# gadget 框架下的 bool，只能内建，不能按 vendor_dlkm 模块提供。MIDI 已在
-# gki_defconfig 里打开（CONFIG_USB_CONFIGFS_F_MIDI），系统侧的 ALSA 卡由 f_midi
-# 在 bind 时按 /sys/class/udc/<名>/gadget/sound/cardN 暴露给框架。
+# 剩余 configfs gadget 函数。gki_defconfig 已有 SERIAL、ACM、NCM、ECM、EEM、
+# MASS_STORAGE、F_FS、F_UAC2、F_MIDI、F_HID、F_UVC 与 ANDROID_USB_CONFIGFS_F_ACC；
+# RNDIS 与下面的函数都需要内建：函数集是 USB gadget 框架下的 bool，不能按
+# vendor_dlkm 模块提供。PHONET 提供 f_phonet 的网络协议，TARGET_CORE 与 TCM_FILEIO
+# 提供 f_tcm 的 target core 与文件后端。legacy precomposed g_* 驱动与 configfs
+# 路径用途重复，Android 侧不使用，不在这里开启。
 CONFIG_USB_CONFIGFS_RNDIS=y
+CONFIG_PHONET=y
+CONFIG_TARGET_CORE=y
+CONFIG_TCM_FILEIO=y
+CONFIG_USB_CONFIGFS_OBEX=y
+CONFIG_USB_CONFIGFS_ECM_SUBSET=y
+CONFIG_USB_CONFIGFS_PHONET=y
+CONFIG_USB_CONFIGFS_F_UAC1=y
+CONFIG_USB_CONFIGFS_F_UAC1_LEGACY=y
+CONFIG_USB_CONFIGFS_F_MIDI2=y
+CONFIG_USB_CONFIGFS_F_PRINTER=y
+CONFIG_USB_CONFIGFS_F_TCM=y
+CONFIG_USB_CONFIGFS_F_LB_SS=y
 
 # 总线
 CONFIG_I2C_QCOM_GENI=m
@@ -197,6 +232,15 @@ CONFIG_NVMEM_QCOM_QFPROM=m
 CONFIG_MEDIA_SUPPORT=y
 CONFIG_MEDIA_PLATFORM_SUPPORT=y
 CONFIG_VIDEO_DEV=y
+# 摄像头链路：CAMSS 经 CSIPHY/CSID/VFE 输出 RAW，CCI 控制总线归
+# i2c-qcom-cci，CAMCC 提供相机时钟。传感器与对焦马达写在模块清单里，
+# 串口、复位与电源脚由设备树描述。
+CONFIG_VIDEO_QCOM_CAMSS=m
+CONFIG_I2C_QCOM_CCI=m
+CONFIG_SM_CAMCC_8250=m
+CONFIG_VIDEO_S5K3L6=m
+CONFIG_VIDEO_HI846=m
+CONFIG_VIDEO_DW9714=m
 CONFIG_VIDEO_QCOM_VENUS=m
 CONFIG_SM_VIDEOCC_8250=m
 

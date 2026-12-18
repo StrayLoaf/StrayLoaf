@@ -35,7 +35,7 @@ new file mode 100644
 index 000000000..598381e92
 --- /dev/null
 +++ b/drivers/video/backlight/rt8555.c
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,219 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Richtek RT8555 背光控制器驱动。
@@ -48,9 +48,10 @@ index 000000000..598381e92
 + * 芯片的通道电流、升压频率与调光方式由引导阶段或片上 OTP 配置完成，
 + * 驱动只接管亮度寄存器，避免在 Linux 侧重复写入厂商初始化序列。
 + *
-+ * 寄存器值与人的亮度感受呈幂律关系，直接按百分比写入会让低亮度区
-+ * 变化过于剧烈。驱动对外提供 CIE 1931 明度曲线的亮度值，内部换算
-+ * 到厂商给出的原始级别区间。
++ * 芯片原始级别与 LED 电流、面板发光亮度成正比。Android 的亮度滑块
++ * 与 Skyward 已在用户态按混合对数伽马（HLG）曲线把滑块位置换算成
++ * 线性光输出，驱动因此对外提供线性背光等级：1..max 线性映射到设备树
++ * 给出的原始级别区间，0 关断背光。
 + */
 +
 +#include <linux/backlight.h>
@@ -108,60 +109,40 @@ index 000000000..598381e92
 +}
 +
 +/*
-+ * 把感知亮度换算成芯片原始级别。
-+ *
-+ * 输入 0..RT8555_BRT_MAX 先按 CIE 1931 明度换算成 0..1000 的 L*，
-+ * 再由 L* 求相对亮度 Y。L* 与 Y 的关系为 L* = 116 * Y^(1/3) - 16，
-+ * L* 低于 8 时改用线性段 L* = 903.3 * Y。Y 用 16 位定点数表示，
-+ * 最后线性映射到 [raw_min, raw_max]。亮度 0 直接返回 0，保证关屏。
++ * 把线性背光等级换算成芯片原始级别。等级 1 对应 raw_min，最高级
++ * 对应 raw_max，0 直接返回 0 关断背光。
 + */
 +static unsigned int rt8555_level_to_raw(const struct rt8555 *priv,
 +					unsigned int level)
 +{
-+	unsigned int span = priv->raw_max - priv->raw_min;
-+	u64 l;
-+	u64 t;
-+	u64 y;
-+
 +	if (!level)
 +		return 0;
 +
-+	l = (u64)level * 1000 / RT8555_BRT_MAX;
-+
-+	if (l <= 80) {
-+		y = l * 65536 / 9033;
-+	} else {
-+		t = ((l + 160) << 16) / 1160;
-+		y = t * t >> 16;
-+		y = y * t >> 16;
-+	}
-+
-+	return priv->raw_min + (unsigned int)((u64)span * y >> 16);
++	return priv->raw_min +
++	       (unsigned int)((u64)(priv->raw_max - priv->raw_min) *
++			      (level - 1) / (RT8555_BRT_MAX - 1));
 +}
 +
 +/*
-+ * 冷启动时寄存器里是上一次留下的原始级别，需要反查对应的感知亮度。
-+ * 正算函数单调递增，用二分查找避免开立方。
++ * 冷启动时寄存器里是上一次留下的原始级别，按同一条线性关系反查亮度等级。
++ * raw_min 及以下对应最低的 1，raw_max 及以上对应最高级。
 + */
 +static unsigned int rt8555_raw_to_level(const struct rt8555 *priv,
 +					unsigned int raw)
 +{
-+	unsigned int lo = 0;
-+	unsigned int hi = RT8555_BRT_MAX;
++	u64 span = priv->raw_max - priv->raw_min;
 +
-+	if (raw <= priv->raw_min)
++	if (!raw)
 +		return 0;
 +
-+	while (lo < hi) {
-+		unsigned int mid = (lo + hi + 1) / 2;
++	if (raw <= priv->raw_min)
++		return 1;
 +
-+		if (rt8555_level_to_raw(priv, mid) <= raw)
-+			lo = mid;
-+		else
-+			hi = mid - 1;
-+	}
++	if (raw >= priv->raw_max)
++		return RT8555_BRT_MAX;
 +
-+	return lo;
++	return 1 + (unsigned int)(((u64)(raw - priv->raw_min) *
++				   (RT8555_BRT_MAX - 1) + span / 2) / span);
 +}
 +
 +static int rt8555_update_status(struct backlight_device *bl)
@@ -200,7 +181,7 @@ index 000000000..598381e92
 +			     &priv->raw_min);
 +	of_property_read_u32(client->dev.of_node, "richtek,max-brightness",
 +			     &priv->raw_max);
-+	if (priv->raw_max > RT8555_BRT_MAX || priv->raw_min > priv->raw_max)
++	if (priv->raw_max > RT8555_BRT_MAX || priv->raw_min >= priv->raw_max)
 +		return dev_err_probe(&client->dev, -EINVAL,
 +				     "invalid brightness range %u..%u\n",
 +				     priv->raw_min, priv->raw_max);
@@ -224,7 +205,7 @@ index 000000000..598381e92
 +	props.type = BACKLIGHT_PLATFORM;
 +	props.max_brightness = RT8555_BRT_MAX;
 +	props.brightness = rt8555_raw_to_level(priv, level);
-+	props.scale = BACKLIGHT_SCALE_NON_LINEAR;
++	props.scale = BACKLIGHT_SCALE_LINEAR;
 +
 +	bl = devm_backlight_device_register(&client->dev, "rt8555-backlight",
 +					   &client->dev, priv,

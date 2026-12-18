@@ -158,3 +158,35 @@ ro.zygote=zygote64_32
 # 的值为初值，init 读这份文件不受 vendor_init 的属性写许可限制（usb_config_prop
 # 是 system_prop，vendor_init 写不了）。已有 /data 的设备沿用盘上那份。
 persist.sys.usb.config=adb
+
+# USB 摄像头（UVC）功能开关。UsbManager.isUvcSupportEnabled() 读这一项，Settings 的
+# USB 偏好设置页据此显示 webcam 选项，UsbService.setCurrentFunctions 也按它校验
+# FUNCTION_UVC；缺省为 false 时 UVC 组合在整个框架侧不可见。属性归入平台的
+# usb_uvc_enabled_prop，system_vendor_config_prop 已允许 vendor_init 设置。
+ro.usb.uvc.enabled=true
+
+# 蓝牙配置文件开关。GSI 的 system 分区与本仓库铺设的 vendor 分区都不带模拟器 product 的
+# bluetooth.prop，BluetoothProperties 读到的 bluetooth.profile.* 为空：除 GATT 与 ASHA
+# 的代码缺省值为 true 外，其余配置文件按 false 处理。蓝牙键盘因此能完成 SMP 配对并进入
+# 已配对列表，HID Host 服务却从未启动，HOGP 连接无法建立。下面按
+# device/generic/goldfish/product/bluetooth.prop 打开标准配置文件，并显式关闭 LE Audio
+# 各开关。属性归 bluetooth_config_prop，平台策略已允许 vendor_init 设置、所有域读取。
+bluetooth.profile.a2dp.source.enabled=true
+bluetooth.profile.avrcp.target.enabled=true
+bluetooth.profile.gatt.enabled=true
+bluetooth.profile.hfp.ag.enabled=true
+bluetooth.profile.hid.device.enabled=true
+bluetooth.profile.hid.host.enabled=true
+bluetooth.profile.map.server.enabled=true
+bluetooth.profile.mcp.server.enabled=true
+bluetooth.profile.opp.enabled=true
+bluetooth.profile.pan.nap.enabled=true
+bluetooth.profile.pan.panu.enabled=true
+bluetooth.profile.pbap.server.enabled=true
+bluetooth.profile.bap.broadcast.assist.enabled=false
+bluetooth.profile.bap.unicast.client.enabled=false
+bluetooth.profile.bas.client.enabled=false
+bluetooth.profile.ccp.server.enabled=false
+bluetooth.profile.hap.client.enabled=false
+bluetooth.profile.csip.set_coordinator.enabled=false
+bluetooth.profile.vcp.controller.enabled=false

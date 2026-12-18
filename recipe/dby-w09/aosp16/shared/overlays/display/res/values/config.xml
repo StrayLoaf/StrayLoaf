@@ -5,7 +5,11 @@
     自动亮度：config_autoBrightnessLevels 是环境光的抬升阈值（lux），
     config_autoBrightnessLcdBacklightValues 是对应的背光值（0 到 255），
     两者相差一项：首个 0 lux 控制点由框架隐式补出。曲线按室内常光到
-    强光拉成五档，最低一档不让屏幕落到全黑。
+    强光拉成五档，最低一档不让屏幕落到全黑。rt8555 驱动对外为线性
+    亮度，这组值按旧链路实测的亮度保留五档的物理亮度目标。
+
+    最低亮度设为 2/255（约 0.4%），与线性驱动的第一个可见档位对齐；
+    默认 10/255 在线性驱动下接近 18 nit，夜间过亮。
 
     没有覆盖 nits 那一组（config_autoBrightnessDisplayValuesNits 与
     config_screenBrightnessNits）：数组留空时 BrightnessMappingStrategy
@@ -19,6 +23,7 @@
 <resources>
     <bool name="config_automatic_brightness_available">true</bool>
     <integer name="config_longPressOnPowerBehavior">1</integer>
+    <integer name="config_screenBrightnessSettingMinimum">2</integer>
 
     <integer-array name="config_autoBrightnessLevels">
         <item>10</item>
@@ -28,10 +33,10 @@
     </integer-array>
 
     <integer-array name="config_autoBrightnessLcdBacklightValues">
-        <item>8</item>
-        <item>40</item>
-        <item>100</item>
-        <item>180</item>
+        <item>2</item>
+        <item>6</item>
+        <item>28</item>
+        <item>106</item>
         <item>255</item>
     </integer-array>
 </resources>

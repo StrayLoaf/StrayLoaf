@@ -207,6 +207,29 @@
 (allow hal_health_storage_default sysfs (dir (search)))
 (allow hal_health_storage_default sysfs (file (read open write getattr)))
 
+; GNSS：Airoha AG3335 的 AIDL V6 HAL 直接读写 /dev/airoha_gps 与 /dev/ttyHS1。
+; 两个节点在 vendor_file_contexts 里标成平台的 gnss_device，服务名沿用平台的
+; hal_gnss_service；平台策略已给 hal_gnss_server 的注册与对 hal_gnss_client 的
+; binder 回调许可，这里补域、exec 类型、init 过渡、节点读写与 init rc 的属主修改。
+(type hal_gnss_default)
+(typeattributeset domain (hal_gnss_default))
+(typeattributeset halserverdomain (hal_gnss_default))
+(typeattributeset hal_gnss (hal_gnss_default))
+(typeattributeset hal_gnss_server (hal_gnss_default))
+(roletype object_r hal_gnss_default)
+(type hal_gnss_default_exec)
+(typeattributeset file_type (hal_gnss_default_exec))
+(typeattributeset exec_type (hal_gnss_default_exec))
+(typeattributeset vendor_file_type (hal_gnss_default_exec))
+(roletype object_r hal_gnss_default_exec)
+(typetransition init hal_gnss_default_exec process hal_gnss_default)
+(allow init hal_gnss_default_exec (file (read getattr map execute open)))
+(allow hal_gnss_default hal_gnss_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_gnss_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_gnss_default (process (noatsecure)))
+(allow hal_gnss_default gnss_device (chr_file (getattr ioctl lock open read write map)))
+(allow vendor_init gnss_device (chr_file (getattr setattr open read)))
+
 ; 匿名共享内存的开关。use_memfd_prop 在平台策略里是 system_public_prop，只给 coredomain
 ; 写；而 build.prop 里的属性统一由 init 在 vendor_init 域里落盘，这条跨了 system/vendor 的
 ; 写边界，实测被拒（audit: scontext=u:r:vendor_init:s0 property=sys.use_memfd）。内核侧的
@@ -220,6 +243,11 @@
 ; 域里直接执行被拒（2026-11-23 04:32 那轮的 avc 12 号）。aosp16 改走 IUsbGadget HAL
 ; 之后不再需要 dby-usb-bind，这条规则留给崩溃采集与 OneUI 配方。
 (allow init shell_exec (file (execute_no_trans)))
+
+; 定位时区 provider 的权限授予命令由 init 以 shell 域执行 /system/bin/cmd
+; （标签 system_file）。平台策略已给 shell 对该文件的 execute 许可，但 init
+; 设置显式 seclabel 后 execve 还要 entrypoint，补上这一条才能运行。
+(allow shell system_file (file (entrypoint)))
 
 ; keystore2 以 SIGABRT 退出时由 crash_dump64 拿 tombstone，平台策略没有给
 ; crash_dump 对 keystore 的 ptrace 许可，tombstone 因此写不出来。补这一条是为了拿到
@@ -838,3 +866,62 @@
 ; property" 警告，Settings 读到的值也从空串变成真实值。
 (allow system_app logpersistd_logging_prop (property_service (set)))
 (allow system_app logpersistd_logging_prop (file (getattr open read map)))
+
+; 相机后端：libcamera 的 AIDL CameraProvider 服务，服务名 internal/0 对应平台的
+; hal_camera_service。域归入 hal_camera 与 hal_camera_server，平台策略由此给出服务注册、
+; binder 调用、video_device/camera_device 访问与 dmabuf heap 许可；AOSP 的
+; system/sepolicy/vendor/hal_camera_default.te 不在平台镜像里，这里补同形的域与
+; exec 类型、init 过渡，以及 GPU 软件 ISP 访问 renderD128 与图形属性所需的许可。
+(type hal_camera_default)
+(typeattributeset domain (hal_camera_default))
+(typeattributeset halserverdomain (hal_camera_default))
+(typeattributeset hal_camera (hal_camera_default))
+(typeattributeset hal_camera_server (hal_camera_default))
+(roletype object_r hal_camera_default)
+(type hal_camera_default_exec)
+(typeattributeset file_type (hal_camera_default_exec))
+(typeattributeset exec_type (hal_camera_default_exec))
+(typeattributeset vendor_file_type (hal_camera_default_exec))
+(roletype object_r hal_camera_default_exec)
+(typetransition init hal_camera_default_exec process hal_camera_default)
+(allow init hal_camera_default_exec (file (read getattr map execute open)))
+(allow hal_camera_default hal_camera_default_exec (file (read getattr map execute open entrypoint)))
+(allow init hal_camera_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_camera_default (process (noatsecure)))
+(allow hal_camera_default fwk_sensor_service (service_manager (find)))
+(allow hal_camera_default device_config_camera_native_prop (file (read getattr map open)))
+(allow hal_camera_default graphics_config_prop (file (read getattr map open)))
+(allow hal_camera_default graphics_config_writable_prop (file (read getattr map open)))
+(allow hal_camera_default dumpstate (fd (use)))
+(allow hal_camera_default dumpstate (fifo_file (write)))
+(allow hal_camera_default gpu_device (dir (read getattr open search)))
+(allow hal_camera_default gpu_device (chr_file (open read write getattr ioctl map)))
+(allow hal_camera_default dmabuf_system_heap_device (chr_file (open read write getattr ioctl map)))
+(allow hal_camera_default dmabuf_system_heap_device (dir (search)))
+(allow hal_camera_default vendor_default_prop (file (read getattr open map)))
+; libcamera 关闭 udev 后用 sysfs 枚举器扫描 /sys/bus/*/devices 与 /sys/class/video4linux，
+; 并经由子设备的 of_node 符号链接取出固件节点路径作为相机 ID。
+(allow hal_camera_default sysfs (dir (read getattr open search)))
+(allow hal_camera_default sysfs (file (read getattr open map)))
+(allow hal_camera_default sysfs (lnk_file (read getattr open)))
+; libcamera 建 memfd 共享 softIsp 参数区，并映射进进程。
+(allow hal_camera_default tmpfs (file (getattr ioctl map read write)))
+; 相机缓冲区与结果元数据 FMQ 的 fd 经由 binder 传递。内核
+; selinux_binder_transfer_file() 检查接收方对 fd 创建者域的 fd use：
+; - 应用从 cameraserver 取回稳定 AIDL 结果队列与输出缓冲区的描述符，
+;   platform_app/untrusted_app 需要在 cameraserver 域上通过这条检查；缺这条时
+;   openCamera 的 getCaptureResultMetadataQueue 事务以 EPERM 失败，应用看到
+;   DeadObjectException。
+; - HAL 从 cameraserver 接收输出缓冲区的 native_handle，缓冲区可能由
+;   cameraserver 或应用进程分配，因此同时允许对 cameraserver 与 appdomain 的 fd use。
+(allow appdomain cameraserver (fd (use)))
+; 应用映射 cameraserver 的结果元数据 FMQ（memfd，由 cameraserver 的 tmpfs_domain 标成
+; cameraserver_tmpfs）；平台 app.te 只列了 audioserver_tmpfs 与 system_server_tmpfs。
+(allow appdomain cameraserver_tmpfs (file (read write getattr map)))
+(allow platform_app cameraserver_tmpfs (file (read write getattr map ioctl lock)))
+; 本机内核的 SELinux 不支持 memfd_class（dmesg 的 policycap memfd_class=0），memfd
+; 落回 tmpfs 的 file 类；平台对 file 写的 MLS 约束要求目标为 mlstrustedobject，
+; 否则带 MCS 类目的应用即使有 allow 仍会在写入时被约束拒绝。
+(typeattributeset mlstrustedobject (cameraserver_tmpfs))
+(allow hal_camera_default cameraserver (fd (use)))
+(allow hal_camera_default appdomain (fd (use)))

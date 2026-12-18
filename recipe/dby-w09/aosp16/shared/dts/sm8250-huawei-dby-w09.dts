@@ -19,6 +19,7 @@
 #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 #include <dt-bindings/sound/qcom,q6afe.h>
 #include <dt-bindings/sound/qcom,q6asm.h>
+#include <dt-bindings/usb/pd.h>
 #include "sm8250.dtsi"
 #include "pm8150.dtsi"
 #include "pm8150b.dtsi"
@@ -579,12 +580,49 @@
 };
 
 /*
- * 充电外围总线：FSA9685（0x25）、RT9759（0x65）与 USB redriver（0x1c）
- * 都挂在 QUPv3 SE15 上。原厂由 hwpower 驱动管理，这里先只启用控制器，
- * 让用户空间可以用 i2c-dev 直接读写器件寄存器做诊断。
+ * 充电外围总线：RT8979（0x25，原厂节点名 FSA9685）、RT9759（0x65，原厂节点名
+ * bq25970）都挂在 QUPv3 SE15 上。驱动在 charger 节点里用 i2c-bus 引用本控制器，
+ * 两个子节点只描述总线上实际存在的器件。
  */
 &i2c15 {
 	status = "okay";
+
+	rt8979: usb-switch@25 {
+		compatible = "dby-w09,rt8979";
+		reg = <0x25>;
+	};
+
+	rt9759: charge-pump@65 {
+		compatible = "dby-w09,rt9759";
+		reg = <0x65>;
+	};
+};
+
+/*
+ * PM8150B 的 Type-C 口只作 sink：不接受 OTG 供电，PD 协商 5V/2A 与
+ * 9V/1.5A。vdd-vbus 仍要挂上 PM8150B 的 VBUS 稳压器，PD PHY 与 port
+ * 驱动的 probe 依赖该 supply 与 vdd-pdphy。
+ */
+&pm8150b_vbus {
+	regulator-min-microamp = <500000>;
+	regulator-max-microamp = <3000000>;
+	status = "okay";
+};
+
+&pm8150b_typec {
+	vdd-pdphy-supply = <&vreg_l2a_3p1>;
+	status = "okay";
+
+	connector {
+		compatible = "usb-c-connector";
+		label = "USB-C";
+		power-role = "sink";
+		data-role = "device";
+		self-powered;
+		op-sink-microwatt = <13500000>;
+		sink-pdos = <PDO_FIXED(5000, 2000, PDO_FIXED_USB_COMM)
+			     PDO_FIXED(9000, 1500, PDO_FIXED_USB_COMM)>;
+	};
 };
 
 /*
@@ -711,7 +749,8 @@
 		/*
 		 * 原厂 12 位亮度范围 30..3932（上限 4095），按 1023/4095
 		 * 换算到 10 位寄存器约为 7..982。驱动在这两个原始级别
-		 * 之间按明度曲线分配用户亮度。
+		 * 之间线性分配用户亮度，亮度感受由用户态的混合对数伽马
+		 * （HLG）曲线负责。
 		 */
 		richtek,min-brightness = <7>;
 		richtek,max-brightness = <982>;
@@ -992,8 +1031,8 @@
 
 		/*
 		 * 前后摄 I/O 电源：原厂 cam-sensor 节点的 cam_vio-supply 指向
-		 * pm8150a_l5（资源 ldoc5），初始化电压 1.8 V。该路只给两个传感器
-		 * 供电，由驱动按需使能。
+		 * pm8150a_l5（资源 ldoc5），初始化电压 1.8 V。该路还提供 CCI 总线上拉
+		 * 电平，后摄对焦马达与两颗传感器共用。
 		 */
 		vreg_l5c_1p8: ldo5 {
 			regulator-name = "vreg_l5c_1p8";
@@ -1240,16 +1279,18 @@
 	};
 
 	/*
-	 * GNSS 的控制脚。gpio68 是芯片唤醒主机的输出，保留上拉；gpio169 与 gpio131 是
-	 * 主机侧的两个输出，偏置交给驱动。原厂的 airoha_default 把 gpio68、gpio169 与
-	 * 蓝牙控制脚 gpio145 放在同一组，这里只保留 GPS 自己的三颗。
+	 * GNSS 的控制脚。gpio68 是芯片唤醒主机的输出，按原厂启动状态设为下拉；实测上拉会让
+	 * AG3335 的 DA 在探测 SPI flash 时只返回 0x00000CAC 未识别分支。gpio169 与 gpio131
+	 * 是主机侧的两个输出，偏置交给驱动。原厂的 airoha_default 把 gpio68、gpio169 与
+	 * 蓝牙控制脚 gpio145 放在同一组，原厂 lbs 节点没有引用它，启动后的实际引脚状态来自
+	 * 引导器；这里只显式固定 GPS 自己的三颗，并将 gpio68 改为下拉。
 	 */
 	gps_default_state: gps-default-state {
 		wakeup-host-pins {
 			pins = "gpio68";
 			function = "gpio";
 			drive-strength = <2>;
-			bias-pull-up;
+			bias-pull-down;
 		};
 
 		host-wakeup-pins {
@@ -1534,6 +1575,20 @@
 			qcom,fg-temp-ir-for-current = <7500 55 6500 55 5500 55 4500 55
 						       3500 50 2500 40 1500 30 500 20
 						       0 10>;
+		};
+
+		dby_charger: charger {
+			compatible = "dby-w09,charger";
+			i2c-bus = <&i2c15>;
+			dby,rt8979-address = <0x25>;
+			dby,rt9759-address = <0x65>;
+			interrupt-parent = <&tlmm>;
+			interrupts = <67 IRQ_TYPE_EDGE_FALLING>;
+			interrupt-names = "rt8979";
+			pinctrl-names = "default";
+			pinctrl-0 = <&dby_rt8979_int_default>;
+			power-supplies = <&pm8150b_typec>;
+			dpdm-supply = <&usb_1_hsphy>;
 		};
 	};
 };
@@ -1899,24 +1954,19 @@
 };
 
 /*
- * 摄像头子系统。后摄接 CSIPHY0（2 lane）与 CCI0 master 0，前摄接
- * CSIPHY2（2 lane）与 CCI1 master 0；两路原厂 I2C 地址按 8 位写地址
- * 记录为 0x20 与 0x42，对应 7 位地址 0x10 与 0x21。
+ * 摄像头子系统。后摄 S5K3L6 接 CSIPHY0（2 lane）与 CCI0 master 0，前摄
+ * Hi-846 接 CSIPHY2（2 lane）与 CCI1 master 0。原厂后摄为模组 c401xba_m031，
+ * 7 位 I2C 地址 0x10；前摄为 c441uvo_m100，地址 0x21。
  *
  * CAMSS 的 CSIPHY 模拟电源用 PM8150 L5A 0.88 V 与 L9A 1.2 V，与 USB、
  * UFS PHY 共用；refgen 由 sm8250.dtsi 的 csiphy 节点引用。
- *
- * 摄像头内核链路当前没有完整驱动：ACK 6.18 缺后摄 S5K3L6 驱动，CAMSS、
- * CCI 与 CAMCC 也没有进入配置。未绑定的设备节点会阻塞 gcc、gpucc、qnoc 与
- * qcom-rpmhpd 的 sync_state()，使 interconnect 保持初始的最大带宽投票，
- * 待机耗电偏高。保留节点内容，先整体停用，补齐驱动后统一改回 okay。
  */
 &camcc {
-	status = "disabled";
+	status = "okay";
 };
 
 &camss {
-	status = "disabled";
+	status = "okay";
 
 	vdda-phy-supply = <&vreg_l5a_0p88>;
 	vdda-pll-supply = <&vreg_l9a_1p2>;
@@ -1943,20 +1993,20 @@
 };
 
 &cci0 {
-	status = "disabled";
+	status = "okay";
 };
 
 &cci1 {
-	status = "disabled";
+	status = "okay";
 };
 
 &cci0_i2c0 {
 	clock-frequency = <400000>;
 
 	/*
-	 * 后摄模组 c401xba_m031。原厂模组数据给出的 ID 寄存器地址为
-	 * 0x0000、ID 为 0x30C6、掩码 0xFFFF，对应 Samsung S5K3L6；
-	 * 对焦马达为 DW9714V。MCLK 为原厂的 24 MHz。
+	 * 后摄模组 c401xba_m031。原厂模组数据给出的 ID 寄存器为 0x0000、
+	 * ID 为 0x30C6，对应 Samsung S5K3L6；MCLK0 走 24 MHz，传感器以
+	 * 2 lane 输出。对焦马达 DW9714V 挂在同一 CCI master 0。
 	 */
 	camera_rear: camera@10 {
 		compatible = "samsung,s5k3l6";
@@ -2018,6 +2068,15 @@
 		gpios = <175 GPIO_ACTIVE_HIGH>;
 		output-high;
 		line-name = "fsa9685-switch";
+	};
+
+	/* RT8979 INTB 为开漏低有效，板上拉高 */
+	dby_rt8979_int_default: dby-rt8979-int-default {
+		pins = "gpio67";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+		input-enable;
 	};
 };
 

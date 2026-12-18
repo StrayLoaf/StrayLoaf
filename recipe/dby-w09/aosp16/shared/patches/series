@@ -199,3 +199,28 @@
 # driver 匹配 qcom,adreno-gmu，probe 里解挂 platform_probe() 自动挂上的第一个
 # 电源域，保留 a6xx_gmu_init() 按名字挂 cx/gx 的原有流程。
 0041-drm-msm-bind-gmu-stub-for-sync-state.patch    # kind: driver-patch
+# 固件在 SOURCE_CHANGE 事件中带回可见裁剪，Codec2 组件随后复用该编码尺寸下发 CAPTURE
+# S_FMT 时，驱动把 inst->crop 重置成 32 对齐的编码尺寸，720p 的底部 16 行填充被报到
+# 显示端。尺寸未变时保留固件裁剪，可见矩形回到 720 行。
+0042-media-venus-preserve-crop-on-sfmt.patch    # kind: driver-patch
+# hi846 的 set_ctrl 在 pm_runtime_get_if_in_use() 返回 1 时把这个计数留在
+# 返回值里，start_streaming 的 __v4l2_ctrl_handler_setup() 因此得到 1，
+# set_stream 误判失败并立刻断电，前摄永远不出流。同时把模式选择移到 lane
+# 校验之前，避免校验的是上一个模式而不是请求的模式。
+0044-media-i2c-hi846-fix-start-streaming.patch    # kind: driver-patch
+# 后摄实际是 Samsung S5K3L6（模组 c401xba_m031，CCI0 0x10，2 lane，
+# 24 MHz MCLK），ACK 6.18 的 mainline 已无该驱动，从旧 Linux 线的
+# 归档补回并与当前 V4L2 CCI 接口对齐。
+0045-media-i2c-s5k3l6-add-driver.patch    # kind: new-driver
+# 固件在 SOURCE_CHANGE 事件上报 H.264 隔行流的 input_crop 时按 2 行单位计算高度，
+# 4:2:0 隔行的 CropUnitY 应为 4：720p MBAFF 的 736 行编码高度被报成 728，底部 8 行
+# 宏块填充进入可见区域。驱动按 2 * 上报高度 - 编码高度还原可见高度，顶部偏移同样
+# 按 2 倍还原，只作用于 H.264 的隔行会话。
+0045-media-venus-fix-interlaced-crop.patch    # kind: driver-patch
+# 充电管理：SMB5 输入限流与 9V 许可、TCPM 合同读取、RT8979 ACCP 探测、
+# FCP 9V 降压与 RT9759 SCP 直充。直充时通过 dby-charger 的 CHARGE_TYPE
+# 覆盖电池状态，避免 SMB5 HIZ 期间被报成未充电。
+0046-power-supply-add-dby-charger.patch    # kind: new-driver+driver-patch
+# HS PHY 的 dpdm 调节器：充电芯片做 BC1.2 与 ACCP 检测时把 D+/D- 切到
+# UTMI non-driving 高阻，避免 USB PHY 终端电阻干扰识别结果。
+0047-phy-qcom-snps-femto-add-dpdm-regulator.patch    # kind: driver-patch

@@ -35,7 +35,20 @@
 /sys/class/leds/multicolor:status	delay_off	0660	system	system
 
 # Venus 的 /dev/video* 节点。内核建为 root:root 0600，Codec2 服务以 media 身份
-# 打开解码器（video1）与编码器（video0）。节点标签是 video_device，SELinux 侧
-# 另在 vendor_sepolicy.cil 里给 mediacodec 域放行。
-/dev/video0	0660	media	media
-/dev/video1	0660	media	media
+# 打开解码器与编码器。节点编号取决于模块注册顺序：相机驱动先加载时 Venus 落到
+# video14 与 video15，固定写 video0/video1 会让服务在重启后失去权限。规则按
+# 通配匹配全部 video 节点，节点标签是 video_device，SELinux 侧另在
+# vendor_sepolicy.cil 里给 dby_codec2_default 域放行。
+/dev/video*	0660	media	media
+
+# 相机 media controller 与 v4l2 子设备。两者内核默认 root:root 0600，相机服务
+# 以 cameraserver 身份运行并带 media 组；vendor_file_contexts 把这两个节点标成
+# 平台的 video_device，hal_camera_default 域对它有读写许可。
+/dev/media*	0660	media	media
+/dev/v4l-subdev*	0660	media	media
+
+# AG3335 的 GNSS 控制节点与 SE0 串口。内核建为 root:root 0600，GNSS HAL 以 gps
+# 身份运行；gnss.rc 在 post-fs-data 里也会再改一次，覆盖节点早于 vendor 规则创建
+# 的情况。节点标签是 gnss_device，见 vendor_file_contexts。
+/dev/airoha_gps	0660	gps	system
+/dev/ttyHS1	0660	gps	system
