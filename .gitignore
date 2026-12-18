@@ -13,6 +13,10 @@
 # 构建与检查产生的中间文件
 /.venv/
 /.tmp/
+# 配方应用的 APK、class 与 dex 产物，构建脚本写入各自目录的 out/
+recipe/*/*/shared/apps/*/.tmp/
+recipe/*/*/shared/apps/*/build/
+recipe/*/*/shared/apps/*/out/
 __pycache__/
 *.pyc
 .ruff_cache/

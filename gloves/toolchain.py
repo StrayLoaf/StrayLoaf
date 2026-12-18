@@ -79,6 +79,9 @@ TOOLS: dict[str, Tool] = {
     "zipalign": Tool("zipalign", "签名前对齐覆盖包", "android-sdk-build-tools"),
     "apksigner": Tool("apksigner", "给覆盖包签名并复核", "android-sdk-build-tools"),
     "java": Tool("java", "运行 apksigner", "jre-openjdk"),
+    "javac": Tool("javac", "编译应用 APK 的 Java 源码", "jdk-openjdk"),
+    "d8": Tool("d8", "把应用 APK 的 class 转成 dex", "android-sdk-cmdline-tools-latest"),
+    "zip": Tool("zip", "把 classes.dex 加入 APK 骨架", "zip"),
     "ssh": Tool("ssh", "经 USB 网口执行设备命令", "openssh"),
 }
 
