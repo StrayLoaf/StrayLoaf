@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# accessory：配件伴随应用（扫描配对、辅助 GATT 保活与电量显示）。
+# 普通系统应用 APK，源码在 shared/apps/accessory；/vendor/app 下的文件使用平台的
+# vendor_app_file 标签，PackageManager 扫描与 app 进程读取都有现成许可。
+app/	vendor_app_file	accessory-root
+app/StrayLoafAccessory/	vendor_app_file	accessory-root
+app/StrayLoafAccessory/StrayLoafAccessory.apk	vendor_app_file	accessory-root
