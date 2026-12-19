@@ -1,6 +1,6 @@
 # tools 目录约定
 
-更新时间：2026-12-15 09:54 +08:00
+更新时间：2026-12-19 15:10 +08:00
 
 本目录收录启动、调试与设备配置所需的脚本和源文件，按运行位置与用途划分。
 
@@ -12,6 +12,7 @@
 | `fit/` | FIT 镜像描述文件 |
 | `touch-guide/` | 触摸采样引导应用，构建与用法见 `touch-guide/README.md` |
 | `touch-test/` | 触摸输入观察与记录应用，构建与用法见 `touch-test/README.md` |
+| `pen-test/` | 手写笔轨迹与压力采集应用及分析脚本，见 `pen-test/README.md` |
 | `video-probe/` | 视频解码探针应用，构建与用法见 `video-probe/README.md` |
 | `upstream/` | 针对上游软件包的补丁与扩展模块，每个子目录保留独立说明 |
 
