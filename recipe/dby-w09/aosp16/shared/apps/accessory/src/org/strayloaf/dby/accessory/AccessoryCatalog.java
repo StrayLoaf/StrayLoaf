@@ -22,8 +22,18 @@ final class AccessoryCatalog {
     // 笔的厂商 GATT 树使用私有基 UUID：服务 fe40、写特征 fe41、通知特征 fe42。
     static final UUID VENDOR_SERVICE =
             UUID.fromString("0000fe40-cc7a-482a-984a-7f2ed5b3e512");
+    static final UUID VENDOR_WRITE =
+            UUID.fromString("0000fe41-cc7a-482a-984a-7f2ed5b3e512");
     static final UUID VENDOR_KEEPALIVE =
             UUID.fromString("0000fe42-cc7a-482a-984a-7f2ed5b3e512");
+
+    // 笔连接后向 fe41 写入的三帧 HPP 能力协商序列，字节内容来自笔连接抓包。
+    static final byte[][] PEN_HANDSHAKE = {
+        {0x2d, 0x06, 0x01, 0x01, 0x01},
+        {0x53, 0x0f, (byte) 0xfe, 0x01, (byte) 0xfe, 0x01, (byte) 0xf1,
+                0x04, (byte) 0xeb, 0x05, 0x58, 0x02, 0x1a, 0x41, 0x0a, 0x01, 0x02},
+        {0x2d, 0x01, 0x01, 0x01, 0x02},
+    };
     static final int HUAWEI_COMPANY_ID = 0x053a;
 
     enum Kind {
@@ -58,6 +68,10 @@ final class AccessoryCatalog {
 
     static boolean isKeepaliveUuid(UUID uuid) {
         return VENDOR_KEEPALIVE.equals(uuid) || matchesShort(uuid, VENDOR_KEEPALIVE_SHORT);
+    }
+
+    static boolean isVendorWriteUuid(UUID uuid) {
+        return VENDOR_WRITE.equals(uuid);
     }
 
     static Kind classifyName(String name) {

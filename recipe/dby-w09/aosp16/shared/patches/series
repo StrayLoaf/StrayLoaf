@@ -38,6 +38,8 @@
 # qcom,dsi-phy-own-pll 时生效。
 0005-drm-dsi-phy-7nm-own-pll.patch    # kind: driver-patch
 # N9Z 触摸控制器：无自带固件，每次亮屏后由驱动下载 AFE 固件，通过 drm_panel_follower 跟随面板。
+# AFE 就绪后 SPI 取帧时钟由 9.6 MHz 提到 19.2 MHz，连续读帧失败时回退；笔悬浮用动态噪声底
+# 与幅度迟滞判定，坐标经五点质心与零滞后自适应滤波，压力带接触迟滞。
 0006-input-touchscreen-add-novatek-n9z.patch    # kind: new-driver
 # RT8555 背光升压驱动。
 0007-backlight-add-rt8555.patch    # kind: new-driver
@@ -78,8 +80,8 @@
 # 停掉继承的 timing engine。U-Boot 的扫描源 0x9c000000 在 msm 的 SMMU 域里
 # 没有映射，每条读像素都触发 context fault，风暴会拖住面板初始化的命令 DMA。
 0018-drm-dpu-stop-inherited-scanout.patch    # kind: driver-patch
-# 蓝牙笔的 HID 桥：M-Pencil 的压力与笔身轻点在 BLE HID 的 0x55 与 0x02
-# 报文里，坐标来自 novatek-n9z 的 SPI 扫描帧。驱动不创建 input 设备，
+# 蓝牙笔的 HID 桥：M-Pencil 的压力、频点与笔身轻点在 BLE HID 的 0x55、0x58
+# 与 0x02 报文里，坐标来自 novatek-n9z 的 SPI 扫描帧。驱动不创建 input 设备，
 # 把两个字段交给触摸驱动合成，并用笔的连接与断开来切换 HPP3.0 会话。
 0019-hid-add-huawei-pencil.patch    # kind: new-driver
 # soc0 的平台属性：主线 socinfo 驱动只把 hw_platform、platform_subtype、

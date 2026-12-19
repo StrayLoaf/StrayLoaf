@@ -1,6 +1,6 @@
 # AOSP 16 QPR2（DBY-W09）
 
-更新时间：2026-12-18 12:39 +08:00
+更新时间：2026-12-19 15:10 +08:00
 
 AOSP 16 QPR2 为华为 MatePad 11 2021（`DBY-W09`）上的 Android 系统镜像，配方名为
 `dby-w09/aosp16`。system 来自 AOSP 官方 arm64 GSI，vendor 分区由本仓库构建，内核为 ACK 6.18
@@ -14,8 +14,8 @@ GSI 构建号：`CP11.251209.009.A1`
 |:--|:--|:--|
 | 系统启动 | 可用 | super 内 system 与 vendor 两段，首阶段 init 切根后交给 GSI |
 | 显示 | 可用 | 双 DSI，1600 x 2560，hwc3 与 minigbm |
-| 触摸 | 可用 | Novatek N9Z，五点与手掌抑制 |
-| 触控笔 | 可用 | M-Pencil 3，蓝牙 HID 与面板坐标合并 |
+| 触摸 | 可用 | Novatek N9Z，五点与手掌抑制；AFE 就绪后 SPI 取帧时钟由 9.6 MHz 提升到 19.2 MHz，连续读帧失败时回退 |
+| 触控笔 | 可用 | M-Pencil 3，蓝牙 HID 与面板坐标合并；HPP3.0 会话、悬停、压力与橡皮已接入，倾斜角待实现 |
 | GPU | 可用 | Adreno 650，Turnip 渲染，SwiftShader 备用 |
 | 音频 | 可用 | 四路扬声器与四路模拟麦，ADSP |
 | Wi-Fi | 可用 | QCA6391，ath11k |

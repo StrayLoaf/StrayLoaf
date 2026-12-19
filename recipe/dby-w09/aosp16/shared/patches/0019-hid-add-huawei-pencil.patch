@@ -36,7 +36,7 @@ new file mode 100644
 index 000000000..cc2b2324b
 --- /dev/null
 +++ b/drivers/hid/hid-huawei-pencil.c
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,173 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * HUAWEI M-Pencil 的 HID 桥。
@@ -48,8 +48,9 @@ index 000000000..cc2b2324b
 + *
 + * 报文布局（实测）：0x55 的首字节为报告 ID，随后 2 字节是检测频点
 + * 索引（本机实测 8b c3），压力从偏移 3 起按小端有符号 16 位排列四路，
-+ * 前两路与后两路各自相等，第一路。轻点在同一时刻发出按键的按下与
-+ * 抬起两条记录，按 100 ms 窗口去重后算一次轻点。
++ * 前两路与后两路各自相等；第一路为零时改用偏移 7 的第三路。0x58
++ * 携带笔的初始双频，偏移 5、6 各为一个频点索引。轻点在同一时刻发出
++ * 按键的按下与抬起两条记录，按 100 ms 窗口去重后算一次轻点。
 + *
 + * 触摸驱动需要频点先于使能下发，固件才会输出带同步字的笔扫描帧。
 + */
@@ -61,6 +62,7 @@ index 000000000..cc2b2324b
 +#include "hid-ids.h"
 +
 +#define HP_REPORT_PRESSURE	0x55
++#define HP_REPORT_FREQ		0x58
 +#define HP_REPORT_TAP		0x02
 +
 +/* 一次轻点产生的多条报文落在同一时刻，窗口内只计一次 */
@@ -88,7 +90,9 @@ index 000000000..cc2b2324b
 +	int i;
 +
 +	switch (report->id) {
-+	case HP_REPORT_PRESSURE:
++	case HP_REPORT_PRESSURE: {
++		u16 pressure;
++
 +		if (size < 5)
 +			break;
 +		/*
@@ -97,8 +101,20 @@ index 000000000..cc2b2324b
 +		 */
 +		if (data[1] < 0xf2 && data[2] < 0xf2)
 +			nvt_pen_link_freq((data[1] << 8) | data[2]);
-+		/* 四路压力：倾斜时前后两组分离，书写只用第一路 */
-+		nvt_pen_link_pressure((u16)get_unaligned_le16(data + 3));
++		/* 四路压力：倾斜时前后两组分离，首路为零时取第三路 */
++		pressure = (u16)get_unaligned_le16(data + 3);
++		if (!pressure && size >= 9)
++			pressure = (u16)get_unaligned_le16(data + 7);
++		nvt_pen_link_pressure(pressure);
++		break;
++	}
++
++	case HP_REPORT_FREQ:
++		if (size < 7)
++			break;
++		/* 偏移 5、6 是初始双频，与 0x55 的实时频点走同一入口 */
++		if (data[5] < 0xf2 && data[6] < 0xf2)
++			nvt_pen_link_freq((data[5] << 8) | data[6]);
 +		break;
 +
 +	case HP_REPORT_TAP:

@@ -54,8 +54,10 @@ final class GattConnection {
     private boolean batterySubscribed;
     private boolean keepaliveSubscribing;
     private boolean keepaliveSubscribed;
+    private boolean handshakeStarted;
     private BluetoothGattCharacteristic batteryCharacteristic;
     private BluetoothGattCharacteristic keepaliveCharacteristic;
+    private BluetoothGattCharacteristic handshakeCharacteristic;
     private String stateText = "等待连接";
     private String inventory = "";
 
@@ -251,10 +253,12 @@ final class GattConnection {
     private void clearCharacteristics() {
         batteryCharacteristic = null;
         keepaliveCharacteristic = null;
+        handshakeCharacteristic = null;
         batterySubscribing = false;
         batterySubscribed = false;
         keepaliveSubscribing = false;
         keepaliveSubscribed = false;
+        handshakeStarted = false;
     }
 
     private void scheduleReconnect() {
@@ -330,6 +334,9 @@ final class GattConnection {
                 }
                 if (AccessoryCatalog.isKeepaliveUuid(characteristic.getUuid())) {
                     keepaliveCharacteristic = characteristic;
+                }
+                if (AccessoryCatalog.isVendorWriteUuid(characteristic.getUuid())) {
+                    handshakeCharacteristic = characteristic;
                 }
             }
         }
@@ -440,8 +447,43 @@ final class GattConnection {
         } else {
             Log.i(TAG, displayName() + " 通知已订阅: " + uuid);
         }
+        if (success && kind == AccessoryCatalog.Kind.PEN
+                && AccessoryCatalog.isKeepaliveUuid(uuid)) {
+            schedulePenHandshake();
+        }
         notifyListener();
         completeOperation();
+    }
+
+    private void schedulePenHandshake() {
+        if (closed || handshakeStarted || handshakeCharacteristic == null
+                || kind != AccessoryCatalog.Kind.PEN) {
+            return;
+        }
+        handshakeStarted = true;
+        for (byte[] frame : AccessoryCatalog.PEN_HANDSHAKE) {
+            byte[] payload = frame.clone();
+            enqueue(g -> {
+                int status;
+                try {
+                    status = g.writeCharacteristic(
+                            handshakeCharacteristic,
+                            payload,
+                            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+                } catch (SecurityException e) {
+                    Log.w(TAG, displayName() + " HPP 握手写缺少权限", e);
+                    return false;
+                }
+                if (status != BluetoothStatusCodes.SUCCESS) {
+                    Log.w(TAG, displayName() + " HPP 握手写启动失败 status=" + status);
+                    return false;
+                }
+                handler.postDelayed(this::completeOperation, 40);
+                return true;
+            });
+        }
+        Log.i(TAG, displayName() + " 启动 HPP 握手写入 "
+                + AccessoryCatalog.PEN_HANDSHAKE.length + " 帧");
     }
 
     private void handleCharacteristicRead(

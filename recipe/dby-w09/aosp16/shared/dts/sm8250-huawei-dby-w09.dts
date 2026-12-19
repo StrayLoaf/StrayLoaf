@@ -1159,7 +1159,11 @@
 	touchscreen@0 {
 		compatible = "novatek,n9z-spi";
 		reg = <0>;
-		spi-max-frequency = <16000000>;
+		/*
+		 * 驱动下载固件时降到 9.6 MHz，AFE 就绪后提频到 19.2 MHz 取帧；
+		 * 控制器上限写 19.2 MHz，连续读帧失败时驱动自动回退。
+		 */
+		spi-max-frequency = <19200000>;
 
 		interrupt-parent = <&tlmm>;
 		interrupts = <39 IRQ_TYPE_EDGE_FALLING>;

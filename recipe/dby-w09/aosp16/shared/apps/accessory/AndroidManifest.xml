@@ -3,7 +3,8 @@
     DBY-W09 的 M-Pencil 3 与磁吸键盘伴随应用。
     扫描走 BluetoothLeScanner：系统配对页的 startDiscovery 会过滤掉未声明
     LE 可发现位的笔广播。已绑定配件由 AccessoryService 维护辅助 GATT 连接，
-    订阅笔的厂商通知特征 fe42 并读取标准电量特征，输入通道仍交给系统 HOGP。
+    订阅笔的厂商通知特征 fe42、向写入特征 fe41 下发 HPP 协商并读取标准电量特征，
+    输入通道仍交给系统 HOGP。
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.strayloaf.dby.accessory"
