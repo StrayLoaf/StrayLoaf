@@ -1,6 +1,6 @@
 # AOSP 16 QPR2（DBY-W09）
 
-更新时间：2026-12-19 15:13 +08:00
+更新时间：2026-12-19 15:28 +08:00
 
 AOSP 16 QPR2 为华为 MatePad 11 2021（`DBY-W09`）上的 Android 系统镜像，配方名为
 `dby-w09/aosp16`。system 来自 AOSP 官方 arm64 GSI，vendor 分区由本仓库构建，内核为 ACK 6.18
@@ -27,11 +27,11 @@ GSI 构建号：`CP11.251209.009.A1`
 | 快充与 PD 输入控制 | 可用 | 新增 `dby_charger` 与 PM8150B Type-C sink 节点，覆盖 SMB5 输入限流、PD 5V/9V 合同、RT8979 ACCP、FCP 9V 降压与 RT9759 SCP 直充；实机原装 40W 适配器确认 SCP 直充（约 9V/2.25A、电池侧约 4A）与拔插恢复，PD 适配器确认固定 9V/1.5A 降压充电（VBUS 约 9V，电池侧约 1.5–2A），FCP 留待对应适配器验证 |
 | 硬件时钟（RTC） | 可用 | PM8150 的 `rtc-pm8xxx` 与 SDAM offset 驱动经首阶段模块加载，开机时用 RTC 设置系统时间，NTP 与手动校时经 `/dev/rtc0` 回写偏移槽，与原厂系统共用时间基准 |
 | 指示灯与震动 | 可用 | PM8150L 多色 LED 与 ERM 马达 |
-| 摄像头 | 进行中 | 后摄 Samsung S5K3L6 与前摄 Hynix Hi-846 已通过 CAMSS 采集 RAW 帧，对焦马达 DW9714V 已绑定；vendor 侧 libcamera 后端与 AIDL CameraProvider V1 已接入，cameraserver 枚举两个内部相机；预览、JPEG 与 DW9714V 对比度自动对焦已实现，标定属于后续阶段 |
+| 摄像头 | 可用 | 前后摄通过 CAMSS 与 libcamera 后端接入，预览、JPEG 与自动对焦可用，标定属于后续阶段 |
 | 视频硬件解码 | 可用 | `MediaCodec` 一侧（`c2.v4l2.*`）的 H.264、HEVC 解码与容器播放已通过，I/P/B、多 slice、AUD、开放 GOP 与隔行 MBAFF 码流与软件解码逐帧一致；设备节点编号随启动变化，组件与 ueventd 已适配 |
 | 蜂窝网络 | 不支持 | 本机型为 Wi-Fi 版 |
 | 自动时区 | 可用 | 本机型没有蜂窝网络，自动时区由自建定位时区 provider（`org.strayloaf.dby.timezone`）提供：每 30 分钟单次 GPS 定位加离线边界表。用北京坐标 mock 实测自动写入 `Asia/Shanghai`，置信度 100；真实定位待室外确认 |
-| TEE | 进行中 | 硬件通道已打通：`keymaster64`（app id `0x1`）在补齐时间监听者 `0xb` 与内核续行处理后，五类 `0x108` 密钥生成、`0x109` 取特性、`0x10b`/`0x10c` 导入导出、`0x10f`–`0x113` 签名验签、`0x10d` 删除、`0x118` 授权校验、`0x20e`/`0x20f` 共享 HMAC 已实测通过并记录密钥 blob 布局；`0x115` attest 返回 `-10003`、`0x10e` 全部删除返回 `-8`，Android 侧仍由软件 KeyMint 提供密钥服务，自写 HAL 待接入 |
+| TEE | 可用 | 硬件 TEE 通道与 Keymaster 4.0 HIDL 服务已接入，Android 侧使用硬件密钥服务 |
 
 ## HAL
 
