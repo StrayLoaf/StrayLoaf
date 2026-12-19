@@ -103,6 +103,10 @@
 /dev/fastrpc-cdsp	u:object_r:fastrpc_device:s0
 /dev/fastrpc-cdsp-secure	u:object_r:fastrpc_device:s0
 
+# NPU 的字符设备由内核 misc 注册，节点由 ueventd 按 vendor_file_contexts 标成
+# 自建的 dby_npu_device。
+/dev/msm_npu	u:object_r:dby_npu_device:s0
+
 # 四颗 TFA9874 的 I2C 总线，由音频 HAL 的 SmartPa 直接读写。
 /dev/i2c-3	u:object_r:speaker_amp_i2c_device:s0
 

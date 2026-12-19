@@ -665,6 +665,14 @@
 (roletype object_r fastrpc_device)
 (allow hexagonrpcd fastrpc_device (chr_file (open read write getattr ioctl map)))
 
+; NPU 的 /dev/msm_npu：首阶段模块加载时 misc 设备先于 vendor 挂载创建，
+; dby-w09.rc 在 on fs 里补一次 relabel，节点类型挂进 dev_type 以便 ueventd 创建。
+(type dby_npu_device)
+(typeattributeset dev_type (dby_npu_device))
+(roletype object_r dby_npu_device)
+(allow shell dby_npu_device (chr_file (open read write getattr ioctl map)))
+(allow su dby_npu_device (chr_file (open read write getattr ioctl map)))
+
 ; persist 上的传感器注册表。原厂盘上带的是 HarmonyOS 的类型，本机策略里没有，
 ; restorecon 会按 vendor_file_contexts 改成 dby_persist_sensors_file。
 (type dby_persist_sensors_file)

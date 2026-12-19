@@ -9,6 +9,7 @@
 /dts-v1/;
 
 #include <dt-bindings/clock/qcom,camcc-sm8250.h>
+#include <dt-bindings/clock/qcom,sm8250-npucc.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/iio/qcom,spmi-vadc.h>
 #include <dt-bindings/leds/common.h>
@@ -1679,6 +1680,121 @@
 &cdsp {
 	firmware-name = "qcom/sm8250/dby-w09/cdsp.mdt";
 	status = "okay";
+};
+
+/*
+ * 独立 NPU 子系统（NPU230，PAS id 23）。原厂 firmware 位于 modem 分区的
+ * FAT 镜像 image/npu.mdt 与 b00..b06；NPU_CC 与 QDSP6SS 的时钟分两个平台
+ * 设备描述，core GDSC 归属于 NPU_CC。六档 clock 频率与 vreg 取自原厂
+ * kona-v2 的 npu-pwrlevels。
+ */
+&soc {
+	npucc: clock-controller@9980000 {
+		compatible = "qcom,sm8250-npucc";
+		reg = <0x0 0x09980000 0x0 0x10000>;
+		reg-names = "npu_cc";
+		clocks = <&rpmhcc RPMH_CXO_CLK>,
+			 <&rpmhcc RPMH_CXO_CLK_A>,
+			 <&gcc GCC_NPU_GPLL0_CLK_SRC>,
+			 <&gcc GCC_NPU_GPLL0_DIV_CLK_SRC>,
+			 <&gcc GCC_NPU_CFG_AHB_CLK>;
+		clock-names = "bi_tcxo", "bi_tcxo_ao", "gpll0", "gpll0_div",
+			      "iface";
+		power-domains = <&rpmhpd RPMHPD_CX>;
+		required-opps = <&rpmhpd_opp_low_svs>;
+		#clock-cells = <1>;
+		#reset-cells = <1>;
+		#power-domain-cells = <1>;
+	};
+
+	npudspcc: clock-controller@9800000 {
+		compatible = "qcom,sm8250-npudspcc";
+		reg = <0x0 0x09800000 0x0 0x20000>;
+		clocks = <&rpmhcc RPMH_CXO_CLK>;
+		clock-names = "bi_tcxo";
+		power-domains = <&rpmhpd RPMHPD_CX>;
+		required-opps = <&rpmhpd_opp_low_svs>;
+		#clock-cells = <1>;
+	};
+
+	npu: npu@9900000 {
+		compatible = "qcom,sm8250-npu";
+		reg = <0x0 0x09900000 0x0 0x20000>,
+		      <0x0 0x099f0000 0x0 0x10000>,
+		      <0x0 0x09980000 0x0 0x10000>,
+		      <0x0 0x17c00000 0x0 0x10000>,
+		      <0x0 0x01f40000 0x0 0x40000>;
+		reg-names = "tcm", "core", "cc", "apss_shared", "tcsr";
+		interrupts = <GIC_SPI 364 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 366 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 368 IRQ_TYPE_EDGE_RISING>,
+			     <GIC_SPI 365 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "error_irq", "wdg_bite_irq", "ipc_irq",
+				  "general_irq";
+		iommus = <&apps_smmu 0x1081 0x400>,
+			 <&apps_smmu 0x1082 0x400>,
+			 <&apps_smmu 0x10a1 0x400>,
+			 <&apps_smmu 0x10a2 0x400>,
+			 <&apps_smmu 0x10c1 0x400>,
+			 <&apps_smmu 0x10c2 0x400>;
+		qcom,npu-dsp-sid-mapped;
+		clocks = <&npucc NPU_CC_XO_CLK>,
+			 <&npucc NPU_CC_CORE_CLK>,
+			 <&npucc NPU_CC_CAL_HM0_CLK>,
+			 <&npucc NPU_CC_CAL_HM1_CLK>,
+			 <&npucc NPU_CC_CAL_HM0_CDC_CLK>,
+			 <&npucc NPU_CC_CAL_HM1_CDC_CLK>,
+			 <&npucc NPU_CC_NOC_AXI_CLK>,
+			 <&npucc NPU_CC_NOC_AHB_CLK>,
+			 <&npucc NPU_CC_NOC_DMA_CLK>,
+			 <&npucc NPU_CC_LLM_CLK>,
+			 <&npucc NPU_CC_LLM_XO_CLK>,
+			 <&npucc NPU_CC_LLM_TEMP_CLK>,
+			 <&npucc NPU_CC_LLM_CURR_CLK>,
+			 <&npucc NPU_CC_DL_LLM_CLK>,
+			 <&npucc NPU_CC_ISENSE_CLK>,
+			 <&npucc NPU_CC_DPM_CLK>,
+			 <&npucc NPU_CC_DPM_XO_CLK>,
+			 <&npucc NPU_CC_DL_DPM_CLK>,
+			 <&npucc NPU_CC_RSC_XO_CLK>,
+			 <&npucc NPU_CC_DPM_TEMP_CLK>,
+			 <&npucc NPU_CC_CAL_HM0_DPM_IP_CLK>,
+			 <&npucc NPU_CC_CAL_HM1_DPM_IP_CLK>,
+			 <&npucc NPU_CC_S2P_CLK>,
+			 <&npucc NPU_CC_BWMON_CLK>,
+			 <&npucc NPU_CC_CAL_HM0_PERF_CNT_CLK>,
+			 <&npucc NPU_CC_CAL_HM1_PERF_CNT_CLK>,
+			 <&npucc NPU_CC_BTO_CORE_CLK>,
+			 <&npudspcc NPU_DSP_CORE_CLK_SRC>,
+			 <&gcc GCC_NPU_AXI_CLK>,
+			 <&gcc GCC_NPU_DMA_CLK>;
+		clock-names = "xo_clk", "npu_core_clk", "cal_hm0_clk",
+			      "cal_hm1_clk", "cal_hm0_cdc_clk", "cal_hm1_cdc_clk",
+			      "axi_clk", "ahb_clk", "dma_clk", "llm_clk",
+			      "llm_xo_clk", "llm_temp_clk", "llm_curr_clk",
+			      "dl_llm_clk", "isense_clk", "dpm_clk", "dpm_xo_clk",
+			      "dl_dpm_clk", "rsc_xo_clk", "dpm_temp_clk",
+			      "cal_hm0_dpm_ip_clk", "cal_hm1_dpm_ip_clk", "s2p_clk",
+			      "bwmon_clk", "cal_hm0_perf_cnt_clk",
+			      "cal_hm1_perf_cnt_clk", "bto_core_clk",
+			      "dsp_core_clk_src", "gcc_axi", "gcc_dma";
+		power-domains = <&rpmhpd RPMHPD_CX>,
+				<&npucc NPU_CORE_GDSC>;
+		power-domain-names = "cx", "gdsc";
+		resets = <&npucc NPU_CC_DPM_TEMP_CLK_ARES>,
+			 <&npucc NPU_CC_LLM_CURR_CLK_ARES>,
+			 <&npucc NPU_CC_LLM_TEMP_CLK_ARES>;
+		reset-names = "dpm_temp_clk", "llm_curr_clk", "llm_temp_clk";
+		interconnects = <&compute_noc MASTER_NPU 0
+				 &mc_virt SLAVE_EBI_CH0 0>,
+				<&gem_noc MASTER_AMPSS_M0 0
+				 &config_noc SLAVE_NPU_CFG 0>;
+		interconnect-names = "npu-ddr", "cpu-cfg";
+		memory-region = <&npu_mem>;
+		qcom,qmp = <&aoss_qmp>;
+		firmware-name = "qcom/sm8250/dby-w09/npu.mdt";
+		status = "okay";
+	};
 };
 
 /*

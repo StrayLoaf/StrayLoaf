@@ -243,6 +243,10 @@ CONFIG_VIDEO_HI846=m
 CONFIG_VIDEO_DW9714=m
 CONFIG_VIDEO_QCOM_VENUS=m
 CONFIG_SM_VIDEOCC_8250=m
+# NPU（SM8250 NPU230）：npucc 提供 NPU_CC 时钟、复位与 core GDSC，
+# qcom-npu 经 PAS id 23 加载原厂 npu.mdt 并注册 /dev/msm_npu。
+CONFIG_SM_NPUCC_8250=m
+CONFIG_QCOM_NPU=m
 
 # DMA-BUF 堆。gki_defconfig 只打开 DMABUF_HEAPS 框架，两个后端都没开，
 # /dev/dma_heap 下没有任何节点。minigbm 的 cros_gralloc 在 allocate() 里按名字
@@ -351,6 +355,8 @@ CONFIG_QRTR_MHI=m
 # 整条链停在 remoteproc 之前。IPCC 与 hwspinlock 都要排在 smp2p 之前加载。
 CONFIG_QCOM_IPCC=m
 CONFIG_HWSPINLOCK_QCOM=m
+# AOSS QMP：NPU 上电通过 qmp 通知 AOP 打开 npu_on，缺席时驱动只能跳过这一步。
+CONFIG_QCOM_AOSS_QMP=m
 CONFIG_RPMSG_QCOM_GLINK_SMEM=m
 CONFIG_QCOM_SYSMON=m
 CONFIG_QRTR_SMD=m

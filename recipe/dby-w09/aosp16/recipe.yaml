@@ -537,6 +537,14 @@ inputs:
       target: firmware-adsp/lib/firmware/qcom/sm8250/dby-w09/
       tree: sha256:f7ba4426dc6dc2723b3d14fb602dffac6a0648891d770817aa26040049885562
 
+    # NPU（PAS id 23）：固件从同一 FAT 镜像的 npu.mdt 与 npu.b00..b06 提取，
+    # 用 tools/host/qcom/dby-w09/npu-firmware.py 抽出。驱动在首次打开
+    # /dev/msm_npu 时加载，固件另随 vendor 区发布一份。
+    - id: npu
+      from: dir:blobs/npu/vendor/firmware/qcom/sm8250/dby-w09
+      target: firmware-npu/lib/firmware/qcom/sm8250/dby-w09/
+      tree: sha256:1cd6081da7e2344e64b625d1d41f8af8bcda1bdf83134ac4af2315b29eb34594
+
     # CDSP（PAS id 18）：固件与 Venus 一样从 modem 分区的 FAT 镜像提取，成员为
     # cdsp.mdt 与 mdt 中 filesz 非零的 b 分片，用 tools/host/qcom/dby-w09/
     # cdsp-firmware.py 抽出。主线 qcom_q6v5_pas 在首阶段加载它，该固件另随 vendor
@@ -689,13 +697,13 @@ ramdisk:
     # 首阶段的挂载表：首阶段 init 读取 ramdisk 根的 /fstab.qcom，vendor 镜像里另有一份
     # 供第二阶段的 mount_all
     - {from: shared/boot/fstab.qcom, to: fstab.qcom}
-  # 固件覆盖层由 pantry 条目的 target 铺成：单文件进 firmware/，四棵整树各占一个目录，
+  # 固件覆盖层由 pantry 条目的 target 铺成：单文件进 firmware/，五棵整树各占一个目录，
   # 按这里的顺序合入。每次 fetch 整目录重建。
   #
   # 模块都在首阶段从 ramdisk 的 /lib/modules 加载，此时 /vendor 还没挂载，各驱动
-  # request_firmware() 只能命中 ramdisk 的 /lib/firmware：venus、SLPI、ADSP 与 CDSP 的
-  # 固件因此要从这里进镜像，vendor 段再铺一份供 SSR 后的重新请求。
-  overlay: [firmware, firmware-slpi, firmware-adsp, firmware-cdsp, firmware-venus]
+  # request_firmware() 只能命中 ramdisk 的 /lib/firmware：venus、SLPI、ADSP、CDSP 与 NPU
+  # 的固件因此要从这里进镜像，vendor 段再铺一份供 SSR 后的重新请求。
+  overlay: [firmware, firmware-slpi, firmware-adsp, firmware-cdsp, firmware-npu, firmware-venus]
   compress: gzip
   debug:
     marker: force_debuggable
@@ -879,7 +887,7 @@ vendor:
   trees:
     - {from: ["pantry:firmware/lib/firmware", "pantry:firmware-adsp/lib/firmware",
                "pantry:firmware-slpi/lib/firmware", "pantry:firmware-cdsp/lib/firmware",
-               "pantry:firmware-venus/lib/firmware"],
+               "pantry:firmware-npu/lib/firmware", "pantry:firmware-venus/lib/firmware"],
        to: firmware, list: shared/lists/firmware-vendor.list,
        label: vendor_firmware_file}
 
@@ -1025,6 +1033,10 @@ taste:
     # 固件同时留在 /vendor/firmware，供子系统重启后重新请求。
     - {name: cdsp-device, run: "ls /dev/fastrpc-cdsp /dev/fastrpc-cdsp-secure", expect_nonempty: true, timeout: 30}
     - {name: cdsp-firmware, run: "stat -c %s /vendor/firmware/qcom/sm8250/dby-w09/cdsp.mdt", expect_nonempty: true}
+    # NPU 驱动在首阶段加载，/dev/msm_npu 由 misc 设备注册；固件在 vendor 里保留
+    # npu.mdt 与 b00..b06，首次打开设备时按 firmware-name 读取。
+    - {name: npu-device, run: "ls /dev/msm_npu", expect_nonempty: true, timeout: 30}
+    - {name: npu-firmware, run: "stat -c %s /vendor/firmware/qcom/sm8250/dby-w09/npu.mdt", expect_nonempty: true}
     # Codec2 store 以 HIDL 注册，同一个进程同时应答 1.0、1.1、1.2；lshal 的 pid
     # 列显示它来自 dby.hardware.media.c2-service，区别于平台自带的 software store
     - {name: media-c2-store, run: "lshal | grep 'android.hardware.media.c2@1.2::IComponentStore/default'", expect_nonempty: true, timeout: 30}

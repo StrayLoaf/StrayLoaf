@@ -55,6 +55,8 @@ qcom_pil_info
 qrtr
 qcom_q6v5
 qcom_q6v5_pas
+# AOSS QMP 给 NPU 发 npu_on；排在 qcom-npu 之前加载。
+qcom_aoss
 # glink 与 sysmon 是 q6v5 之后的通信层，APR 与 QRTR 经 glink 的
 # rpmsg 端点传递；fastrpc 给 SLPI 提供用户态调用通道。提供者排在消费者之前。
 qcom_glink_smem
@@ -131,6 +133,11 @@ clk-rpmh
 gcc-sm8250
 phy-qcom-qmp-ufs
 ufs-qcom
+
+# NPU：NPU_CC 的父时钟来自 GCC，GDSC 作为 CX 的子域注册，providers
+# 排在消费者之前；qcom-npu 通过符号依赖 npucc-sm8250。
+npucc-sm8250
+qcom-npu
 
 # 摄像头：CAMCC 的父时钟来自 gcc-sm8250，因此排在它之后；i2c-qcom-cci
 # 需要 CAMCC 的 CCI 时钟，CAMSS 与两颗传感器再依次绑定到 CCI 适配器。

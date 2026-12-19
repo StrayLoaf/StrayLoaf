@@ -227,3 +227,9 @@
 # HS PHY 的 dpdm 调节器：充电芯片做 BC1.2 与 ACCP 检测时把 D+/D- 切到
 # UTMI non-driving 高阻，避免 USB PHY 终端电阻干扰识别结果。
 0047-phy-qcom-snps-femto-add-dpdm-regulator.patch    # kind: driver-patch
+# SM8250 NPU 时钟控制器：NPU_CC 的时钟、复位与 core GDSC，以及 QDSP6SS 的
+# DSP core RCG 与 PLL；向 NPU 驱动导出掉电后的重配置与 RCG 同步入口。
+0048-clk-qcom-add-sm8250-npucc.patch    # kind: new-driver
+# 独立 NPU（PAS id 23）驱动：管理电源、固件加载与 HFI IPC，提供原厂 ioctl
+# ABI 的 /dev/msm_npu，含 UAPI 头。
+0049-misc-add-qcom-npu.patch    # kind: new-driver
