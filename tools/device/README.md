@@ -1,9 +1,9 @@
 # 设备侧工具
 
-更新时间：2026-12-17 10:17 +08:00
+更新时间：2026-12-19 15:11 +08:00
 
 本目录的程序在设备上运行，先在主机交叉编译，再推送到设备。本文件说明调试类工具：寄存器、
-刷新率、Venus 解码与 Airoha GNSS 的探针，以及 GNSS 固件下发工具。其余程序按用途列出
+刷新率、Venus 解码、CDSP FastRPC 与 Airoha GNSS 的探针，以及 GNSS 固件下发工具。其余程序按用途列出
 如下，安装脚本位于各自目录内。
 
 | 程序 | 用途 |
@@ -12,6 +12,7 @@
 | `pen-capture.py` | 采集笔的 hidraw 原始报文，按 HID_ID 匹配节点 |
 | `bt-pair-accessory.sh` | 把蓝牙键盘或笔从零配对到本机控制器 |
 | `dby-powerkeyd.c` | 电源键与音量键的手势策略守护进程 |
+| `cdsp-probe.c` | 验证 CDSP（计算 DSP）的 FastRPC 节点、attach 与 DSP capabilities 调用 |
 | `wake-screen.c` | 通过 uinput 注入 `KEY_WAKEUP`，唤醒 DPMS 关闭的会话 |
 | `keep-awake.c` | 用虚拟鼠标的成对相对位移重置合成器空闲计时 |
 | `vibra-test.c` | 通过 evdev 播放一次 `FF_RUMBLE`，验证振动马达 |
@@ -369,3 +370,26 @@ adb shell /data/local/tmp/airoha-download --dir /data/local/tmp/airoha
 以 `A5` 状态码拒绝。向 DA 注入诊断代码确认 SPI 控制器发送链路正常，状态寄存器、RDID、复位
 后的 RDID 与映射内存 `0x08003000` 均读到全零。完整上电日志在 `Boot failed, reset ...` 后
 重复一次并以 `System halt!` 结束；原厂系统上 GNSS 可以定位，后续对照原厂引导链与供电配置。
+
+## cdsp-probe
+
+验证 CDSP（计算 DSP）的 FastRPC 基础通路：打开 `/dev/fastrpc-cdsp`，发送根 PD 的
+`FASTRPC_IOCTL_INIT_ATTACH` 调用，再连续读取 DSP capabilities。使用主线 fastrpc 驱动的
+UAPI，节点名与 ioctl 编号取自 ACK 6.18，原厂 4.19 `adsprpc` 的 `/dev/cdsprpc-smd` 与旧
+ioctl 集合不适用。
+
+```bash
+aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static tools/device/cdsp-probe.c -o cdsp-probe
+adb root && adb push cdsp-probe /data/local/tmp/
+adb shell chmod +x /data/local/tmp/cdsp-probe
+adb shell /data/local/tmp/cdsp-probe
+```
+
+`--device` 指定其它 FastRPC 节点，`--attrs N` 控制查询的属性个数（1..256，缺省 32）。
+退出码 0 表示设备节点打开、`INIT_ATTACH` 与 `GET_DSP_INFO` 全部成功；1 表示其中一步失败；
+2 表示参数错误。
+
+实测（2026-12-19）：CDSP 在首阶段启动，`/dev/fastrpc-cdsp` 与
+`/dev/fastrpc-cdsp-secure` 的属主为 `system:system`、标签为 `fastrpc_device`；`INIT_ATTACH`
+成功，32 项属性中 5 项非零（`attr[1]=0x1`、`attr[3]=0x4`、`attr[4]=0x40000`、
+`attr[5]=0x1`、`attr[6]=0x8f66`），退出码 0。

@@ -1,6 +1,6 @@
 # tools 目录约定
 
-更新时间：2026-12-19 15:10 +08:00
+更新时间：2026-12-19 15:11 +08:00
 
 本目录收录启动、调试与设备配置所需的脚本和源文件，按运行位置与用途划分。
 
@@ -35,6 +35,7 @@
 | `host/patch-kinds.py [--profile 档位]` | 统计补丁序列的层次分布，判定发布档是否残留诊断补丁 |
 | `device/regdump.c` | 通过 `/dev/mem` 读写 32 位 MMIO 寄存器 |
 | `device/drm-refresh.c` | 测量当前刷新率，或切换到指定刷新率的模式并复核 |
+| `device/cdsp-probe.c` | 验证 CDSP 的 FastRPC 节点、attach 与 DSP capabilities 调用 |
 
-`host/qcom/` 放 Venus 码流与固件、ath11k board data、EDK2 与 GPT 的主机侧脚本，
+`host/qcom/` 放 Venus 与 CDSP 的码流和固件、ath11k board data、EDK2 与 GPT 的主机侧脚本，
 `host/selinux/` 与 `host/windows/` 分别处理 SELinux 策略与 Windows 侧材料。

@@ -1,6 +1,6 @@
 # AOSP 16 QPR2（DBY-W09）
 
-更新时间：2026-12-19 15:10 +08:00
+更新时间：2026-12-19 15:11 +08:00
 
 AOSP 16 QPR2 为华为 MatePad 11 2021（`DBY-W09`）上的 Android 系统镜像，配方名为
 `dby-w09/aosp16`。system 来自 AOSP 官方 arm64 GSI，vendor 分区由本仓库构建，内核为 ACK 6.18
@@ -17,6 +17,7 @@ GSI 构建号：`CP11.251209.009.A1`
 | 触摸 | 可用 | Novatek N9Z，五点与手掌抑制；AFE 就绪后 SPI 取帧时钟由 9.6 MHz 提升到 19.2 MHz，连续读帧失败时回退 |
 | 触控笔 | 可用 | M-Pencil 3，蓝牙 HID 与面板坐标合并；HPP3.0 会话、悬停、压力与橡皮已接入，倾斜角待实现 |
 | GPU | 可用 | Adreno 650，Turnip 渲染，SwiftShader 备用 |
+| NPU（CDSP） | 可用 | Hexagon 计算 DSP，原厂 `cdsp.mdt` 与分片由 `qcom_q6v5_pas` 启动，FastRPC 提供 `/dev/fastrpc-cdsp` 与 `/dev/fastrpc-cdsp-secure`；`cdsp-probe` 验证 `INIT_ATTACH` 与 `GET_DSP_INFO`，32 项属性中 5 项非零 |
 | 音频 | 可用 | 四路扬声器与四路模拟麦，ADSP |
 | Wi-Fi | 可用 | QCA6391，ath11k |
 | 蓝牙 | 可用 | QCA6391，磁吸键盘与触控笔 |
@@ -99,6 +100,7 @@ gloves bake dby-w09/aosp16 --hal prebuilt --answer 'bd-address=02 00 00 00 00 01
 | `ramdisk-partition.img` | 原厂 `ramdisk` 分区转储，带 AVB footer；`serve` 每轮写回，footer 被覆盖时 ABL 判定 `Unbootable` |
 | `blobs/touch-pen/`、`blobs/sensors/`、`blobs/audio/` | 原厂固件与校准数据 |
 | `blobs/venus/` | Venus 固件，用 `tools/host/qcom/dby-w09/venus-firmware.py` 从 `dump/loaf/modem.img` 抽出 |
+| `blobs/cdsp/` | CDSP 固件，用 `tools/host/qcom/dby-w09/cdsp-firmware.py` 从 `dump/loaf/modem.img` 抽出 |
 | `aosp_arm64-exp-CP11.251209.009.A1-14840729-59a822d9.zip` | AOSP 官方 arm64 GSI |
 | `android-36-default-arm64.zip` | SDK 模拟器镜像，用于首阶段 init |
 | `Huawei865870_devprg.elf` | EDL programmer，写入 super 时使用 |

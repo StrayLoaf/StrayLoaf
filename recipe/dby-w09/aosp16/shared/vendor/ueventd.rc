@@ -1,5 +1,5 @@
 # 内核按 misc 设备的默认值把 /dev/fastrpc-* 建出来，属主是 root:root 0600；
-# hexagonrpcd 以 system 身份运行（理由见 hexagonrpcd.rc），因此把这两个节点改成
+# hexagonrpcd 以 system 身份运行（理由见 hexagonrpcd.rc），因此把这几处节点改成
 # system:system 0660。节点标签是 vendor_file_contexts 里的 fastrpc_device，属主变更
 # 由平台给 dev_type 的 setattr 许可放行。
 #
@@ -8,6 +8,8 @@
 
 /dev/fastrpc-sdsp	0660	system	system
 /dev/fastrpc-adsp	0660	system	system
+/dev/fastrpc-cdsp	0660	system	system
+/dev/fastrpc-cdsp-secure	0660	system	system
 
 # 面板背光。驱动建出 backlight 类设备时 brightness 是 root:root 0644，composer HAL
 # 以 system:graphics 运行，写不进去。ueventd 按 class 设备名匹配这条规则，

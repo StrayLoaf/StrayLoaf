@@ -93,9 +93,11 @@
 /(vendor|system/vendor)/bin/hw/android\.hardware\.bluetooth-service\.default	u:object_r:hal_bluetooth_default_exec:s0
 /dev/rfkill	u:object_r:dby_rfkill_device:s0
 
-# FastRPC 的 misc 节点由内核创建，ueventd 按这两条规则给它自己的类型。
+# FastRPC 的 misc 节点由内核创建，ueventd 按下面的规则给它自己的类型。
 /dev/fastrpc-adsp	u:object_r:fastrpc_device:s0
 /dev/fastrpc-sdsp	u:object_r:fastrpc_device:s0
+/dev/fastrpc-cdsp	u:object_r:fastrpc_device:s0
+/dev/fastrpc-cdsp-secure	u:object_r:fastrpc_device:s0
 
 # 四颗 TFA9874 的 I2C 总线，由音频 HAL 的 SmartPa 直接读写。
 /dev/i2c-3	u:object_r:speaker_amp_i2c_device:s0

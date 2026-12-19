@@ -1671,6 +1671,17 @@
 };
 
 /*
+ * CDSP（计算 DSP，PAS id 18）。固件与 SLPI、ADSP 一样来自 modem 分区的
+ * FAT 镜像，成员为 cdsp.mdt 与 b00..b11 中实际存在的分片；sm8250.dtsi 的
+ * cdsp 节点已带 glink-edge 下的 fastrpc 节点（compute-cb@1..8 与
+ * qcom,non-secure-domain），这里只打开节点并指定固件路径。
+ */
+&cdsp {
+	firmware-name = "qcom/sm8250/dby-w09/cdsp.mdt";
+	status = "okay";
+};
+
+/*
  * ADSP 音频服务通过 SID 0x1801 访问主机内存，q6asm 的 dais 节点已声明
  * 该流。q6afe 的共享内存映射命令需要同一个流，否则 DSP 收到 CPU 物理
  * 地址后无法经 SMMU 翻译，触发上下文错误并让 audio_process 崩溃。

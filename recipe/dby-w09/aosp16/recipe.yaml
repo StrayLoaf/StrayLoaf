@@ -502,8 +502,9 @@ inputs:
       target: firmware/lib/firmware/ath11k/QCA6390/hw2.0/board-2.bin
       hash: sha256:062fc8a1614dd5f561cef5d2c9b24bd5dc69c50960154a25278ade519f022f2e
 
-    # 传感器与音频：SLPI 与 ADSP 的固件由 qcom_q6v5_pas 按 slpi.mdt、adsp.mdt 加载，
-    # b00 起是分片。每棵树独占一个 target，目录指纹按来源整树固定，换一份厂商包即触发重铺
+    # 传感器、音频与计算 DSP：SLPI、ADSP 与 CDSP 的固件由 qcom_q6v5_pas 按
+    # slpi.mdt、adsp.mdt、cdsp.mdt 加载，b00 起是分片。每棵树独占一个 target，
+    # 目录指纹按来源整树固定，换一份厂商包即触发重铺
     - id: slpi
       from: dir:blobs/sensors/vendor/firmware/qcom/sm8250/dby-w09/slpi
       target: firmware-slpi/lib/firmware/qcom/sm8250/dby-w09/
@@ -512,6 +513,15 @@ inputs:
       from: dir:blobs/audio/vendor/firmware/adsp
       target: firmware-adsp/lib/firmware/qcom/sm8250/dby-w09/
       tree: sha256:f7ba4426dc6dc2723b3d14fb602dffac6a0648891d770817aa26040049885562
+
+    # CDSP（PAS id 18）：固件与 Venus 一样从 modem 分区的 FAT 镜像提取，成员为
+    # cdsp.mdt 与 mdt 中 filesz 非零的 b 分片，用 tools/host/qcom/dby-w09/
+    # cdsp-firmware.py 抽出。主线 qcom_q6v5_pas 在首阶段加载它，该固件另随 vendor
+    # 区发布一份，供子系统崩溃重启后重新请求。
+    - id: cdsp
+      from: dir:blobs/cdsp/vendor/firmware/qcom/sm8250/dby-w09
+      target: firmware-cdsp/lib/firmware/qcom/sm8250/dby-w09/
+      tree: sha256:f1836cd5cf97e218554d5349c4308558a53b0619ee07e38df69a5d8b20cca9b4
 
     # Venus 视频加速器：固件不随 vendor 分区发布，需用 tools/host/qcom/dby-w09/
     # venus-firmware.py 从 modem 分区的 FAT 镜像提取，成员为 venus.mdt 与 b00..b10、b19。
@@ -643,13 +653,13 @@ ramdisk:
     # 首阶段的挂载表：首阶段 init 读取 ramdisk 根的 /fstab.qcom，vendor 镜像里另有一份
     # 供第二阶段的 mount_all
     - {from: shared/boot/fstab.qcom, to: fstab.qcom}
-  # 固件覆盖层由 pantry 条目的 target 铺成：单文件进 firmware/，三棵整树各占一个目录，
+  # 固件覆盖层由 pantry 条目的 target 铺成：单文件进 firmware/，四棵整树各占一个目录，
   # 按这里的顺序合入。每次 fetch 整目录重建。
   #
   # 模块都在首阶段从 ramdisk 的 /lib/modules 加载，此时 /vendor 还没挂载，各驱动
-  # request_firmware() 只能命中 ramdisk 的 /lib/firmware：venus、SLPI 与 ADSP 的固件
-  # 因此要从这里进镜像，vendor 段再铺一份供 SSR 后的重新请求。
-  overlay: [firmware, firmware-slpi, firmware-adsp, firmware-venus]
+  # request_firmware() 只能命中 ramdisk 的 /lib/firmware：venus、SLPI、ADSP 与 CDSP 的
+  # 固件因此要从这里进镜像，vendor 段再铺一份供 SSR 后的重新请求。
+  overlay: [firmware, firmware-slpi, firmware-adsp, firmware-cdsp, firmware-venus]
   compress: gzip
   debug:
     marker: force_debuggable
@@ -820,7 +830,8 @@ vendor:
   # vendor_file 没有读许可
   trees:
     - {from: ["pantry:firmware/lib/firmware", "pantry:firmware-adsp/lib/firmware",
-               "pantry:firmware-slpi/lib/firmware", "pantry:firmware-venus/lib/firmware"],
+               "pantry:firmware-slpi/lib/firmware", "pantry:firmware-cdsp/lib/firmware",
+               "pantry:firmware-venus/lib/firmware"],
        to: firmware, list: shared/lists/firmware-vendor.list,
        label: vendor_firmware_file}
 
@@ -960,6 +971,10 @@ taste:
     # 固件只在 /vendor/firmware：驱动 probe 时按 firmware-name 读取同一目录的分片。
     # 核对字节数，确认这是固件表而不是空文件。
     - {name: venus-firmware, run: "stat -c %s /vendor/firmware/qcom/sm8250/dby-w09/venus.mdt", expect_nonempty: true}
+    # CDSP 由 qcom_q6v5_pas 启动，主线 fastrpc 建出非安全与安全两个设备节点；
+    # 固件同时留在 /vendor/firmware，供子系统重启后重新请求。
+    - {name: cdsp-device, run: "ls /dev/fastrpc-cdsp /dev/fastrpc-cdsp-secure", expect_nonempty: true, timeout: 30}
+    - {name: cdsp-firmware, run: "stat -c %s /vendor/firmware/qcom/sm8250/dby-w09/cdsp.mdt", expect_nonempty: true}
     # Codec2 store 以 HIDL 注册，同一个进程同时应答 1.0、1.1、1.2；lshal 的 pid
     # 列显示它来自 dby.hardware.media.c2-service，区别于平台自带的 software store
     - {name: media-c2-store, run: "lshal | grep 'android.hardware.media.c2@1.2::IComponentStore/default'", expect_nonempty: true, timeout: 30}

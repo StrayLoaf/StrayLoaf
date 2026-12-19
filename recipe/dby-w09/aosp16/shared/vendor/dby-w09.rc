@@ -41,6 +41,8 @@ on fs
     # 不到 vendor 的 file_contexts，节点停在 device 类型。这里补一次 relabel。
     restorecon /dev/fastrpc-sdsp
     restorecon /dev/fastrpc-adsp
+    restorecon /dev/fastrpc-cdsp
+    restorecon /dev/fastrpc-cdsp-secure
 
     # 固件在 SLPI 启动后就会申请传感器配置，越早提供越好。vendor 与 persist 已在上面
     # 挂好，restorecon 也已完成。
