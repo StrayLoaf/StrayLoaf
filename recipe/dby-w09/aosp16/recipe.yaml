@@ -716,6 +716,11 @@ vendor:
     - {from: "~/.android/adbkey.pub", to: etc/adb_keys, label: vendor_configs_file}
     # 第二阶段的挂载触发
     - {from: shared/vendor/dby-w09.rc, to: etc/init/dby-w09.rc, label: vendor_configs_file}
+    # 诊断轮：擦除 userdata 后持久化的 USB 调试开关缺失，system_server 未就绪时
+    # adbd 与 UDC 都不会启动。引入 OneUI 分支的两份 USB 兜底文件，让 on boot
+    # 直接起 adbd 并链接 ffs.adb，adb 因此能在开机早期读取崩溃日志。
+    - {from: shared/vendor/usb-legacy.rc, to: etc/init/usb-legacy-dby-w09.rc, label: vendor_configs_file}
+    - {from: shared/vendor/usb-bind.sh, to: etc/dby-usb-bind.sh, label: vendor_configs_file}
     # 崩溃证据采集：system_server 启动失败而 adb 未通时，靠它把 logd 的 crash 缓冲
     # 转进内核日志
     - {from: shared/vendor/crashdump.sh, to: etc/dby-crashdump.sh, label: vendor_configs_file}
