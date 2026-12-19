@@ -959,6 +959,8 @@ taste:
     - {name: hal-health-impl, run: pidof android.hardware.health-service.dby, expect_nonempty: true, timeout: 30}
     # 内核侧的两条输入中断：名字由驱动的 devm_request_irq 传入，挂在 SPMI 中断控制器下
     - {name: hal-health-irqs, run: "grep -c -E 'usbin-plugin|dc-in' /proc/interrupts", expect_contains: "2", timeout: 30}
+    # health HAL 清理死回调后 system_server 才能越过 BatteryService 启动，SystemUI 随后常驻
+    - {name: systemui, run: pidof com.android.systemui, expect_nonempty: true, timeout: 60}
     # GNSS HAL 注册 IGnss/default，进程为本项目自写二进制。不在这里启动定位，避免
     # 检查项影响功耗与状态，接口实例与进程在位即可。
     - {name: hal-gnss, run: "service list | grep android.hardware.gnss.IGnss/default", expect_nonempty: true, timeout: 30}

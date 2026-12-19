@@ -1,6 +1,6 @@
 # vendor/health
 
-更新时间：2026-12-15 10:27 +08:00
+更新时间：2026-12-19 15:11 +08:00
 
 DBY-W09 在 Android 16 AOSP GSI 上的健康 HAL。`IHealth/default`（AIDL V4）直接读取
 `pm8150b_battery` 导出的 sysfs 节点，取值时机由事件决定：内核的 SPMI 输入中断到达时
@@ -69,14 +69,18 @@ DBY-W09 在 Android 16 AOSP GSI 上的健康 HAL。`IHealth/default`（AIDL V4�
 |:--|:--|
 | `SUBSYSTEM=power_supply` 的 uevent | 读取一次；四个充电在线位、`present`、`level`、`status`、`health`、`capacityLevel` 任一变化就推送 |
 | 60 秒心跳 | 无条件读取一次并推送完整快照，满足接口要求的周期上报 |
-| `update()` 事务 | 立即采样并推送；有回调宿主已经终止时回包 `STATUS_CALLBACK_DIED` |
+| `update()` 事务 | 立即采样并推送，清理已终止的回调宿主后照常回包成功 |
 | `registerCallback` | 登记后立即给新回调送一份快照 |
 | `getHealthInfo` 与各单项事务 | 直接读取节点，使用实时值 |
 
 电流、电压与温度每次都有波动，排除在变化判定之外；它们随下一次状态变化或心跳一起
 送出。
-回调的宿主进程是否还在用 `AIBinder_isAlive()` 在每个推送点检查，`healthInfoChanged` 是
-oneway 事务，发送失败在客户端侧无法观察，逐次清理是可靠的回收方式。
+登记回调时用 `AIBinder_linkToDeath()` 登记死亡通知，宿主进程终止时在死亡回执里立即
+把条目移出列表；每次推送前仍用 `AIBinder_isAlive()` 清理残留的死回调，`healthInfoChanged` 是
+oneway 事务，发送失败在客户端侧无法观察，两处检查一起保证列表里没有死条目。`update()`
+在清理死回调之后返回成功：AOSP 框架的 `HealthRegCallbackAidl.registerCallback()` 只捕获
+`RemoteException`，把 `STATUS_CALLBACK_DIED` 抛成 `ServiceSpecificException` 后会终止
+`BatteryService.onStart`，让 `system_server` 反复重启。
 
 ## 内核侧
 

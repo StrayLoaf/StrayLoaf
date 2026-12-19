@@ -29,6 +29,40 @@ ndk::ScopedAStatus FromReadStatus(ReadStatus status, const char* subject) {
 
 }  // namespace
 
+Health::Health()
+    : death_recipient_(AIBinder_DeathRecipient_new(&Health::OnCallbackDied)) {
+    if (death_recipient_ == nullptr) {
+        LOG(FATAL) << "创建回调死亡通知失败";
+    }
+    AIBinder_DeathRecipient_setOnUnlinked(death_recipient_, &Health::OnCallbackUnlinked);
+}
+
+Health::~Health() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& callback : callbacks_) {
+        AIBinder_unlinkToDeath(callback->asBinder().get(), death_recipient_, this);
+    }
+    AIBinder_DeathRecipient_delete(death_recipient_);
+}
+
+void Health::OnCallbackDied(void* cookie) {
+    static_cast<Health*>(cookie)->RemoveDeadCallbacks();
+}
+
+void Health::OnCallbackUnlinked(void* /* cookie */) {}
+
+void Health::RemoveDeadCallbacks() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto it = callbacks_.begin(); it != callbacks_.end();) {
+        if (!AIBinder_isAlive((*it)->asBinder().get())) {
+            LOG(INFO) << "回调的宿主进程已终止，注销该回调";
+            it = callbacks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
 bool Health::StateChanged(const HealthInfo& before, const HealthInfo& after) {
     // 只比较框架真正消费的状态位。电流、电压与温度每次都抖动，把它们算进变化
     // 会让每次 uevent 都推一份；它们随 60 秒心跳与 update() 一起送出。
@@ -79,6 +113,14 @@ ndk::ScopedAStatus Health::registerCallback(
             return ndk::ScopedAStatus::ok();
         }
     }
+    // 宿主进程终止时由死亡通知立即清理条目。AOSP 框架的 registerCallback 没有捕获
+    // update() 抛出的 STATUS_CALLBACK_DIED，残留的死回调会让 BatteryService 启动失败。
+    const binder_status_t link_status =
+            AIBinder_linkToDeath(callback->asBinder().get(), death_recipient_, this);
+    if (link_status != STATUS_OK) {
+        return ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(
+                IHealth::STATUS_UNKNOWN, "登记回调的死亡通知失败");
+    }
     callbacks_.push_back(callback);
     // 登记当下就送一份快照：接口允许登记时不上报，但 BatteryService 在拿到第一
     // 份数据之前不更新状态，早送一份省掉一次 update() 往返。
@@ -96,6 +138,11 @@ ndk::ScopedAStatus Health::unregisterCallback(
     bool removed = false;
     for (auto it = callbacks_.begin(); it != callbacks_.end();) {
         if ((*it)->asBinder() == callback->asBinder()) {
+            const binder_status_t status = AIBinder_unlinkToDeath(
+                    (*it)->asBinder().get(), death_recipient_, this);
+            if (status != STATUS_OK && status != STATUS_DEAD_OBJECT) {
+                LOG(WARNING) << "取消回调的死亡通知失败：" << status;
+            }
             it = callbacks_.erase(it);
             removed = true;
         } else {
@@ -115,8 +162,7 @@ ndk::ScopedAStatus Health::update() {
     last_info_ = info;
     has_last_ = true;
     if (removed) {
-        return ndk::ScopedAStatus::fromServiceSpecificErrorWithMessage(
-                IHealth::STATUS_CALLBACK_DIED, "有回调的宿主进程已终止");
+        LOG(INFO) << "update() 推送时清理了已终止的回调宿主";
     }
     return ndk::ScopedAStatus::ok();
 }

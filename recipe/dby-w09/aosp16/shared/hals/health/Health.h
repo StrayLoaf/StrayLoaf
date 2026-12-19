@@ -10,6 +10,7 @@
 #include <aidl/android/hardware/health/BnHealth.h>
 #include <aidl/android/hardware/health/HealthInfo.h>
 #include <aidl/android/hardware/health/IHealthInfoCallback.h>
+#include <android/binder_ibinder.h>
 
 #include <cstdint>
 #include <memory>
@@ -22,7 +23,8 @@ namespace aidl::android::hardware::health {
 
 class Health : public BnHealth {
   public:
-    Health() = default;
+    Health();
+    ~Health() override;
 
     ndk::ScopedAStatus registerCallback(
             const std::shared_ptr<IHealthInfoCallback>& callback) override;
@@ -58,9 +60,17 @@ class Health : public BnHealth {
     // 把一份快照发给全部回调。调用方须持有 mutex_；返回是否有死掉回调被清掉。
     bool Notify(const HealthInfo& info);
 
+    // 回调宿主终止时由 binder 的死亡通知调用，清理已经死亡的回调条目。
+    static void OnCallbackDied(void* cookie);
+    // 非空 cookie 要求登记 onUnlinked，否则新版 libbinder 会退化成 abort。
+    // cookie 是本对象的地址，由进程生命周期管理，这里无需释放。
+    static void OnCallbackUnlinked(void* cookie);
+    void RemoveDeadCallbacks();
+
     static bool StateChanged(const HealthInfo& before, const HealthInfo& after);
 
     PowerSupply power_supply_;
+    AIBinder_DeathRecipient* death_recipient_;
 
     // binder 事务在 main.cpp 的轮询线程里派发，回调列表与上一次快照只被这条线程
     // 访问；锁仍然保留，理由是以后若改回线程池派发，这里不需要重写。
