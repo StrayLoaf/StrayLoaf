@@ -35,7 +35,7 @@ index e777b7cb9..e0725b93b 100644
  
  enum qcom_scm_qseecom_tz_owner {
  	QSEECOM_TZ_OWNER_SIP			= 2,
-@@ -99,12 +81,21 @@ enum qcom_scm_qseecom_tz_owner {
+@@ -99,12 +81,23 @@ enum qcom_scm_qseecom_tz_owner {
  enum qcom_scm_qseecom_tz_svc {
  	QSEECOM_TZ_SVC_APP_ID_PLACEHOLDER	= 0,
  	QSEECOM_TZ_SVC_APP_MGR			= 1,
@@ -51,9 +51,11 @@ index e777b7cb9..e0725b93b 100644
 +
 +enum qcom_scm_qseecom_tz_cmd_listener {
 +	QSEECOM_TZ_CMD_LISTENER_REGISTER	= 1,
++	QSEECOM_TZ_CMD_LISTENER_REGISTER_SMCINVOKE	= 6,
 +	QSEECOM_TZ_CMD_LISTENER_DEREGISTER	= 2,
 +	QSEECOM_TZ_CMD_LISTENER_SEND_RESP	= 3,
 +	QSEECOM_TZ_CMD_LISTENER_CONTINUE	= 4,
++	QSEECOM_TZ_CMD_LISTENER_CONTINUE_SMCINVOKE	= 7,
  };
  
  enum qcom_scm_qseecom_tz_cmd_info {
@@ -127,7 +129,7 @@ index e777b7cb9..e0725b93b 100644
  
  	req_phys = qcom_tzmem_to_phys(req);
  	rsp_phys = qcom_tzmem_to_phys(rsp);
-@@ -1974,18 +1970,259 @@ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
+@@ -1974,18 +1970,263 @@ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
  	desc.args[3] = rsp_phys;
  	desc.args[4] = rsp_size;
  
@@ -183,7 +185,13 @@ index e777b7cb9..e0725b93b 100644
 +
 +	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
 +	desc.svc = QSEECOM_TZ_SVC_LISTENER;
-+	desc.cmd = QSEECOM_TZ_CMD_LISTENER_REGISTER;
++	/*
++	 * 本机 TZ 同时实现 cmd 1 与 cmd 6，但服务 0x30（TA 向 HLOS 监听者
++	 * 发请求的代理）只接受 cmd 6 登记出的监听者对象：cmd 1 创建的对象
++	 * 缺少共享缓冲区的长度字段，请求在 TZ 侧以 -305 失败。downstream
++	 * 内核同样优先使用 smcinvoke 变体，因此这里直接选 cmd 6。
++	 */
++	desc.cmd = QSEECOM_TZ_CMD_LISTENER_REGISTER_SMCINVOKE;
 +	desc.arginfo = QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_RW, QCOM_SCM_VAL);
 +	desc.args[0] = listener_id;
 +	desc.args[1] = sb_phys;
@@ -249,10 +257,13 @@ index e777b7cb9..e0725b93b 100644
 + * @listener_id: The listener which serviced the request.
 + * @status:      QSEECOM_RESULT_SUCCESS when the response is in the shared
 + *               buffer, QSEECOM_RESULT_FAILURE otherwise.
++ * @resp:        Raw response of the SCM call: TZ continues the suspended TA
++ *               in the same call and returns its next result here.
 + *
 + * Return: Zero on success, nonzero on failure.
 + */
-+int qcom_scm_qseecom_listener_send_resp(u32 listener_id, u32 status)
++int qcom_scm_qseecom_listener_send_resp(u32 listener_id, u32 status,
++					struct qcom_scm_qseecom_resp *resp)
 +{
 +	struct qcom_scm_desc desc = {};
 +	struct qcom_scm_qseecom_resp res = {};
@@ -269,26 +280,23 @@ index e777b7cb9..e0725b93b 100644
 +	if (ret)
 +		return ret;
 +
-+	/* 应答本身仍可能带 blocked-on-listener，由调用方继续处理 */
-+	if (res.result != QCOM_SCM_QSEECOM_RESULT_SUCCESS &&
-+	    res.result != QCOM_SCM_QSEECOM_RESULT_BLOCKED_ON_LISTENER &&
-+	    res.result != QCOM_SCM_QSEECOM_RESULT_INCOMPLETE)
-+		return -EIO;
-+
++	*resp = res;
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(qcom_scm_qseecom_listener_send_resp);
 +
 +/**
 + * qcom_scm_qseecom_listener_continue() - Let a TA blocked on a listener proceed.
-+ * @app_id: The app which was blocked.
++ * @session_id:  The blocked session returned in resp_type.
++ * @resp:        Raw response of the SCM call, like listener_send_resp.
 + *
 + * TZ 在监听者正被占用时返回 blocked-on-listener；监听者空闲后由这个调用
-+ * 通知 TZ 继续执行。
++ * 通知 TZ 继续执行。以 cmd 6 登记的监听者使用 smcinvoke 的续行入口。
 + *
 + * Return: Zero on success, nonzero on failure.
 + */
-+int qcom_scm_qseecom_listener_continue(u32 app_id)
++int qcom_scm_qseecom_listener_continue(u32 session_id,
++					struct qcom_scm_qseecom_resp *resp)
 +{
 +	struct qcom_scm_desc desc = {};
 +	struct qcom_scm_qseecom_resp res = {};
@@ -296,17 +304,15 @@ index e777b7cb9..e0725b93b 100644
 +
 +	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
 +	desc.svc = QSEECOM_TZ_SVC_LISTENER;
-+	desc.cmd = QSEECOM_TZ_CMD_LISTENER_CONTINUE;
++	desc.cmd = QSEECOM_TZ_CMD_LISTENER_CONTINUE_SMCINVOKE;
 +	desc.arginfo = QCOM_SCM_ARGS(1, QCOM_SCM_VAL);
-+	desc.args[0] = app_id;
++	desc.args[0] = session_id;
 +
 +	ret = qcom_scm_qseecom_call(&desc, &res);
 +	if (ret)
 +		return ret;
 +
-+	if (res.result != QCOM_SCM_QSEECOM_RESULT_SUCCESS)
-+		return -EIO;
-+
++	*resp = res;
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(qcom_scm_qseecom_listener_continue);
@@ -444,7 +450,7 @@ diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qco
 index a55ca7712..74cf9a79c 100644
 --- a/include/linux/firmware/qcom/qcom_scm.h
 +++ b/include/linux/firmware/qcom/qcom_scm.h
-@@ -155,9 +155,42 @@ int qcom_scm_shm_bridge_delete(u64 handle);
+@@ -155,9 +155,44 @@ int qcom_scm_shm_bridge_delete(u64 handle);
  
  #ifdef CONFIG_QCOM_QSEECOM
  
@@ -480,8 +486,10 @@ index a55ca7712..74cf9a79c 100644
 +int qcom_scm_qseecom_listener_register(u32 listener_id,
 +				       phys_addr_t sb_phys, size_t sb_size);
 +int qcom_scm_qseecom_listener_deregister(u32 listener_id);
-+int qcom_scm_qseecom_listener_send_resp(u32 listener_id, u32 status);
-+int qcom_scm_qseecom_listener_continue(u32 app_id);
++int qcom_scm_qseecom_listener_send_resp(u32 listener_id, u32 status,
++					struct qcom_scm_qseecom_resp *resp);
++int qcom_scm_qseecom_listener_continue(u32 session_id,
++					struct qcom_scm_qseecom_resp *resp);
 +int qcom_scm_qseecom_get_feature_version(u32 feature, u32 *version);
 +int qcom_scm_qseecom_register_log_buf(phys_addr_t buf_phys, size_t buf_size);
  

@@ -1,0 +1,18 @@
+# TEE 监听者常驻进程与 Keymaster 4.0 HAL。
+#
+# qtee-daemon 注册时间监听者 0xb 与安全存储监听者 0x3000，必须早于
+# early_hal 类里的 Keymaster 服务；on fs 在 late-fs 之前执行。daemon 以 root
+# 运行，打开 /dev/qseecom 并等待节点出现；Keymaster 服务以 system 运行，
+# /dev/qseecom 的属主由 ueventd.rc 改成 system:system 0660。
+on fs
+    start qtee-daemon
+
+service qtee-daemon /vendor/bin/hw/qtee-daemon
+    class core
+    user root
+    group root
+
+service vendor.keymaster-4-0 /vendor/bin/hw/android.hardware.keymaster@4.0-service.dby
+    class early_hal
+    user system
+    group system

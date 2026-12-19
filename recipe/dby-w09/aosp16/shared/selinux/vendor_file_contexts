@@ -4,7 +4,11 @@
 # 平台策略里没有 vendor HAL 服务二进制的路径规则：AOSP 把它们放在各 HAL 的实现
 # 目录，由 vendor 侧提供。这里按服务逐行指定标签，其余路径（/vendor/lib64、
 # /vendor/etc）由平台策略的通用规则覆盖。
-/(vendor|system/vendor)/bin/hw/android\.hardware\.security\.keymint-service	u:object_r:hal_keymint_default_exec:s0
+# TEE 常驻监听者与 Keymaster 4.0 HIDL 服务。守护进程以 root 运行，Keymaster
+# 以 system 运行并打开 /dev/qseecom；节点标成平台的 tee_device。
+/(vendor|system/vendor)/bin/hw/qtee-daemon	u:object_r:qtee_daemon_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.keymaster@4\.0-service\.dby	u:object_r:hal_keymaster_default_exec:s0
+/dev/qseecom	u:object_r:tee_device:s0
 
 # health 的两个服务。exec 类型需与服务域的名字对应，否则 init 执行时落到
 # vendor_file，服务进程仍在 init 域里，registerService 会被 servicemanager 拒绝。

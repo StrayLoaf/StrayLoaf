@@ -60,6 +60,7 @@
 # 监听者三件套与原始应答透传：CAF 的 QSEECOM 靠 incomplete 与 blocked-on-listener
 # 两种应答把 TA 的安全存储请求交给用户态，上游只折叠成 -EIO。这里补上注册、注销、
 # 回应答、继续四条调用，并把应答结构体与 result 数值移到公开头文件，供字符设备使用。
+# 注册走 smcinvoke 变体（LISTENER/cmd 6），本机 TZ 的服务 0x30 代理只认这种监听者对象。
 0013-qseecom-add-listener-channel.patch    # kind: driver-patch
 # /dev/qseecom 字符设备：lookup / send / 监听者四个 ioctl。请求与应答、监听者共享
 # 缓冲区都由 qcom_tzmem 分配并在内核侧复制，用户态不映射 TZ 内存。

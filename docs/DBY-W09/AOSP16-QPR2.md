@@ -1,6 +1,6 @@
 # AOSP 16 QPR2（DBY-W09）
 
-更新时间：2026-12-19 15:11 +08:00
+更新时间：2026-12-19 15:13 +08:00
 
 AOSP 16 QPR2 为华为 MatePad 11 2021（`DBY-W09`）上的 Android 系统镜像，配方名为
 `dby-w09/aosp16`。system 来自 AOSP 官方 arm64 GSI，vendor 分区由本仓库构建，内核为 ACK 6.18
@@ -31,7 +31,7 @@ GSI 构建号：`CP11.251209.009.A1`
 | 视频硬件解码 | 可用 | `MediaCodec` 一侧（`c2.v4l2.*`）的 H.264、HEVC 解码与容器播放已通过，I/P/B、多 slice、AUD、开放 GOP 与隔行 MBAFF 码流与软件解码逐帧一致；设备节点编号随启动变化，组件与 ueventd 已适配 |
 | 蜂窝网络 | 不支持 | 本机型为 Wi-Fi 版 |
 | 自动时区 | 可用 | 本机型没有蜂窝网络，自动时区由自建定位时区 provider（`org.strayloaf.dby.timezone`）提供：每 30 分钟单次 GPS 定位加离线边界表。用北京坐标 mock 实测自动写入 `Asia/Shanghai`，置信度 100；真实定位待室外确认 |
-| TEE | 进行中 | 硬件路径已通到 `keymaster64`（app id `0x1`），PRNG 服务实测可用，`0x108` 的 `-49` 定位到 `0x5fb8` 前置步骤（`addkeyId` 堆缓冲 PRNG 或 `get_current_time`）；当前密钥由软件 KeyMint 实现 |
+| TEE | 进行中 | 硬件通道已打通：`keymaster64`（app id `0x1`）在补齐时间监听者 `0xb` 与内核续行处理后，五类 `0x108` 密钥生成、`0x109` 取特性、`0x10b`/`0x10c` 导入导出、`0x10f`–`0x113` 签名验签、`0x10d` 删除、`0x118` 授权校验、`0x20e`/`0x20f` 共享 HMAC 已实测通过并记录密钥 blob 布局；`0x115` attest 返回 `-10003`、`0x10e` 全部删除返回 `-8`，Android 侧仍由软件 KeyMint 提供密钥服务，自写 HAL 待接入 |
 
 ## HAL
 

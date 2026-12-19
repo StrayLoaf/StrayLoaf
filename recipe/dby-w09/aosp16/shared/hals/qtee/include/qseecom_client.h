@@ -15,6 +15,10 @@
 #include <linux/qcom_qseecom.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 struct qseecom {
 	int fd;
 };
@@ -69,5 +73,9 @@ int qseecom_tzdiag(struct qseecom *q, void *buf, uint32_t buf_len,
  */
 int qseecom_prng_clk(struct qseecom *q, uint32_t op,
 		     struct qseecm_prng_clk *info);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

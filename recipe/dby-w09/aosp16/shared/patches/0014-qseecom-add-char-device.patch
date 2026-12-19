@@ -36,7 +36,7 @@ new file mode 100644
 index 000000000..8eabb2c71
 --- /dev/null
 +++ b/drivers/firmware/qcom/qcom_qseecom_dev.c
-@@ -0,0 +1,800 @@
+@@ -0,0 +1,880 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * QSEECOM 通道的字符设备：/dev/qseecom
@@ -71,6 +71,7 @@ index 000000000..8eabb2c71
 +#include <linux/firmware/qcom/qcom_tzmem.h>
 +#include <linux/io.h>
 +#include <linux/ioctl.h>
++#include <linux/kref.h>
 +#include <linux/miscdevice.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
@@ -132,8 +133,13 @@ index 000000000..8eabb2c71
 +	bool has_req;
 +	/* in_use 表示一次 incomplete 往返尚未结束 */
 +	bool in_use;
-+	/* release 时置位，让阻塞中的收发两侧立刻退出 */
++	/* release 与注销时置位，让阻塞中的等待者立刻退出 */
 +	bool aborted;
++	/* removed 防止同一监听者被重复从链表摘除 */
++	bool removed;
++
++	/* 链表持有一份引用，进行中的 ioctl 各自取用，最后一个放回才释放 */
++	struct kref refs;
 +
 +	u32 resp_status;
 +	struct completion resp_done;
@@ -169,8 +175,8 @@ index 000000000..8eabb2c71
 +	size_t diag_size;
 +};
 +
-+static struct qseecom_listener *qseecom_listener_find(struct qseecom_dev *qdev,
-+						      u32 listener_id)
++static struct qseecom_listener *qseecom_listener_find_locked(struct qseecom_dev *qdev,
++							     u32 listener_id)
 +{
 +	struct qseecom_listener *lstnr;
 +
@@ -183,6 +189,35 @@ index 000000000..8eabb2c71
 +	return NULL;
 +}
 +
++static void qseecom_listener_release(struct kref *ref)
++{
++	struct qseecom_listener *lstnr =
++		container_of(ref, struct qseecom_listener, refs);
++
++	qcom_tzmem_free(lstnr->sb);
++	kfree(lstnr);
++}
++
++static void qseecom_listener_put(struct qseecom_listener *lstnr)
++{
++	kref_put(&lstnr->refs, qseecom_listener_release);
++}
++
++/* 查找监听者并取得一份引用，调用方用完必须 put */
++static struct qseecom_listener *qseecom_listener_get(struct qseecom_dev *qdev,
++						     u32 listener_id)
++{
++	struct qseecom_listener *lstnr;
++
++	mutex_lock(&qdev->listeners_lock);
++	lstnr = qseecom_listener_find_locked(qdev, listener_id);
++	if (lstnr)
++		kref_get(&lstnr->refs);
++	mutex_unlock(&qdev->listeners_lock);
++
++	return lstnr;
++}
++
 +/*
 + * 唤醒监听者并等它交回结果。返回 true 表示监听者给出了应答，
 + * 共享缓冲区里的内容可以交给 TZ。
@@ -193,9 +228,16 @@ index 000000000..8eabb2c71
 +
 +	lockdep_assert_not_held(&lstnr->qdev->listeners_lock);
 +
++	mutex_lock(&lstnr->qdev->listeners_lock);
++	if (lstnr->removed || lstnr->aborted) {
++		mutex_unlock(&lstnr->qdev->listeners_lock);
++		return false;
++	}
 +	lstnr->resp_status = QSEECOM_LISTENER_STATUS_FAILURE;
 +	lstnr->in_use = true;
 +	reinit_completion(&lstnr->resp_done);
++	mutex_unlock(&lstnr->qdev->listeners_lock);
++
 +	WRITE_ONCE(lstnr->has_req, true);
 +	wake_up_interruptible(&lstnr->req_wq);
 +
@@ -203,7 +245,9 @@ index 000000000..8eabb2c71
 +			msecs_to_jiffies(QSEECOM_LISTENER_TIMEOUT_MS));
 +
 +	WRITE_ONCE(lstnr->has_req, false);
++	mutex_lock(&lstnr->qdev->listeners_lock);
 +	lstnr->in_use = false;
++	mutex_unlock(&lstnr->qdev->listeners_lock);
 +
 +	if (ret <= 0) {
 +		dev_warn(lstnr->qdev->dev,
@@ -239,7 +283,16 @@ index 000000000..8eabb2c71
 +		}
 +		if (ret)
 +			return ret;
++		break;
++	}
 +
++	/*
++	 * TZ 把 TA 对监听者的请求挂在这次 SCM 调用上：listener_send_resp
++	 * 与 listener_continue 都会直接返回 TA 的下一步结果，可能是
++	 * 下一个 incomplete、blocked-on-listener 或最终应答。按这个结果
++	 * 继续循环，不能重新送一次原始 app_send，否则 TA 会从头重做。
++	 */
++	for (;;) {
 +		arg->result = res.result;
 +		arg->resp_type = res.resp_type;
 +		arg->data = res.data;
@@ -250,36 +303,32 @@ index 000000000..8eabb2c71
 +
 +		case QCOM_SCM_QSEECOM_RESULT_INCOMPLETE:
 +			/* TZ 已把请求写进该监听者的共享缓冲区 */
-+			mutex_lock(&qdev->listeners_lock);
-+			lstnr = qseecom_listener_find(qdev, res.data);
-+			mutex_unlock(&qdev->listeners_lock);
++			lstnr = qseecom_listener_get(qdev, res.data);
 +
 +			if (!lstnr) {
 +				dev_warn(qdev->dev,
-+					 "listener %llu not registered, replying failure\n",
++					 "listener %llu not registered\n",
 +					 res.data);
-+				return qcom_scm_qseecom_listener_send_resp(
-+					res.data, QSEECOM_LISTENER_STATUS_FAILURE);
++				return -ENODEV;
 +			}
 +
 +			ok = qseecom_listener_serve(lstnr);
 +			ret = qcom_scm_qseecom_listener_send_resp(
 +				lstnr->id,
 +				ok ? QSEECOM_LISTENER_STATUS_SUCCESS :
-+				     QSEECOM_LISTENER_STATUS_FAILURE);
++				     QSEECOM_LISTENER_STATUS_FAILURE, &res);
++			qseecom_listener_put(lstnr);
 +			if (ret)
 +				return ret;
 +			break;
 +
 +		case QCOM_SCM_QSEECOM_RESULT_BLOCKED_ON_LISTENER:
 +			/*
-+			 * 监听者被占用：等它空出来再让 TZ 继续。SEND 线程自己
-+			 * 正持有 scm_lock 且不在监听者一侧，因此这里不会被自己
-+			 * 阻塞，等待上限靠监听者应答超时兜住。
++			 * 监听者正被占用：等监听者空闲后由 TZ 续行。TZ 在
++			 * smcinvoke 路径下把 blocked 的 session id 放在
++			 * resp_type 里，续行调用也使用 smcinvoke 的命令字。
 +			 */
-+			mutex_lock(&qdev->listeners_lock);
-+			lstnr = qseecom_listener_find(qdev, res.data);
-+			mutex_unlock(&qdev->listeners_lock);
++			lstnr = qseecom_listener_get(qdev, res.data);
 +
 +			if (!lstnr) {
 +				dev_warn(qdev->dev,
@@ -287,7 +336,9 @@ index 000000000..8eabb2c71
 +					 res.data);
 +				return -ENODEV;
 +			}
-+			ret = qcom_scm_qseecom_listener_continue(arg->app_id);
++			qseecom_listener_put(lstnr);
++			ret = qcom_scm_qseecom_listener_continue(
++				(u32)res.resp_type, &res);
 +			if (ret)
 +				return ret;
 +			break;
@@ -389,6 +440,7 @@ index 000000000..8eabb2c71
 +	lstnr->owner = file;
 +	lstnr->id = arg.listener_id;
 +	lstnr->sb_size = sb_size;
++	kref_init(&lstnr->refs);
 +	init_completion(&lstnr->resp_done);
 +	init_waitqueue_head(&lstnr->req_wq);
 +
@@ -405,7 +457,7 @@ index 000000000..8eabb2c71
 +	}
 +
 +	mutex_lock(&qdev->listeners_lock);
-+	if (qseecom_listener_find(qdev, arg.listener_id)) {
++	if (qseecom_listener_find_locked(qdev, arg.listener_id)) {
 +		mutex_unlock(&qdev->listeners_lock);
 +		ret = -EBUSY;
 +		goto err_sb;
@@ -436,16 +488,23 @@ index 000000000..8eabb2c71
 +}
 +
 +/* 注销监听者；@force 用于文件关闭路径，此时必须无条件清掉 */
-+static void qseecom_listener_remove(struct qseecom_dev *qdev,
-+				    struct qseecom_listener *lstnr,
-+				    bool force)
++static int qseecom_listener_remove(struct qseecom_dev *qdev,
++				   struct qseecom_listener *lstnr,
++				   bool force)
 +{
-+	if (lstnr->in_use && !force)
-+		return;
-+
 +	mutex_lock(&qdev->listeners_lock);
++	if (lstnr->removed) {
++		mutex_unlock(&qdev->listeners_lock);
++		return 0;
++	}
++	if (lstnr->in_use && !force) {
++		mutex_unlock(&qdev->listeners_lock);
++		return -EBUSY;
++	}
++	lstnr->removed = true;
 +	list_del(&lstnr->list);
 +	lstnr->aborted = true;
++	wake_up_interruptible_all(&lstnr->req_wq);
 +	mutex_unlock(&qdev->listeners_lock);
 +
 +	/*
@@ -461,8 +520,9 @@ index 000000000..8eabb2c71
 +
 +	dev_info(qdev->dev, "listener %u deregistered\n", lstnr->id);
 +
-+	qcom_tzmem_free(lstnr->sb);
-+	kfree(lstnr);
++	/* 归还链表持有的引用；仍在 ioctl 里的线程各自持有引用 */
++	qseecom_listener_put(lstnr);
++	return 0;
 +}
 +
 +static long qseecom_ioctl_listener_deregister(struct qseecom_dev *qdev,
@@ -471,25 +531,22 @@ index 000000000..8eabb2c71
 +{
 +	struct qseecm_listener_req arg;
 +	struct qseecom_listener *lstnr;
++	int ret;
 +
 +	if (copy_from_user(&arg, argp, sizeof(arg)))
 +		return -EFAULT;
 +
-+	mutex_lock(&qdev->listeners_lock);
-+	lstnr = qseecom_listener_find(qdev, arg.listener_id);
-+	if (!lstnr || lstnr->owner != file) {
-+		mutex_unlock(&qdev->listeners_lock);
++	lstnr = qseecom_listener_get(qdev, arg.listener_id);
++	if (!lstnr)
++		return -EINVAL;
++	if (lstnr->owner != file) {
++		qseecom_listener_put(lstnr);
 +		return -EINVAL;
 +	}
-+	if (lstnr->in_use) {
-+		mutex_unlock(&qdev->listeners_lock);
-+		return -EBUSY;
-+	}
-+	mutex_unlock(&qdev->listeners_lock);
 +
-+	qseecom_listener_remove(qdev, lstnr, false);
-+
-+	return 0;
++	ret = qseecom_listener_remove(qdev, lstnr, false);
++	qseecom_listener_put(lstnr);
++	return ret;
 +}
 +
 +static long qseecom_ioctl_listener_recv(struct qseecom_dev *qdev,
@@ -504,28 +561,38 @@ index 000000000..8eabb2c71
 +	if (copy_from_user(&arg, argp, sizeof(arg)))
 +		return -EFAULT;
 +
-+	mutex_lock(&qdev->listeners_lock);
-+	lstnr = qseecom_listener_find(qdev, arg.listener_id);
-+	if (!lstnr || lstnr->owner != file) {
-+		mutex_unlock(&qdev->listeners_lock);
++	lstnr = qseecom_listener_get(qdev, arg.listener_id);
++	if (!lstnr)
++		return -EINVAL;
++	if (lstnr->owner != file) {
++		qseecom_listener_put(lstnr);
 +		return -EINVAL;
 +	}
-+	mutex_unlock(&qdev->listeners_lock);
 +
 +	ret = wait_event_interruptible(lstnr->req_wq,
 +				       READ_ONCE(lstnr->has_req) ||
-+				       lstnr->aborted);
-+	if (ret)
++				       READ_ONCE(lstnr->aborted));
++	if (ret) {
++		qseecom_listener_put(lstnr);
 +		return ret;
-+	if (lstnr->aborted)
++	}
++	if (READ_ONCE(lstnr->aborted)) {
++		qseecom_listener_put(lstnr);
 +		return -ENODEV;
++	}
 +
 +	len = min(arg.len, lstnr->sb_size);
-+	if (copy_to_user(u64_to_user_ptr(arg.buf), lstnr->sb, len))
++	if (copy_to_user(u64_to_user_ptr(arg.buf), lstnr->sb, len)) {
++		qseecom_listener_put(lstnr);
 +		return -EFAULT;
++	}
++
++	/* 请求已被拷走，先清标志，避免监听者循环再次取到同一份请求 */
++	WRITE_ONCE(lstnr->has_req, false);
 +
 +	arg.len = len;
 +	arg.sb_size = lstnr->sb_size;
++	qseecom_listener_put(lstnr);
 +	if (copy_to_user(argp, &arg, sizeof(arg)))
 +		return -EFAULT;
 +
@@ -539,30 +606,35 @@ index 000000000..8eabb2c71
 +	struct qseecm_listener_req arg;
 +	struct qseecom_listener *lstnr;
 +	u32 len;
++	int ret = 0;
 +
 +	if (copy_from_user(&arg, argp, sizeof(arg)))
 +		return -EFAULT;
 +
-+	mutex_lock(&qdev->listeners_lock);
-+	lstnr = qseecom_listener_find(qdev, arg.listener_id);
-+	if (!lstnr || lstnr->owner != file) {
-+		mutex_unlock(&qdev->listeners_lock);
++	lstnr = qseecom_listener_get(qdev, arg.listener_id);
++	if (!lstnr)
 +		return -EINVAL;
++	if (lstnr->owner != file) {
++		ret = -EINVAL;
++		goto out;
 +	}
-+	if (!lstnr->in_use) {
-+		mutex_unlock(&qdev->listeners_lock);
-+		return -EINVAL;
++	if (!lstnr->in_use || lstnr->removed) {
++		ret = -EINVAL;
++		goto out;
 +	}
-+	mutex_unlock(&qdev->listeners_lock);
 +
 +	len = min(arg.len, lstnr->sb_size);
-+	if (arg.len && copy_from_user(lstnr->sb, u64_to_user_ptr(arg.buf), len))
-+		return -EFAULT;
++	if (arg.len && copy_from_user(lstnr->sb, u64_to_user_ptr(arg.buf), len)) {
++		ret = -EFAULT;
++		goto out;
++	}
 +
 +	lstnr->resp_status = arg.status;
 +	complete(&lstnr->resp_done);
 +
-+	return 0;
++out:
++	qseecom_listener_put(lstnr);
++	return ret;
 +}
 +
 +static long qseecom_ioctl_tzlog(struct qseecom_dev *qdev, void __user *argp)
@@ -655,18 +727,26 @@ index 000000000..8eabb2c71
 +static int qseecom_dev_release(struct inode *inode, struct file *file)
 +{
 +	struct qseecom_dev *qdev = file->private_data;
-+	struct qseecom_listener *lstnr, *next;
++	struct qseecom_listener *lstnr, *candidate;
 +
 +	/* 只清理本文件注册的监听者，其余交给它们各自的所有者 */
-+	mutex_lock(&qdev->listeners_lock);
-+	list_for_each_entry_safe(lstnr, next, &qdev->listeners, list) {
-+		if (lstnr->owner != file)
-+			continue;
-+		mutex_unlock(&qdev->listeners_lock);
-+		qseecom_listener_remove(qdev, lstnr, true);
++	for (;;) {
++		lstnr = NULL;
 +		mutex_lock(&qdev->listeners_lock);
++		list_for_each_entry(candidate, &qdev->listeners, list) {
++			if (candidate->owner == file) {
++				kref_get(&candidate->refs);
++				lstnr = candidate;
++				break;
++			}
++		}
++		mutex_unlock(&qdev->listeners_lock);
++		if (!lstnr)
++			break;
++
++		qseecom_listener_remove(qdev, lstnr, true);
++		qseecom_listener_put(lstnr);
 +	}
-+	mutex_unlock(&qdev->listeners_lock);
 +
 +	return 0;
 +}

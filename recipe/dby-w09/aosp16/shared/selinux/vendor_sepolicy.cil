@@ -28,42 +28,49 @@
 ; 脚本被 init 域拉起的路径。挂载点 /dev/usb-ffs/adb 的 mounton 已由平台策略对 device 授权。
 (allow init functionfs (filesystem (mount)))
 
-; 软件 KeyMint：SDK 模拟器镜像里的 AOSP 参考 HAL，装在 /vendor 下，作为 keystore2
-; 与 vold 的 KeyMint 通道。域与规则来自同一代模拟器 vendor 分区的 vendor_sepolicy.cil
-; （平台版本 202504），只留这个服务相关的条目，版本化类型名去掉 _202504 后缀。
+; 硬件 TEE：qtee-daemon 注册时间与 SSD 监听者，自编 Keymaster 4.0 HIDL 服务
+; 通过 /dev/qseecom 访问 keymaster64 TA。平台策略已有 hal_keymaster 的服务器/
+; 客户端属性、hal_keymaster_hwservice 与 /dev/qseecom 的 tee_device 读写许可，
+; 这里补域、exec 类型、init 过渡、属性读取与守护进程的块设备访问。
 ;
-; 平台策略已给出这个域需要的通用许可：binder 设备与 /dev/null 一类设备按 domain 属性
-; 授予，hal_keymint_server 对 hal_keymint_service 的注册、以及 hal_keymint_client
-; 成员（keystore、system_server、credstore）与它的 binder 调用也现成。这里补的是域与
-; 属性的归属、init 的过渡、读 vendor 补丁级别属性的许可，以及同一进程另外两个服务的
-; 注册。
-;
-; 参考实现的 main() 依次注册四个服务，addService() 用 CHECK_EQ 校验返回值，注册失败
-; 会直接把进程 abort，已注册的 IKeyMintDevice 随之注销，keystore2 依旧只看得到
-; NAME_NOT_FOUND。ISecureClock 与 ISharedSecret 的 service_manager 许可平台侧只有
-; shell 的 neverallow，没有给 hal_keymint_server 的 add，所以从模拟器同代 vendor
-; 策略里摘过来；RKP 用的 hal_remotelyprovisionedcomponent_service 平台侧已有 add/find。
-(type hal_keymint_default)
-(typeattributeset domain (hal_keymint_default))
-(roletype object_r hal_keymint_default)
-(type hal_keymint_default_exec)
-(typeattributeset file_type (hal_keymint_default_exec))
-(typeattributeset exec_type (hal_keymint_default_exec))
-(typeattributeset vendor_file_type (hal_keymint_default_exec))
-(roletype object_r hal_keymint_default_exec)
-(typeattributeset halserverdomain (hal_keymint_default))
-(typeattributeset hal_keymint (hal_keymint_default))
-(typeattributeset hal_keymint_server (hal_keymint_default))
-(allow init hal_keymint_default_exec (file (read getattr map execute open)))
-(allow init hal_keymint_default (process (transition siginh rlimitinh)))
-(dontaudit init hal_keymint_default (process (noatsecure)))
-(typetransition init hal_keymint_default_exec process hal_keymint_default)
-(allow hal_keymint_default hal_keymint_default_exec (file (read getattr map execute open entrypoint)))
-(allow hal_keymint_default vendor_security_patch_level_prop (file (read getattr map open)))
-(allow hal_keymint_server hal_secureclock_service (service_manager (add find)))
-(allow hal_keymint_client hal_secureclock_service (service_manager (find)))
-(allow hal_keymint_server hal_sharedsecret_service (service_manager (add find)))
-(allow hal_keymint_client hal_sharedsecret_service (service_manager (find)))
+; qtee-daemon 以 root 打开 /dev/qseecom 与 /dev/block/by-name/ssd；SSD 节点按
+; 平台通用类型 block_device 处理，安全存储监听者需要读写 8 KiB。
+(type hal_keymaster_default)
+(typeattributeset domain (hal_keymaster_default))
+(typeattributeset halserverdomain (hal_keymaster_default))
+(typeattributeset hal_keymaster (hal_keymaster_default))
+(typeattributeset hal_keymaster_server (hal_keymaster_default))
+(roletype object_r hal_keymaster_default)
+(type hal_keymaster_default_exec)
+(typeattributeset file_type (hal_keymaster_default_exec))
+(typeattributeset exec_type (hal_keymaster_default_exec))
+(typeattributeset vendor_file_type (hal_keymaster_default_exec))
+(roletype object_r hal_keymaster_default_exec)
+(allow init hal_keymaster_default_exec (file (read getattr map execute open)))
+(allow init hal_keymaster_default (process (transition siginh rlimitinh)))
+(dontaudit init hal_keymaster_default (process (noatsecure)))
+(typetransition init hal_keymaster_default_exec process hal_keymaster_default)
+(allow hal_keymaster_default hal_keymaster_default_exec (file (read getattr map execute open entrypoint)))
+(allow hal_keymaster_default vendor_security_patch_level_prop (file (read getattr map open)))
+(allow hal_keymaster_default vendor_default_prop (file (read getattr map open)))
+(type qtee_daemon)
+(typeattributeset domain (qtee_daemon))
+(roletype object_r qtee_daemon)
+(type qtee_daemon_exec)
+(typeattributeset file_type (qtee_daemon_exec))
+(typeattributeset exec_type (qtee_daemon_exec))
+(typeattributeset vendor_file_type (qtee_daemon_exec))
+(roletype object_r qtee_daemon_exec)
+(allow init qtee_daemon_exec (file (read getattr map execute open)))
+(allow init qtee_daemon (process (transition siginh rlimitinh)))
+(dontaudit init qtee_daemon (process (noatsecure)))
+(typetransition init qtee_daemon_exec process qtee_daemon)
+(allow qtee_daemon qtee_daemon_exec (file (read getattr map execute open entrypoint)))
+(allow qtee_daemon tee_device (chr_file (getattr ioctl lock open read write map)))
+(allow qtee_daemon block_device (blk_file (getattr open read write ioctl map lock)))
+(allow qtee_daemon block_device (dir (getattr open read search)))
+(allow qtee_daemon device (dir (getattr open read search)))
+(allow qtee_daemon vendor_default_prop (file (read getattr map open)))
 
 ; audio：模拟器 vendor 分区的 HIDL 参考实现。没有 audio HAL 时 AudioFlinger 的
 ; mDevicesFactoryHal 为空，onFirstRef() 直接解引用，audioserver 每 5 秒 SIGSEGV。

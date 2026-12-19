@@ -1,0 +1,16 @@
+<!--
+    Keymaster 4.0 HIDL 设备清单。服务由自编 HAL 注册为
+    android.hardware.keymaster@4.0::IKeymasterDevice/default，keystore2 的
+    km_compat 包装成 KeyMint V1 供框架使用。
+-->
+<manifest version="1.0" type="device">
+    <hal format="hidl">
+        <name>android.hardware.keymaster</name>
+        <transport>hwbinder</transport>
+        <version>4.0</version>
+        <interface>
+            <name>IKeymasterDevice</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>

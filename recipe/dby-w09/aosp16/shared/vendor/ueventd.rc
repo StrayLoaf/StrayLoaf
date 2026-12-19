@@ -54,3 +54,9 @@
 # 的情况。节点标签是 gnss_device，见 vendor_file_contexts。
 /dev/airoha_gps	0660	gps	system
 /dev/ttyHS1	0660	gps	system
+
+# TEE 通道。内核 misc 设备默认 root:root 0600，qtee-daemon 以 root 打开监听，
+# Keymaster HAL 以 system 身份发 TA 请求。属主给 root 满足 daemon，组给 system
+# 满足 HAL；两侧都不需要 CAP_DAC_OVERRIDE。节点标签在 vendor_file_contexts
+# 标成平台的 tee_device。
+/dev/qseecom	0660	root	system

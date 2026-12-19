@@ -75,7 +75,7 @@ index 8eabb2c..aad4b95 100644
 +	bool prng_held;
  };
  
- static struct qseecom_listener *qseecom_listener_find(struct qseecom_dev *qdev,
+ static struct qseecom_listener *qseecom_listener_find_locked(struct qseecom_dev *qdev,
 @@ -573,6 +612,139 @@ static long qseecom_ioctl_tzdiag(struct qseecom_dev *qdev, void __user *argp)
  	return 0;
  }
@@ -226,8 +226,8 @@ index 8eabb2c..aad4b95 100644
  		return -ENOTTY;
  	}
 @@ -629,6 +803,17 @@ static int qseecom_dev_release(struct inode *inode, struct file *file)
+ 		qseecom_listener_put(lstnr);
  	}
- 	mutex_unlock(&qdev->listeners_lock);
  
 +	/*
 +	 * 探测用的 PRNG 时钟随文件释放，避免探针重跑时看到的还是上一轮的

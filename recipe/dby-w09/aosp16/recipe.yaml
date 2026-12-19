@@ -228,6 +228,29 @@ inputs:
         script: shared/hals/camera/build.sh
         outputs:
           - {from: out, to: .}
+    # 硬件 TEE：常驻监听者守护进程与自写 Keymaster 4.0 HIDL 服务。构建脱离
+    # Soong，由 build.script 用 NDK 交叉编译；keymaster HIDL 接口库从 GSI system
+    # 镜像取出，经 build.files 铺进链接目录。产物根为 tee-root。
+    tee:
+      version: dby-w09
+      source: local
+      path: recipe/dby-w09/aosp16/shared/hals/qtee
+      prebuilt: "pantry:hal/tee-hal"
+      build:
+        script: shared/hals/qtee/build.sh
+        files:
+          - {from: hal/tee-system/lib64/android.hardware.keymaster@4.0.so,
+             to: libs/android.hardware.keymaster@4.0.so}
+          - {from: hal/tee-system/lib64/android.hardware.keymaster@3.0.so,
+             to: libs/android.hardware.keymaster@3.0.so}
+          - {from: hal/vendor-hal/lib64/libbase.so, to: libs/libbase.so}
+          - {from: hal/vendor-hal/lib64/libc++.so, to: libs/libc++.so}
+          - {from: hal/vendor-hal/lib64/libcutils.so, to: libs/libcutils.so}
+          - {from: hal/vendor-hal/lib64/libfmq.so, to: libs/libfmq.so}
+          - {from: hal/vendor-hal/lib64/libhidlbase.so, to: libs/libhidlbase.so}
+          - {from: hal/vendor-hal/lib64/libutils.so, to: libs/libutils.so}
+        outputs:
+          - {from: out, to: .}
     lights:
       version: dby-w09
       source: local
@@ -577,6 +600,19 @@ inputs:
         - {op: extract, path: /system/lib64/libapexsupport.so}
       target: hal/vendor-system/lib64/libapexsupport.so
 
+    # Keymaster 4.0 HIDL 接口库：自编 HAL 链接需要，vendor 运行时也要随镜像
+    # 提供；GSI 的 /system/lib64 不在 vendor 命名空间里。
+    - id: keymaster40-lib
+      from: file:gsi-system
+      steps:
+        - {op: extract, path: /system/lib64/android.hardware.keymaster@4.0.so}
+      target: hal/tee-system/lib64/android.hardware.keymaster@4.0.so
+    - id: keymaster30-lib
+      from: file:gsi-system
+      steps:
+        - {op: extract, path: /system/lib64/android.hardware.keymaster@3.0.so}
+      target: hal/tee-system/lib64/android.hardware.keymaster@3.0.so
+
     # 传感器配置：SSC 客户端按文件名读这一组 JSON；注册表在设备上是活数据，
     # vendor 镜像里只放一份符号链到 persist
     - id: sensors-config
@@ -692,6 +728,8 @@ vendor:
     usb-root: "@artifacts/usb"
     audio-root: "@artifacts/audio"
     camera-root: "@artifacts/camera"
+    tee-root: "@artifacts/tee"
+    tee-system: "pantry:hal/tee-system"
   lists:
     - list: shared/lists/vendor-hal.list
       roots: [hal-root, sensors-root, display-overlay,
@@ -704,6 +742,7 @@ vendor:
     - {list: shared/lists/vendor-system.list, roots: [vendor-system]}
     - {list: shared/lists/graphics-hal.list, roots: [graphics-root, graphics-turnip]}
     - {list: shared/lists/camera.list, roots: [camera-root]}
+    - {list: shared/lists/tee.list, roots: [tee-root, tee-system]}
 
   # 清单装不下的内容：rc、VINTF 片段、属性与策略文件逐项声明。路径相对本配方目录。
   files:
@@ -800,6 +839,10 @@ vendor:
     # 相机：libcamera 后端的 rc 与 VINTF 片段；产物在 camera-root。
     - {from: shared/vendor/camera.rc, to: etc/init/camera.rc, label: vendor_configs_file}
     - {from: shared/vendor/vintf/android.hardware.camera.provider.xml, to: etc/vintf/manifest/android.hardware.camera.provider.xml, label: vendor_configs_file}
+    # TEE：常驻监听者守护进程与 Keymaster 4.0 HIDL 服务的 rc 与 VINTF 片段，
+    # 产物在 tee-root。
+    - {from: shared/vendor/tee.rc, to: etc/init/qtee.rc, label: vendor_configs_file}
+    - {from: shared/vendor/vintf/android.hardware.keymaster@4.0.xml, to: etc/vintf/manifest/android.hardware.keymaster@4.0.xml, label: vendor_configs_file}
 
     # USB：configfs 骨架与 FunctionFS 挂载在 usb-gadget.rc，两个用途组合的装配
     # 交给 IUsbGadget HAL（usb-gadget-hal.rc）；端口 HAL 只回答数据角色。二进制与

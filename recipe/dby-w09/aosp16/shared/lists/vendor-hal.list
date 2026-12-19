@@ -19,27 +19,16 @@
 # 库按服务二进制的 NEEDED 闭包。libc、libm、libdl、liblog、libbinder_ndk、
 # libvndksupport、libdl_android 由系统侧的 LLNDK 提供，不在此列出；libapexsupport
 # 不在 LLNDK 里，由 vendor-system.list 从 GSI 的 system 镜像读。
-# 软件 KeyMint
-bin/hw/android.hardware.security.keymint-service	hal_keymint_default_exec
-etc/init/android.hardware.security.keymint-service.rc	vendor_configs_file
-lib64/android.hardware.security.keymint-V4-ndk.so	vendor_file
-lib64/android.hardware.security.rkp-V3-ndk.so	vendor_file
-lib64/android.hardware.security.secureclock-V1-ndk.so	vendor_file
-lib64/android.hardware.security.sharedsecret-V1-ndk.so	vendor_file
-lib64/lib_android_keymaster_keymint_utils.so	vendor_file
+# 模拟器 vendor 分区里的系统级共享库：音频、无线与其它参考 HAL 继续使用。
+# 软件 KeyMint 服务与密钥库已由自编 TEE/Keymaster 4.0 取代，只留下 wifi
+# 密钥引擎仍需要的 keymint V1 接口库，其余 KeyMint 实现件不再进镜像。
+lib64/android.hardware.security.keymint-V1-ndk.so	vendor_file
 lib64/libbase.so	same_process_hal_file
 lib64/libc++.so	same_process_hal_file
-lib64/libcppbor.so	vendor_file
-lib64/libcppcose_rkp.so	vendor_file
 lib64/libcrypto.so	vendor_file
 lib64/libcutils.so	same_process_hal_file
 lib64/libhardware.so	same_process_hal_file
 lib64/libhidlbase.so	same_process_hal_file
-lib64/libkeymaster_messages.so	vendor_file
-lib64/libkeymaster_portable.so	vendor_file
-lib64/libkeymint.so	vendor_file
-lib64/libpuresoftkeymasterdevice.so	vendor_file
-lib64/libsoft_attestation_cert.so	vendor_file
 lib64/libutils.so	same_process_hal_file
 # turnip 的 NEEDED 里有 libz.so。sphal 命名空间不带系统那份，应用进程又从
 # vendor_file 读不到，所以这份得给 same_process_hal_file：平台策略对 appdomain（读许可）
@@ -163,8 +152,6 @@ lib64/android.hardware.wifi.supplicant-V4-ndk.so	vendor_file
 # libcrypto 与 keystore2 的接口，缺这两份时闭包核对会拦下来。
 lib64/libssl.so	vendor_file
 lib64/android.system.keystore2-V1-ndk.so	vendor_file
-# libkeystore-engine-wifi-hidl 的依赖链上有 keymint 的 V1 接口，模拟器镜像里有。
-lib64/android.hardware.security.keymint-V1-ndk.so	vendor_file
 # 传感器：SSC 客户端编进 HAL；hexagonrpcd 替 SDSP 固件读写配置与注册表。两者在
 # ``sensors-root`` 根下，清单按路径去那里导入。
 bin/hw/android.hardware.sensors-service.dby-w09	hal_sensors_default_exec	sensors-root

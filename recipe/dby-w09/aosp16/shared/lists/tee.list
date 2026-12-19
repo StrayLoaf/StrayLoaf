@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# 硬件 TEE：常驻监听者守护进程与 Keymaster 4.0 HIDL 服务。两者由 tee 单元的
+# build.script 交叉编译，产物根为 ``tee-root``；接口库从 GSI system 镜像取出，
+# 放在 ``tee-system`` 根下。rc、VINTF 片段与 SELinux 策略由配方目录提供。
+#
+# 三列与 vendor-hal.list 一致：镜像内路径、SELinux 标签、导入来源根。
+bin/hw/qtee-daemon	qtee_daemon_exec	tee-root
+bin/hw/android.hardware.keymaster@4.0-service.dby	hal_keymaster_default_exec	tee-root
+lib64/android.hardware.keymaster@4.0.so	vendor_file	tee-system
+lib64/android.hardware.keymaster@3.0.so	vendor_file	tee-system

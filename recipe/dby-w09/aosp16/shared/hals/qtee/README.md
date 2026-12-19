@@ -1,10 +1,10 @@
 # vendor/qtee
 
-更新时间：2026-12-17 08:58 +08:00
+更新时间：2026-12-19 15:13 +08:00
 
-`/dev/qseecom` 的最小客户端库与原始请求探针。当前配方不包含这个组件，源码与
-`Makefile` 作为 TEE 探针的参考保留；内核侧的字符设备与 ioctl 来自
-`../../patches/0014-qseecom-add-char-device.patch` 与
+`/dev/qseecom` 的最小客户端库、原始请求探针与 TEE 服务实现。`tee` 单元由 `build.sh`
+交叉编译常驻监听者 `qtee-daemon` 与 Keymaster 4.0 HIDL 服务；内核侧的字符设备与 ioctl
+来自 `../../patches/0014-qseecom-add-char-device.patch` 与
 `../../patches/0016-qseecom-add-prng-clock-probe.patch`。
 
 | 文件 | 内容 |
@@ -13,14 +13,25 @@
 | `client.c` | 上述九个 ioctl 的封装（`open` 与 `close` 除外），错误统一转成 `-errno` |
 | `devnode.c` | 首阶段自建 `/dev`：挂载 proc、sysfs、debugfs 与 tmpfs；`devnode_setup()` 只创建 `/dev/kmsg`，`devnode_ensure()` 在访问 `/dev/qseecom` 与 ssd 分区之前按需补出节点 |
 | `modprobe.c` | 首阶段自行装载模块：按 `modules.load` 请求清单与 `modules.dep` 依赖顺序调用 `finit_module` |
-| `smoke.c` | `qtee-smoke`：按探测脚本发送原始请求，监听者线程按需应答，另有 `tzlog`、`tzdiag`、`prngclk`、`clk`、`mmio`、`ls`、`cat`、`link` 与 `wait` 等诊断指令 |
+| `smoke.c` | `qtee-smoke`：按探测脚本发送原始请求，监听者线程按需应答；`time` 模式按 TZ 时间服务协议（监听者 id `0xb`）应答 UTC 请求，另有 `tzlog`、`tzdiag`、`prngclk`、`clk`、`mmio`、`ls`、`cat`、`link` 与 `wait` 等诊断指令 |
 | `Makefile` | 交叉编译成静态 aarch64 程序；`SRC` 提供内核 UAPI 头，`BUILD_DIR` 指定产物目录 |
+| `build.sh` | 用 NDK 与 AOSP 的 `hidl-gen` 编译 `qtee-daemon` 与 `android.hardware.keymaster@4.0-service.dby` |
+| `daemon.c` | 常驻监听者：注册时间监听者 `0xb` 与安全存储监听者 `0x3000`，按协议应答 UTC 与 SSD 请求 |
+| `keymaster/` | Keymaster 4.0 HIDL 服务，把接口调用翻译为 `keymaster64` TA 报文 |
 
 ## 用途
 
 `qtee-smoke` 只做三件事：把十六进制命令字原样交给 TA、把应答开头几个字节写进
-日志、在 TA 请求安全存储服务时打印请求内容。实现 HAL 之前可以用它确认命令字、
-参数表布局，以及 `ssd`、`rpmb` 监听者是否被触发。
+日志、在 TA 请求时间或安全存储服务时按协议应答并打印请求内容。实现 HAL 之前可以用
+它确认命令字、参数表布局，以及 `ssd`、`rpmb` 监听者是否被触发。`time` 监听者模式
+（`listener 11 20480 time`）能让 `0x108` 完成五类密钥生成。
+
+## TEE 单元
+
+`build.sh` 以 NDK 交叉编译器与 AOSP 树中的 `hidl-gen` 构建 `qtee-daemon` 与
+`android.hardware.keymaster@4.0-service.dby`，链接所需的 Keymaster HIDL 接口库由配方
+`tee` 单元从 GSI system 镜像提取。`tee.rc` 在 `on fs` 启动 `qtee-daemon`，Keymaster 服务
+属于 `early_hal` 类，等待时间与安全存储监听者就位后注册。
 
 ## 构建
 

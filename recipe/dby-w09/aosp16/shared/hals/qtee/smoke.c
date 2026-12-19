@@ -36,8 +36,9 @@
  * probe 的字列表里可以写 ?v 与 ?p，分别引用 sweep 命中的版本号与补丁级别；没有
  * 命中时这两项按 0 发出。
  *
- * 监听者默认只把请求写入日志。ssd-ro / ssd-rw 按 libssd 的帧格式访问 ssd 分区
- * 开头的 8 KiB（0x202 读、0x203 写）；只读模式下写请求按失败应答。开放写之前
+ * 监听者默认只把请求写入日志。time 按 TZ 时间服务的协议（监听者 id 0xb）
+ * 用用户态时钟应答 UTC 请求；ssd-ro / ssd-rw 按 libssd 的帧格式访问 ssd 分区
+ * 开头的 8 KiB（0x202 读、0x203 写），只读模式下写请求按失败应答。开放写之前
  * 先执行 just backup-ssd 留一份分区镜像，试错之后可以 edl w ssd 原样写回。
  */
 #define _GNU_SOURCE
@@ -56,6 +57,7 @@
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <linux/qcom_qseecom.h>
@@ -77,6 +79,7 @@
 
 enum listener_mode {
 	LISTENER_OBSERVE,
+	LISTENER_TIME,   /* 按时间服务协议应答 UTC 请求 */
 	LISTENER_SSD_RO, /* 只应答读请求，写请求按失败应答 */
 	LISTENER_SSD_RW, /* 读写都写入分区 */
 };
@@ -253,6 +256,76 @@ static bool serve_ssd(struct listener *lstnr, const uint8_t *req,
 	return true;
 }
 
+/*
+ * 时间服务监听者：协议取自 minkipc 的 listeners/libtimeservice。请求首字是命令
+ * 号，应答覆盖同一块缓冲区，依次是命令号与结果字段。
+ *
+ * 0x302 / 0x305 返回 UTC：{cmd, tv_sec, tv_nsec, ret}，16 字节；
+ * 0x303 返回本地时间：{cmd, 9 个 int32 字段, ret}，44 字节；
+ * 0x304 返回毫秒：{cmd, unsigned long}，12 字节；
+ * 其余命令按错误应答 {cmd, -1}，8 字节。
+ */
+static bool serve_time(struct listener *lstnr, const uint8_t *req,
+		       uint32_t req_len, uint8_t *rsp, uint32_t *rsp_len)
+{
+	uint32_t cmd;
+	struct timespec ts;
+
+	if (req_len < 4)
+		return false;
+	cmd = rd32(req);
+	memset(rsp, 0, 48);
+	wr32(rsp, cmd);
+
+	switch (cmd) {
+	case 0x302:
+	case 0x305:
+		if (clock_gettime(CLOCK_REALTIME, &ts))
+			return false;
+		wr32(rsp + 4, (uint32_t)ts.tv_sec);
+		wr32(rsp + 8, (uint32_t)ts.tv_nsec);
+		*rsp_len = 16;
+		break;
+	case 0x303: {
+		time_t sec = time(NULL);
+		struct tm tm;
+
+		if (!gmtime_r(&sec, &tm))
+			return false;
+		wr32(rsp + 4, (uint32_t)tm.tm_sec);
+		wr32(rsp + 8, (uint32_t)tm.tm_min);
+		wr32(rsp + 12, (uint32_t)tm.tm_hour);
+		wr32(rsp + 16, (uint32_t)tm.tm_mday);
+		wr32(rsp + 20, (uint32_t)tm.tm_mon);
+		wr32(rsp + 24, (uint32_t)tm.tm_year);
+		wr32(rsp + 28, (uint32_t)tm.tm_wday);
+		wr32(rsp + 32, (uint32_t)tm.tm_yday);
+		wr32(rsp + 36, (uint32_t)tm.tm_isdst);
+		*rsp_len = 44;
+		break;
+	}
+	case 0x304: {
+		uint64_t ms;
+
+		if (clock_gettime(CLOCK_REALTIME, &ts))
+			return false;
+		ms = (uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000;
+		memcpy(rsp + 4, &ms, sizeof(ms));
+		*rsp_len = 12;
+		break;
+	}
+	case 0x306:
+		*rsp_len = 8;
+		break;
+	default:
+		wr32(rsp + 4, 0xffffffff);
+		*rsp_len = 8;
+		klogf("listener %u: 未知时间命令 0x%08x", lstnr->id, cmd);
+		break;
+	}
+	return true;
+}
+
 static void *listener_thread(void *arg)
 {
 	struct listener *lstnr = arg;
@@ -287,6 +360,9 @@ static void *listener_thread(void *arg)
 		     lstnr->served, cmd);
 		log_words("请求", req, req_len < 64 ? req_len : 64, 16);
 
+		if (lstnr->mode == LISTENER_TIME &&
+		    serve_time(lstnr, req, req_len, rsp, &rsp_len))
+			status = QSEECOM_LISTENER_STATUS_SUCCESS;
 		if ((lstnr->mode == LISTENER_SSD_RO ||
 		     lstnr->mode == LISTENER_SSD_RW) &&
 		    serve_ssd(lstnr, req, req_len, rsp, &rsp_len))
@@ -609,7 +685,8 @@ static int register_listener(struct probe_ctx *ctx, uint32_t id,
 	ctx->listener_count++;
 	klogf("listener %u: 已注册，共享缓冲区 %u 字节，模式 %s", id, sb_size,
 	      mode == LISTENER_SSD_RW ? "ssd-rw" :
-	      mode == LISTENER_SSD_RO ? "ssd-ro" : "observe");
+	      mode == LISTENER_SSD_RO ? "ssd-ro" :
+	      mode == LISTENER_TIME ? "time" : "observe");
 	return 0;
 }
 
@@ -1122,6 +1199,7 @@ static void run_line(struct probe_ctx *ctx, char *line, uint32_t lineno,
 		 * 共享缓冲区取默认值。
 		 */
 		if (size_text && (!strcmp(size_text, "observe") ||
+				  !strcmp(size_text, "time") ||
 				  !strncmp(size_text, "ssd-ro", 6) ||
 				  !strncmp(size_text, "ssd-rw", 6))) {
 			mode_text = size_text;
@@ -1129,8 +1207,10 @@ static void run_line(struct probe_ctx *ctx, char *line, uint32_t lineno,
 			sb_size = strtoul(size_text, NULL, 0);
 		}
 
-		if (mode_text && (!strncmp(mode_text, "ssd-ro", 6) ||
-				  !strncmp(mode_text, "ssd-rw", 6))) {
+		if (mode_text && !strcmp(mode_text, "time")) {
+			mode = LISTENER_TIME;
+		} else if (mode_text && (!strncmp(mode_text, "ssd-ro", 6) ||
+					 !strncmp(mode_text, "ssd-rw", 6))) {
 			mode = mode_text[4] == 'r' && mode_text[5] == 'w'
 				       ? LISTENER_SSD_RW
 				       : LISTENER_SSD_RO;
@@ -1149,7 +1229,8 @@ static void run_line(struct probe_ctx *ctx, char *line, uint32_t lineno,
 		if (dry_run) {
 			klogf("listener %u: dry-run，不注册（缓冲区 %u 字节，模式 %s）",
 			      id, sb_size, mode == LISTENER_SSD_RW ? "ssd-rw" :
-			      mode == LISTENER_SSD_RO ? "ssd-ro" : "observe");
+			      mode == LISTENER_SSD_RO ? "ssd-ro" :
+			      mode == LISTENER_TIME ? "time" : "observe");
 			return;
 		}
 		register_listener(ctx, id, sb_size, mode, ssd_path);
