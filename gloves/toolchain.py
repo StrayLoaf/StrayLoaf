@@ -12,6 +12,7 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import signing as signing_mod
 from .errors import GlovesError
 from .layout import Layout
 from .recipe import Recipe, possible_formats
@@ -25,7 +26,6 @@ class Tool:
     package: str
 
 
-# 单一清单：名字既用于 shutil.which，也用于缺件提示
 TOOLS: dict[str, Tool] = {
     "git": Tool("git", "应用补丁并读取 ingredient 提交号", "git"),
     "cp": Tool("cp", "在阶段之间复制源码与产物", "coreutils"),
@@ -36,6 +36,7 @@ TOOLS: dict[str, Tool] = {
     "cargo": Tool("cargo", "编译以脚本构建的 Rust 原料", "rustup 中的对应 Rust 工具链"),
     "cargo-ndk": Tool("cargo-ndk", "为 Android 目标选 NDK 工具链", "cargo-ndk"),
     "depmod": Tool("depmod", "生成模块依赖索引", "kmod"),
+    "modinfo": Tool("modinfo", "核对模块 vermagic 与签名信息", "kmod"),
     "cpio": Tool("cpio", "把 ramdisk 根打成 cpio 归档", "cpio"),
     "gzip": Tool("gzip", "压缩 ramdisk 与 ITS 部件", "gzip"),
     "lz4": Tool("lz4", "按 legacy 帧压缩 ramdisk", "lz4"),
@@ -85,12 +86,8 @@ TOOLS: dict[str, Tool] = {
     "ssh": Tool("ssh", "经 USB 网口执行设备命令", "openssh"),
 }
 
-# 无特权沙箱：建立命名空间、映射 id、在 chroot 内执行 aarch64 程序。
-# xxh128sum 为宿主读不到的文件算内容摘要（见 digest._hash_sandboxed），沙箱里跑。
 SANDBOX = ("unshare", "newuidmap", "newgidmap", "qemu-aarch64-static", "xxh128sum")
-# rootfs 组装：装包、验签、启用单元、写 sudo 规则、解 keyring
 ROOTFS = ("pacman", "pacman-key", "systemctl", "visudo", "bsdtar")
-# 每种切片格式各自需要的打包工具
 FORMAT_TOOLS = {
     "fit": ("mkimage",),
     "ext4": ("mkfs.ext4",),
@@ -104,7 +101,6 @@ FORMAT_TOOLS = {
     "super": ("lpmake",),
     "edk2": ("mkbootimg",),
 }
-# 阶段划分只影响何时用得上：pack 不碰编译器，prepare 不碰打包工具
 BUILD_STAGES = ("prepare", "mix")
 
 
@@ -116,32 +112,30 @@ def required(recipe: Recipe, stages: tuple[str, ...], pinned: dict | None = None
     names: list[str] = ["git", "cp"]
     if "mix" in stages and _has_build(recipe):
         names.append("make")
-    if "mix" in stages and (_has_modules(recipe) or _has_dkms(recipe)):
-        # 内核模块的索引与树外包装进 rootfs 之后的索引都由 depmod 生成
+    if "mix" in stages and (_has_modules(recipe) or _has_dkms(recipe) or _has_kbuild(recipe)):
         names.append("depmod")
+        if _has_kbuild(recipe):
+            names.append("modinfo")
+    if "mix" in stages and signing_mod.recipe_declarations(recipe.inputs.get("ingredient") or {}):
+        names.append("openssl")
     if "mix" in stages and any(
         isinstance(spec, dict) and isinstance((spec.get("build") or {}).get("soong"), dict)
         for spec in (recipe.inputs.get("ingredient") or {}).values()
     ):
-        # soong 单元在 AOSP 树里编，模块目标要靠 rg 在 ninja 分片里检索
         names.append("rg")
     if "mix" in stages and any(
         isinstance(spec, dict) and isinstance((spec.get("build") or {}).get("apk"), dict)
         for spec in (recipe.inputs.get("ingredient") or {}).values()
     ):
-        # 覆盖包经 aapt2 编资源、zipalign 对齐、apksigner 签名
         names += ["aapt2", "zipalign", "apksigner", "java"]
     if "bake" in stages and _has_ramdisk(recipe):
-        # ramdisk 合成要 cpio 与对应压缩器
         names += ["cpio", "gzip", "lz4"]
     toolchain_spec = recipe.inputs.get("toolchain") or {}
     if "mix" in stages:
-        # 内核用 LLVM=1 编译，clang 与 rustc 的版本由 toolchain 段声明
         if toolchain_spec.get("llvm"):
             names.append("clang")
         if toolchain_spec.get("rust"):
             names += ["rustc", "cargo"]
-        # 为 Android 目标编的原料经 cargo-ndk 选 NDK 里的工具链，NDK 本身由环境给出
         if toolchain_spec.get("ndk"):
             names.append("cargo-ndk")
     if _rootfs_declared(recipe) and set(stages) & set(BUILD_STAGES):
@@ -154,15 +148,12 @@ def required(recipe: Recipe, stages: tuple[str, ...], pinned: dict | None = None
             names += list(SANDBOX)
         for fmt in sorted(formats):
             names += list(FORMAT_TOOLS[fmt])
-        # 带标签的 ext4 改用 mke2fs + e2fsdroid，并读回来核对标签
         if _needs_labels(recipe):
             names += ["mke2fs", "e2fsdroid", "debugfs", "e2fsck"]
-        # 只有声明了去 footer 的 image 切片与 super 成员才需要 avbtool
         if _needs_avbtool(recipe):
             names.append("avbtool")
     if "pack" in stages:
         names += ["tar", "zstd"]
-        # 印章签名与验签都经 openssl；AVB 的签名由 avbtool 自己完成
         if recipe.data.get("stamp"):
             names.append("openssl")
 
@@ -287,7 +278,6 @@ def resolve(layout: Layout, recipe: Recipe, ui: Ui | None = None) -> Toolchain:
         dirs.append(_rust_dir(rust))
 
     chain = Toolchain(dirs=dirs)
-    # 版本按定下的 PATH 读取：系统 clang 与预编译包给出的版本行不同
     for name in ("clang", "rustc"):
         binary = shutil.which(name, path=chain.path())
         if binary:
@@ -356,6 +346,15 @@ def _has_dkms(recipe: Recipe) -> bool:
     for spec in (recipe.inputs.get("ingredient") or {}).values():
         build = spec.get("build") if isinstance(spec, dict) else None
         if isinstance(build, dict) and isinstance(build.get("dkms"), dict):
+            return True
+    return False
+
+
+def _has_kbuild(recipe: Recipe) -> bool:
+    """是否有 ingredient 声明了 build.kbuild：汇总的 vendor_dlkm 模块树要 depmod 建索引。"""
+    for spec in (recipe.inputs.get("ingredient") or {}).values():
+        build = spec.get("build") if isinstance(spec, dict) else None
+        if isinstance(build, dict) and isinstance(build.get("kbuild"), dict):
             return True
     return False
 
