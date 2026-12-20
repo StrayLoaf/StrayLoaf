@@ -19,7 +19,6 @@ ID_LENGTH = 8
 
 
 def compute_loaf_id(payloads: dict[str, str]) -> str:
-    # 按 UTF-8 字节排序，结果与区域设置无关
     ordered = sorted(payloads.items(), key=lambda item: item[0].encode())
     lines = [f"{name}:{digest}" for name, digest in ordered]
     return sha256_bytes("\n".join(lines).encode())[:ID_LENGTH]
@@ -52,7 +51,6 @@ class SliceEntry:
     payload: Path
     size: int
     allocated: int
-    # crumb 里记录的标称字节数；旧 crumb 缺这个字段时填 -1，跳过尺寸比对
     declared_bytes: int
 
 

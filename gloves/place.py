@@ -10,7 +10,6 @@ from .errors import GlovesError
 
 
 def tree_argv(source: Path, target: Path) -> list[str]:
-    # 末尾的 /. 让 cp 合并目录内容到目标，不生成同名子目录
     return ["cp", "-a", "-f", "--reflink=auto", "--sparse=always", f"{source}/.", str(target)]
 
 

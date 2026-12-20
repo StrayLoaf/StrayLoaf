@@ -19,9 +19,7 @@ from .progress import human_size
 from .recipe import DEFAULT_IMAGE_SIZE, Recipe, parse_size, slice_formats, slice_names
 from .ui import Ui
 
-# 编译树的实测倍率：内核源码约 1.8 GiB，编译产物与配置写进树里之后约 4.5 GiB
 BUILD_FACTOR = 2.5
-# 归档体积按 payload 的一半估：稀疏 ext4 与已压缩的 ramdisk 都能压到这个量级
 ARCHIVE_RATIO = 0.5
 
 
@@ -79,7 +77,6 @@ def estimate(
     build = 0
     if "mix" in stages:
         sources = sum(sizes.get(role, 0) for role in _build_roles(recipe))
-        # 有 reflink 时编译树里的源码部分与 prepare 产物共享，只有对象文件是新数据
         factor = BUILD_FACTOR - 1 if reflink else BUILD_FACTOR
         build = int(sources * factor)
 
@@ -137,6 +134,7 @@ def preflight(
 
 
 def cache_usage(layout: Layout) -> tuple[int, int]:
+    """编译缓存当前的实占字节与配置的上限；没有缓存目录时都是 0。"""
     root = layout.cache / "ccache"
     if not root.is_dir():
         return 0, 0
@@ -144,6 +142,7 @@ def cache_usage(layout: Layout) -> tuple[int, int]:
 
 
 def allocated_bytes(path: Path) -> int:
+    """目录实占字节：稀疏镜像与 reflink 共享的块会让 apparent size 失真。"""
     total = 0
     for root, _directories, files in os.walk(path):
         for name in files:
@@ -155,6 +154,7 @@ def allocated_bytes(path: Path) -> int:
 
 
 def _cache_limit(conf: Path) -> int:
+    """ccache.conf 里声明的 max_size；缺文件或缺字段时返回 0。"""
     try:
         text = conf.read_text(encoding="utf-8")
     except OSError:
@@ -206,7 +206,6 @@ def tree_bytes(root: Path) -> int:
         try:
             info = path.lstat()
         except OSError:
-            # 悬空链接与读不到的条目在复制时同样只占一个目录项
             continue
         if stat.S_ISREG(info.st_mode):
             total += info.st_size
@@ -225,7 +224,6 @@ def _payload(recipe: Recipe, pinned: dict) -> tuple[int, tuple[str, ...]]:
         if size is None:
             unknown.append(name)
             continue
-        # 声明 slots 的切片按槽位各产一片，两片的尺寸相同
         total += size * len(slice_names(spec))
     return total, tuple(unknown)
 
@@ -252,7 +250,6 @@ def _slice_size(recipe: Recipe, spec: dict, fmt: str | None) -> int | None:
         return parse_size(str(avb["size"]))
     declared = spec.get("size")
     if declared is not None:
-        # size: auto 由 bake 按源目录内容推算，开烤前那份目录还没生成，该片不计入估算
         return None if str(declared) == "auto" else parse_size(str(declared))
     if fmt in ("ext4", "f2fs"):
         return parse_size(DEFAULT_IMAGE_SIZE)

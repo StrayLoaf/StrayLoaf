@@ -15,22 +15,15 @@ import xxhash
 from . import sandbox
 from .errors import GlovesError
 
-# 1 MiB 分块：镜像动辄数 GB，整份读入占内存，块再小则系统调用开销显著
 BLOCK = 1 << 20
-# 逐文件内容摘要的算法。树里的文件平均只有几十 KB，耗时集中在 open/read/close，
-# sha256 的算力优势发挥不出来：1.9 GB / 92k 文件上 sha256 2.2 秒、blake3 2.6 秒、
-# xxh3-128 1.0 秒。128 位对逐文件摘要足够，树指纹外层仍是 sha256。
 CONTENT_ALGORITHM = "xxh3_128"
-# 沙箱里按算法找同名工具；xxh3-128 的工具叫 xxh128sum
 SANDBOX_TOOLS = {"xxh3_128": "xxh128sum"}
-# 文件摘要缓存的表结构：键是逐文件摘要的全部依据
 CACHE_NAME = "digest.sqlite3"
 CACHE_SCHEMA = (
     "CREATE TABLE IF NOT EXISTS files ("
     "path TEXT PRIMARY KEY, size INTEGER NOT NULL,"
     " mtime_ns INTEGER NOT NULL, digest TEXT NOT NULL) WITHOUT ROWID"
 )
-# 查表按 400 条一批：参数与结果都留在页缓存里，批再大也快不了
 LOOKUP_CHUNK = 400
 
 
@@ -87,10 +80,6 @@ def sha256_file(path: Path) -> str:
     return hash_file(path, "sha256")
 
 
-# --------------------------------------------------------------- 逐文件摘要缓存
-
-
-# 缓存的落点由入口按仓库布局设定；库调用与用例默认不写缓存，临时目录里的树不值得记账
 _cache_file: Path | None = None
 _connection: sqlite3.Connection | None = None
 
@@ -139,9 +128,6 @@ def _remember(connection: sqlite3.Connection, fresh: list[tuple[str, int, int, s
         fresh,
     )
     connection.commit()
-
-
-# ------------------------------------------------------------------ 树指纹
 
 
 def tree_digest(root: Path, *, content: bool = False, cache: bool = True) -> str:
@@ -198,9 +184,7 @@ def _walk(root: Path) -> list[Entry]:
                 elif mode == stat.S_IFREG:
                     rows.append(Entry(rel, "f", perm, info.st_size, "", path, info.st_mtime_ns))
                 else:
-                    # 设备节点、管道、套接字：记位置与类型，不读内容
                     rows.append(Entry(rel, "o", perm, info.st_size, "", path, 0))
-    # 排序按路径分段比较，与逐级列目录的顺序一致：``.hidden/x`` 在 ``.hidden-y`` 之前
     rows.sort(key=lambda entry: entry.rel.split("/"))
     return rows
 

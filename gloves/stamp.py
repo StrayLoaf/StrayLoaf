@@ -18,11 +18,8 @@ from .errors import GlovesError, RecipeError
 from .layout import Layout
 from .recipe import AVB_ALGORITHMS, Recipe
 
-# crumb 里签名字段的名字；它不参与签名范围
 SIGNATURE = "signature"
-# 缺省密钥名，对应 pantry/<设备>/keys/avb.pem
 DEFAULT_KEY_ID = "avb"
-# 私钥允许的权限位：其余用户或组可读时终止
 PRIVATE_MODE = 0o600
 
 

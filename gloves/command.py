@@ -26,7 +26,6 @@ from . import meter
 from .errors import GlovesError
 from .ui import Ui
 
-# 失败提示附带的日志行数与读取上限
 TAIL_LINES = 30
 TAIL_BYTES = 64 << 10
 
@@ -87,6 +86,7 @@ def capture(
     stdin_text: str | None = None,
     label: str | None = None,
 ) -> str:
+    """执行一条命令并取回标准输出；非零退出时把标准错误的尾部带进提示。"""
     result = execute(argv, cwd=cwd, env=env, stdin_text=stdin_text, label=label)
     if not result.ok:
         detail = (result.stderr or result.stdout).strip()

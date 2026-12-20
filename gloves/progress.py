@@ -61,7 +61,6 @@ class Progress:
         line = self._line(done, rate, eta)
         if self._interactive:
             now = time.monotonic()
-            # 限速刷新，每 0.1 秒至多一次
             if now - self._last_render < 0.1:
                 return
             self._last_render = now

@@ -26,7 +26,6 @@ ARIA2_ETA = re.compile(r"ETA:(\S+)")
 _SCALE = {"KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}
 DEFAULT_TIMEOUT = 60
 TIMEOUT_ENV = "STRAYLOAF_DOWNLOAD_TIMEOUT"
-# aria2 的 --timeout 与 --connect-timeout 数值上限为 600 秒
 ARIA2_MAX_TIMEOUT = 600
 
 
@@ -121,16 +120,13 @@ def _urllib(url: str, destination: Path, ui: Ui, label: str, limit: int) -> int:
                     progress.update(done, total)
     except urllib.error.URLError as exc:
         _discard(destination)
-        # 握手或等响应头时的超时以 URLError 包装出现，reason 是 socket 的内建异常
         if isinstance(exc.reason, TimeoutError):
             raise GlovesError(_timeout_message(url, limit)) from exc
         raise GlovesError(f"下载失败: {url}: {exc.reason}") from exc
     except TimeoutError as exc:
-        # 读已建立的连接时，超时以 socket 的内建异常出现
         _discard(destination)
         raise GlovesError(_timeout_message(url, limit)) from exc
     size = destination.stat().st_size
-    # 长度对不上说明连接在传完之前断了；无哈希校验的下载会带着半截内容直至解包才失败
     if total is not None and size != total:
         _discard(destination)
         raise GlovesError(f"下载内容不完整: {url}: 收到 {size} / {total} 字节")

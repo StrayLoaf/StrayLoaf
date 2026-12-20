@@ -23,7 +23,6 @@ class Layout:
         resolved = candidate.resolve()
         if not resolved.is_dir():
             raise UsageError(f"仓库根目录缺失: {resolved}")
-        # 缺少 recipe/ 时多半是在仓库外调用，直接终止
         if not (resolved / "recipe").is_dir():
             raise UsageError(f"{resolved} 不像 StrayLoaf 仓库根目录（缺少 recipe/），用 -r 指定")
         return cls(resolved)
@@ -81,6 +80,12 @@ class Layout:
         return self.ingredient / role / version
 
     def local_source(self, declared: str) -> Path:
+        """`source: local` 的源码目录：相对路径按仓库根解析。
+
+        local 源码就地读取，不经 ingredient 副本：同一份源码落两处时，配方一侧的改动
+        会被 prepare 静默忽略（ingredient 里还是上次 fetch 的旧副本），产物因此沿用旧
+        字节。就地读取之后，源码目录本身就是 prepare 的输入指纹。
+        """
         path = Path(declared).expanduser()
         return path if path.is_absolute() else self.root / path
 

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""gloves prune：按构建序号清理旧的 loaf。
+"""gloves prune：按构建序号清理旧的 loaf，可选清空编译缓存。
 
 每组配方保留最新若干份，连同同名归档一起删除；阶段目录保持原样。``--cache`` 另行
 清空 ``cache/ccache``，下一次用时会重新生成配置与目录。
@@ -83,7 +83,6 @@ def _collect(layout: Layout, ui: Ui) -> list[Item]:
             continue
         build_number = _build_number(path)
         if build_number is None:
-            # 缺构建号的目录多半是手工产物或旧格式，排序无从下手
             ui.warn(f"跳过 {path.name}: {BUILD_NUMBER} 缺失或损坏，留在原地")
             continue
         items.append(
@@ -124,6 +123,11 @@ def _remove(item: Item, ui: Ui) -> None:
 
 
 def _prune_cache(layout: Layout, ui: Ui, dry_run: bool) -> None:
+    """清空缓存：ccache 自己只按上限淘汰，这里给一个明确的回收入口。
+
+    逐文件摘要缓存一并清掉：它按路径、字节数与 mtime 记账，清空后只是下一轮多读一遍
+    字节，判定结果不变。
+    """
     _clear_tree(layout.cache / "ccache", "编译缓存", ui, dry_run)
     cache = layout.cache / digest.CACHE_NAME
     _clear_files(_cache_parts(cache), "摘要缓存", ui, dry_run)

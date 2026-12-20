@@ -42,27 +42,20 @@ import psutil
 from .progress import human_duration, human_size
 from .ui import Ui
 
-# 采样间隔：百级进程一次遍历约数毫秒，半秒一次的代价可以忽略
 SAMPLE_INTERVAL = 0.5
-# 明细文件的落点与名字，相对阶段目录
 PROFILE_DIR = "profile"
 SAMPLES_NAME = "samples.ndjson"
 PROCESSES_NAME = "processes.json"
 COMMANDS_NAME = "commands.ndjson"
 PROFILE_SCHEMA = 1
-# 汇总表里每个阶段列出的进程名数
 TOP_PROCESSES = 3
-# 计入读写的计数器：psutil 的属性名与 crumb 里的字段名
-# （read_chars 对应 /proc/<pid>/io 的 rchar，即逻辑字节；read_bytes 是块层字节）
 IO_FIELDS = (
     ("read_chars", "rchar"),
     ("write_chars", "wchar"),
     ("read_bytes", "read_bytes"),
     ("write_bytes", "write_bytes"),
 )
-# 每个进程的读数：CPU 时间（秒）与四个 IO 计数器（字节）
 COUNTERS = ("cpu", *(field for _, field in IO_FIELDS))
-# 压力的三种来源，与 /proc/pressure 下的文件名一致
 PRESSURE_KINDS = ("cpu", "io", "memory")
 
 
@@ -162,7 +155,6 @@ class Command:
     label: str
     argv: tuple[str, ...]
     cwd: str
-    # time.monotonic() 的开工时刻；相对阶段开工的偏移在写 profile 时换算
     started: float
     elapsed_s: float
     code: int
@@ -170,8 +162,6 @@ class Command:
     rss_peak_bytes: int
 
 
-# 当前阶段的度量器。外部命令落在 oven 各模块的深处，逐层传递度量器会把同一参数带进沿途
-# 所有签名；用 ContextVar 登记，与 threading.local 相比在跨线程派生时也不会混入别的阶段。
 _CURRENT: ContextVar[Meter | None] = ContextVar("gloves.meter", default=None)
 
 
@@ -206,7 +196,6 @@ class Meter:
         self._self_before = _cpu_seconds(resource.getrusage(resource.RUSAGE_SELF))
         self._children_before = _cpu_seconds(resource.getrusage(resource.RUSAGE_CHILDREN))
         self._allocated_before = allocated_bytes(self.watched)
-        # 每个进程实例记首次读数与上一次采样读数，进程退出后记录留存无害
         self._procs: dict[tuple[int, float], _Proc] = {}
         self._samples: list[dict] = []
         self._pressure = Pressure()
@@ -216,7 +205,6 @@ class Meter:
         self._halt = threading.Event()
         self._result: dict | None = None
         self._sample()
-        # 守护线程：阶段异常终止时进程可能直接退出，采样线程不阻塞退出
         self._thread = threading.Thread(target=self._loop, name="gloves-meter", daemon=True)
         self._thread.start()
 
@@ -241,12 +229,10 @@ class Meter:
                     counters = _counters(proc)
                     rss = proc.memory_info().rss
             except psutil.Error:
-                # 采样期间退出的进程读不到计数，跳过
                 continue
             active += 1
             entry = self._procs.get(identity)
             if entry is None:
-                # 首次见到的进程以当前读数作为初始值，短命进程因此不进时序与归并
                 self._procs[identity] = _Proc(name, counters, rss)
             else:
                 for field, value in entry.advance(counters).items():
@@ -282,7 +268,6 @@ class Meter:
             return self._result
         self._halt.set()
         self._thread.join(timeout=SAMPLE_INTERVAL * 4)
-        # 最后一段增量只有这次采样看得到
         self._sample()
         pressure = self._pressure.totals()
         self._result = {
@@ -300,7 +285,6 @@ class Meter:
                 ),
                 2,
             ),
-            # 按进程采样得到的 CPU 时间：存活期短于采样间隔的进程漏记，比上面两项偏小
             "cpu_sampled_s": round(sum(entry.total("cpu") for entry in self._procs.values()), 2),
             "rss_peak_bytes": self._rss_peak,
             "out_bytes": allocated_bytes(self.watched) - self._allocated_before,
@@ -448,7 +432,6 @@ def report(ui: Ui, stages: Sequence[dict]) -> list[dict]:
     width = max(len(str(item.get("stage", ""))) for item in stages)
     rows: list[dict] = []
     lines = ["阶段度量"]
-    # 复用阶段不计入合计：它的数字属于上一轮
     busy = [item for item in stages if not item.get("reused") and item.get("metrics")]
     for item in stages:
         stage = str(item.get("stage", ""))
@@ -457,7 +440,6 @@ def report(ui: Ui, stages: Sequence[dict]) -> list[dict]:
             continue
         metrics = item.get("metrics") or {}
         if not metrics:
-            # 早于度量字段写进 crumb 的那几轮烘烤没有这项记录
             rows.append({"stage": stage, "text": f"  {stage.ljust(width)}  无度量"})
             continue
         wall = float(item.get("elapsed_s") or 0.0)
@@ -484,7 +466,6 @@ def report(ui: Ui, stages: Sequence[dict]) -> list[dict]:
             rows.append({"stage": stage, "text": f"  {''.ljust(width)}  CPU 前三 {names}"})
     lines.extend(row["text"] for row in rows)
     total_wall = sum(float(item.get("elapsed_s") or 0.0) for item in busy)
-    # 表行在前，合计在后：合计只含本轮执行过的阶段
     if busy:
         total_cpu = sum(
             float(item["metrics"].get("cpu_self_s") or 0.0)
@@ -494,7 +475,6 @@ def report(ui: Ui, stages: Sequence[dict]) -> list[dict]:
         lines.append(f"  合计 {human_duration(total_wall)}，CPU {_cores(total_cpu, total_wall)}")
     else:
         lines.append("  各阶段均复用，本轮没有执行")
-    # 明细的位置放在最后：分析瓶颈时先看表，再按路径读取时间曲线与命令清单
     for item in stages:
         profile = item.get("profile") or {}
         if not profile or not item.get("dir"):

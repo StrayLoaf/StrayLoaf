@@ -19,7 +19,6 @@ TRANSPORTS = ("adb", "ssh-usb-ecm")
 DEFAULT_TIMEOUT = 30
 EXPECTATIONS = ("expect", "expect_contains", "expect_nonempty")
 CHECK_KEYS = {"name", "run", "timeout", *EXPECTATIONS}
-# 失败提示里保留的输出尾部行数
 TAIL_LINES = 6
 
 

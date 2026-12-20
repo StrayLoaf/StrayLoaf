@@ -31,20 +31,17 @@ def _flock(
 ) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(exist_ok=True)
-    # r+ 保留其他会话写入的内容：抢锁失败时需要读出展示
     handle = path.open("r+", encoding="utf-8")
     try:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            # 锁文件可能由其他工具持有，读到的内容按记录描述
             observed = handle.read().strip()
             detail = f"锁文件记录 {observed}" if observed else blocked
             if not wait:
                 raise LockError(f"{describe}被占用: {path}（{detail}）") from exc
             if ui is not None:
                 ui.warn(f"{describe}被占用: {path}（{detail}），等待持有方释放")
-            # 阻塞加锁，Ctrl-C 由 cli.main 统一转成退出码 130
             fcntl.flock(handle, fcntl.LOCK_EX)
         handle.seek(0)
         handle.truncate()

@@ -18,7 +18,6 @@ from .ui import Ui
 BLOCK_SIZE = 4096
 CHUNK_BLOCKS = 8192
 INITRD_IN_PLACE = "0xffffffffffffffff"
-# 写入 80 MiB 的 FIT 需数十秒，超出缺省超时
 FLASH_TIMEOUT = 300
 
 
@@ -31,7 +30,6 @@ class BootSpec:
     addr: int
     staging: str
     staging_size: int | None
-    # 自启动用的环境镜像：U-Boot 的 preboot 从 env_part 读回并只导入 bootargs
     env_part: str | None = None
     env_size: int | None = None
     workdir: Path | None = None
@@ -75,6 +73,11 @@ def parse_addr(text: str, what: str = "addr") -> int:
 
 
 def parse_block(text: str, what: str = "起始块号") -> int:
+    """解析 U-Boot 的块号。
+
+    ``part start`` 把起始块号写成十六进制且省去 ``0x`` 前缀，按十进制读取会得到
+    比实际 LBA 小一个数量级的值，读回的内容随之偏离暂存分区。
+    """
     try:
         return int(str(text), 16)
     except ValueError as exc:
@@ -89,14 +92,12 @@ def boot(fastboot: Fastboot, spec: BootSpec, ui: Ui) -> None:
             f"{spec.staging_size} 字节"
         )
 
-    # U-Boot 的 bootm 不读 FIT 里的 bootargs，内核命令行只能由环境变量提供
     fastboot.oem(f"run:setenv bootargs '{spec.cmdline}'")
     fastboot.oem(f"run:setenv initrd_high {INITRD_IN_PLACE}")
 
     ui.task(f"写入 {spec.staging}: {spec.fit.name}（{size} 字节）")
     fastboot.flash(spec.staging, spec.fit, timeout=FLASH_TIMEOUT)
 
-    # 分区起始块号由 U-Boot 算出，再经 fastboot.<变量> 通道拿回主机
     fastboot.oem(f"run:part start scsi 0 {spec.staging} cs")
     fastboot.oem("run:setenv fastboot.cs ${cs}")
     start = fastboot.getvar("cs", timeout=fastboot.timeout)
@@ -110,18 +111,20 @@ def boot(fastboot: Fastboot, spec: BootSpec, ui: Ui) -> None:
         fastboot.oem(f"run:scsi read 0x{address:x} 0x{block + offset:x} 0x{count:x}")
         address += count * spec.block_size
 
-    # 自启动路径 bootcmd → bootmenu → boot_android 只从环境变量取 bootargs，而板上
-    # 持久的那份只是 env 分区里的镜像（preboot 用 ``env import -c`` 导入），先写好再 bootm
     if spec.env_part is not None:
         write_env(fastboot, spec, ui)
 
     ui.task(f"启动 FIT: 0x{spec.addr:x}")
-    # 内核接管之后会话断开，收不到回包属预期
     fastboot.oem(f"run:bootm 0x{spec.addr:x}", timeout=30, check=False)
 
 
 def write_env(fastboot: Fastboot, spec: BootSpec, ui: Ui) -> None:
-    """把只含 bootargs 一项的环境镜像写进 env 分区，格式为 mkenvimage 的 checksum 格式。"""
+    """把只含 bootargs 一项的环境镜像写进 env 分区。
+
+    镜像格式是 U-Boot 的 checksum 格式（4 字节 CRC32 + 补齐到分区大小的 env
+    文本），由 ``mkenvimage`` 生成，与 preboot 上的 ``env import -c`` 对应：
+    分区里只有 ``bootargs`` 一项，其余变量仍来自编译进镜像的默认环境。
+    """
     if spec.env_part is None or spec.env_size is None:
         raise RecipeError("写 U-Boot 环境需要 env_part 与 env_size 两项")
     text = f"bootargs={spec.cmdline}\n"

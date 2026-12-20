@@ -16,7 +16,6 @@ from .errors import GlovesError, RecipeError
 from .ui import Ui
 
 TYPES = ("choice", "text", "confirm", "password")
-# crypt(3) 输出的形态：$id$salt$hash，常见 id 有 y（yescrypt）、6（sha512crypt）
 CRYPT = re.compile(r"^\$[a-z0-9]+\$[^:\s]+\$[^:\s]+$")
 TRUE_WORDS = ("1", "true", "yes", "y", "on")
 FALSE_WORDS = ("0", "false", "no", "n", "off")

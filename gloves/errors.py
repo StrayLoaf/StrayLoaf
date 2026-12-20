@@ -9,7 +9,6 @@ class GlovesError(Exception):
 
 
 class UsageError(GlovesError):
-    # 与 shell 惯例一致
     exit_code = 2
 
 

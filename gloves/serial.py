@@ -24,26 +24,16 @@ from pathlib import Path
 
 from .errors import NotAvailable, UsageError
 
-# 一次读取的上限；设备侧 bulk 端点包长与它无关，分片由驱动完成
 READ_SIZE = 4096
-# 打开端口后先丢弃积压的时间：设备上电以来的输出对本次调用没有意义
 SETTLE = 0.2
-# 等待数据的轮询粒度，决定匹配检查的最长间隔
 SLICE = 0.05
-# Shell 的提示符：缺省是 "Shell> "，cd 之后变成 "FS0:\> "，按行首的相对形态匹配
 PROMPT = re.compile(r"(?:^|[\r\n])(?:Shell|[A-Za-z0-9]+:[^\r\n>]*)> ?")
-# 结束标记：命令运行完毕后由 Shell 自己打印 lasterror 的十六进制值
 MARKER = "__GLOVES_RC__"
 STATUS = re.compile(MARKER + r"(0x[0-9A-Fa-f]+)")
-# ANSI 控制序列：Shell 的行编辑逐字符重画，回显里夹着光标定位
 ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
-# 交互会话的退出键：0x1D 即 Ctrl-] ，与 telnet 一类客户端一致
 DETACH = 0x1D
-# USB CDC-ACM 与 USB 串口桥在 Linux 上的两种命名
 PORT_PATTERNS = ("ttyACM*", "ttyUSB*")
-# 稳定别名的目录，链接名带有厂商与型号描述
 BY_ID = Path("/dev/serial/by-id")
-# 候选串口的扫描根目录
 DEV = Path("/dev")
 
 
@@ -86,7 +76,6 @@ def _by_id_aliases(by_id: Path) -> dict[Path, str]:
         try:
             aliases.setdefault(link.resolve(), link.name)
         except OSError:
-            # 链接指向的设备已经拔掉，跳过这一项
             continue
     return aliases
 
@@ -143,9 +132,6 @@ def set_raw(fd: int) -> list:
     cc[termios.VMIN] = 0
     cc[termios.VTIME] = 0
     termios.tcsetattr(fd, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc])
-    # 明确置位 DTR/RTS：设备侧按主机的 DTR 判断是否接管控制台，部分驱动在
-    # CLOCAL 下打开端口时不会自动置位，不能把门控建立在驱动的默认行为上。
-    # pty 与没有调制解调器线的串口不支持这两个控制请求，保持打开状态即可。
     with contextlib.suppress(OSError):
         fcntl.ioctl(fd, termios.TIOCMBIS, termios.TIOCM_DTR | termios.TIOCM_RTS)
     return attrs
@@ -375,7 +361,6 @@ def read_for(fd: int, seconds: float) -> str:
 
 
 def _decode(data: bytearray | bytes) -> str:
-    # 设备侧按 UTF-8 输出，遇到半截序列时用替换字符保留已收到的字节
     return bytes(data).decode("utf-8", "replace")
 
 

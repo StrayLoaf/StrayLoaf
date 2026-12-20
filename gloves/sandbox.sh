@@ -1,15 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# 用户命名空间内的假 root 环境：把 rootfs 需要的伪文件系统就位，再执行命令。
-#
-# 用法: sandbox.sh [--no-mounts] [--keyrings <dir>] [--rootfs <dir>] <command> [args...]
-#
-# --no-mounts  只建立命名空间与 binfmt 沙箱，跳过 proc/dev/run/tmp（打包与清理用）
-# --keyrings   把 <dir> 只读挂到 /usr/share/pacman/keyrings，供 pacman-key --populate 使用
-# --rootfs     目标根目录；给出时在其下挂载伪文件系统，并在退出时全部卸载
-#
-# 挂载清单参照 arch-chroot 的 unshare 模式（arch-install-scripts，GPL-2.0），
-# 本项目按同一思路独立实现：逐项卸载，失败时延迟卸载。
 set -euo pipefail
 
 with_mounts=1
@@ -36,15 +26,12 @@ teardown() {
   for ((i=${#mounts[@]}-1; i>=0; i--)); do
     umount -R "${mounts[i]}" 2>/dev/null || umount -l "${mounts[i]}" 2>/dev/null || true
   done
-  if [[ -n $bm ]]; then
-    umount -l "$bm" 2>/dev/null || true
-    rm -rf "$bm"
-  fi
+  [[ -n $bm ]] && umount -l "$bm" 2>/dev/null || true
+  [[ -n $bm ]] && rm -rf "$bm"
 }
 
 trap teardown EXIT
 
-# 沙箱化的 binfmt_misc：只影响本挂载命名空间，注册静态 qemu 后 chroot 内可直接执行 aarch64 程序
 bm=$(mktemp -d)
 if ! mount -t binfmt_misc binfmt_misc "$bm" 2>/dev/null; then
   echo "sandbox.sh: 内核不允许在用户命名空间挂载 binfmt_misc（需 6.7 以上）" >&2

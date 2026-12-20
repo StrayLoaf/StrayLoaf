@@ -16,19 +16,12 @@ from pathlib import Path
 from .errors import GlovesError
 from .ui import Ui
 
-# 单个命令的缺省上限；烧写整片 super 一类的大动作由调用方放宽
 DEFAULT_TIMEOUT = 60
-# edl 的扇区单位：`rs`/`ws` 的 LBA 以 4096 字节为单位（UFS 的逻辑块），与 512 字节扇区不同
 EDL_SECTOR_SIZE = 4096
-# gadget 应答判据的限时：正常回包在毫秒级，10 秒已是宽限
 PROBE_TIMEOUT = 10
-# 内核接管之后 USB 会话必然断开，发完 bootm 不等待回包
 BOOT_TIMEOUT = 30
-# ssh 的连接上限：设备侧没有 sshd 时缩短等待
 CONNECT_TIMEOUT = 5
-# 失败提示里保留的输出行数
 TAIL_LINES = 8
-# 大镜像的传输下限速度：16 GiB 的 super 按它估出更长的超时上限
 TRANSFER_FLOOR = 20 << 20
 FASTBOOT_NO_SERIAL = "?" * 12
 
@@ -80,10 +73,18 @@ def combine(result: subprocess.CompletedProcess) -> str:
 
 
 def env_serial() -> str | None:
+    """环境里指定的目标设备：``ANDROID_SERIAL`` 是 adb 与 fastboot 的通用约定。"""
     return os.environ.get("ANDROID_SERIAL", "").strip() or None
 
 
 def select_serial(kind: str, serials: Sequence[str | None], declared: str | None) -> str | None:
+    """在多台设备之间定出唯一目标。
+
+    声明的序列号优先，并核对它确实在列表里；没有声明时只在唯一一台设备上继续。多台
+    设备而无人指定时就地终止：adb 与 fastboot 的缺省行为是作用于第一台，烧到旁路设备上
+    属于不可逆的错误，目标因此拒绝推测。序列号未知的设备以 ``None`` 参与，只有它一台时
+    返回 ``None``，调用方因此省略 ``-s``。
+    """
     named = [serial for serial in serials if serial]
     if declared:
         if declared not in named:
@@ -101,6 +102,7 @@ def select_serial(kind: str, serials: Sequence[str | None], declared: str | None
 
 
 def _labels(serials: Sequence[str | None]) -> list[str]:
+    """设备清单的展示名：序列号未知的那台用描述代替。"""
     return [serial or "序列号未知的设备" for serial in serials]
 
 
@@ -118,6 +120,11 @@ class Fastboot:
         self.selected = False
 
     def _target(self, *tail: str) -> list[str]:
+        """带 -s 的完整命令行；-s 是全局选项，排在子命令之前。
+
+        序列号未知（U-Boot）时省掉 ``-s``：require() 已确认总线上只有这一台设备，
+        fastboot 未指定目标时也只作用于它。
+        """
         if not self.selected:
             raise GlovesError("尚未确定 fastboot 目标设备：先调用 require() 选定序列号")
         target = ["-s", self.serial] if self.serial else []
@@ -130,8 +137,6 @@ class Fastboot:
             raise GlovesError("没有 fastboot 设备：确认 USB 已连接，且设备停在 fastboot 模式")
         self.serial = select_serial("fastboot", serials, self.serial)
         self.selected = True
-        # ABL 一类 bootloader 不实现 getvar:version，只回 product；两处任一有回包即说明
-        # gadget 在线，仅凭 version 判定会把真机当成失步
         if not (self.getvar("version") or self.getvar("product")):
             raise GlovesError(
                 "fastboot 设备已枚举但没有回包，gadget 处在失步状态：断电后重新进入 fastboot 模式"
@@ -174,7 +179,6 @@ class Fastboot:
     ) -> None:
         argv = []
         if disable_verification:
-            # 关掉校验与 verity 只对 vbmeta 有意义，两条选项一起给
             argv += ["--disable-verification", "--disable-verity"]
         argv += ["flash", partition, str(image)]
         run(
@@ -209,7 +213,6 @@ class Fastboot:
             argv.append(target)
         run(self._target(*argv), purpose=f"复位到 {target}", ui=self.ui, timeout=self.timeout)
         if target == "fastbootd":
-            # userspace fastboot 就绪之前 super 无法写入，等到它自报身份
             userspace = self.getvar("is-userspace", timeout=self.timeout)
             if userspace != "yes":
                 raise GlovesError(
@@ -220,7 +223,6 @@ class Fastboot:
     def oem(self, command: str, *, timeout: float | None = None, check: bool = True) -> str:
         argv = self._target("oem", command)
         if not check:
-            # bootm 之后内核接管 USB，回包丢失属预期
             self.ui.debug("$ " + " ".join(argv))
             try:
                 result = subprocess.run(
@@ -285,6 +287,7 @@ class Edl:
         )
 
     def erase(self, partition: str) -> None:
+        """抹掉整个分区：Firehose 的 ``e`` 按分区名下发。"""
         self._run(
             ["edl", "e", partition, f"--loader={self.loader}"],
             f"抹除分区 {partition}",
@@ -303,6 +306,7 @@ class Adb:
         self.serial = serial or env_serial()
 
     def _target(self, *tail: str) -> list[str]:
+        """带 -s 的完整命令行；-s 是全局选项，排在子命令之前。"""
         if self.serial is None:
             raise GlovesError("尚未确定 adb 目标设备：先调用 require() 选定序列号")
         return ["adb", "-s", self.serial, *tail]
@@ -360,7 +364,6 @@ class Ssh:
     def _argv(self, command: str) -> list[str]:
         return [
             "ssh",
-            # 设备每次重刷都可能换主机密钥；首次连接照常写入，已知条目被替换时仍会拒绝
             "-o",
             "StrictHostKeyChecking=accept-new",
             "-o",

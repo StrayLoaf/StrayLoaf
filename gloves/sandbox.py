@@ -18,7 +18,6 @@ from .errors import GlovesError
 from .ui import Ui
 
 SCRIPT = Path(__file__).with_name("sandbox.sh")
-# 沙箱需要的可执行文件由 toolchain 的清单维护，这里只引用名字，供测试与跳过判定使用
 REQUIRED_TOOLS = toolchain.SANDBOX
 
 
@@ -145,7 +144,6 @@ def run(
 
     if ui:
         ui.debug(f"沙箱: {' '.join(command)}")
-    # 走 command 的结算通道：沙箱里的 pacman、tree 复制、chroot 执行同样进阶段明细
     result = command_mod.execute(
         command,
         cwd=cwd,

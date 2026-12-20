@@ -22,7 +22,6 @@ from ..errors import NotAvailable, UsageError
 from ..layout import Layout
 from ..ui import Ui
 
-# 设备侧 EFI_SUCCESS 的写法；其余取值都按失败处理
 DEVICE_OK = "0x0"
 
 
@@ -34,7 +33,6 @@ def run(layout: Layout, ui: Ui, args) -> int:
     if sum(operations) > 1:
         raise UsageError("--exec、--read 与 --shell 只能选一个")
     if not any(operations):
-        # 缺省进入交互会话，与 adb shell 的默认行为一致
         if not sys.stdin.isatty():
             raise UsageError("没有给出操作，且标准输入不是终端；脚本请用 --exec 或 --read")
         args.shell = True
@@ -49,7 +47,6 @@ def run(layout: Layout, ui: Ui, args) -> int:
             try:
                 serial.session(fd)
             finally:
-                # 设备侧最后一段输出可能没有换行，先补一个再交代退出
                 print("\n[已断开]", file=sys.stderr, flush=True)
             return 0
         if args.read is not None:
@@ -73,13 +70,11 @@ def _choose(args) -> serial.Port:
         except NotAvailable:
             if time.monotonic() >= deadline:
                 raise
-            # 设备复位时 ttyACM 会先消失再出现，200ms 一轮足以重连
             time.sleep(0.2)
 
 
 def _exec(fd: int, port: serial.Port, args, ui: Ui) -> int:
     if args.expect:
-        # 给出停止条件时按正则收尾：命中之后的处理由调用方决定，退出码由此忽略
         result = serial.exec_command(fd, args.command, expect=args.expect, timeout=args.timeout)
         _report(port, args, result, None)
         if not result.matched:
