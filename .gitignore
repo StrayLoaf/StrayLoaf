@@ -1,30 +1,20 @@
-# 运行期目录：体积大或与设备绑定，不入库
-/ingredient/
-/pantry/
-/out/
-/run/
-/toolchains/
-/dump/
-# 编译缓存：ccache 的缓存本体与伪装目录
+/ingredient
+/pantry
+/out
+/run
+/toolchains
+/dump
 /cache
-# edl 在 cwd 写一份会话配置，含设备序列号与 programmer 路径
-/edl_config.json
 
-# 构建与检查产生的中间文件
 /.venv/
 /.tmp/
-# 配方应用的 APK、class 与 dex 产物，构建脚本写入各自目录的 out/
-recipe/*/*/shared/apps/*/.tmp/
-recipe/*/*/shared/apps/*/build/
-recipe/*/*/shared/apps/*/out/
+tools/**/out/
+tools/**/.tmp/
+recipe/**/build/
+recipe/**/out/
+recipe/**/.tmp/
+/edl_config.json
 __pycache__/
 *.pyc
 .ruff_cache/
 .pytest_cache/
-
-# tools 下应用与探针的构建产物
-tools/touch-test/out/
-tools/touch-test/evreader/out/
-tools/touch-guide/out/
-tools/touch-guide/framesave/out/
-tools/video-probe/out/
