@@ -25,7 +25,6 @@ from .loaf import Loaf
 from .recipe import Recipe, parse_size
 from .ui import Ui
 
-# 通道允许的步骤：EDL 支持写、抹、同步与复位，fastboot 支持全部五项
 CHANNELS = ("fastboot", "edl")
 STEP_ACTIONS = {
     "fastboot": ("flash", "erase", "set_active", "reboot", "boot"),
@@ -35,7 +34,6 @@ REBOOT_TARGETS = {
     "fastboot": ("system", "bootloader", "recovery", "fastbootd"),
     "edl": ("system",),
 }
-# 分节之外的键：programmer 路径属于整份 serve 段
 SECTION_KEYS = ("loader",)
 TOKEN = set("abcdefghijklmnopqrstuvwxyz0123456789_-.")
 
@@ -52,6 +50,11 @@ Override = tuple[tuple[str, ...], object]
 
 
 def parse_overrides(pairs: Sequence[str] | None) -> tuple[Override, ...]:
+    """解析 ``--override <路径>=<值>``：路径相对 serve 段，值按 YAML 解析。
+
+    路径按点分段，数字段落在列表上是序号。值接受标量、流式映射与流式列表，因此
+    整个步骤可以一次换掉，例如 ``edl.0={flash: super, partition: super}``。
+    """
     items: list[Override] = []
     for pair in pairs or []:
         path, sep, raw = pair.partition("=")
@@ -69,6 +72,11 @@ def parse_overrides(pairs: Sequence[str] | None) -> tuple[Override, ...]:
 
 
 def overridden(recipe: Recipe, overrides: tuple[Override, ...]) -> Recipe:
+    """按覆写项换一份 serve 段，返回新配方；配方文件本身不改动。
+
+    只允许改写已有的键，列表上序号等于现有长度时追加一项。这样拼错的路径当场暴露，
+    不会悄悄多出一节来。
+    """
     if not overrides:
         return recipe
     data = copy.deepcopy(recipe.data)
@@ -81,6 +89,7 @@ def overridden(recipe: Recipe, overrides: tuple[Override, ...]) -> Recipe:
 
 
 def _assign(node, parts: tuple[str, ...], value: object) -> None:
+    """顺着路径定位落点并写入值；中途任一段缺失即终止。"""
     for depth, key in enumerate(parts[:-1]):
         where = "serve." + ".".join(parts[: depth + 1])
         if isinstance(node, list):
@@ -197,7 +206,6 @@ def build(
         tools.append("lpdump")
     syncing = any(step["action"] == "sync" for step in normalized)
     if syncing:
-        # 差异写要把文件写进读回的镜像，mtools 的这三件都在 serve 阶段核对
         tools += ["mcopy", "mmd", "mdir"]
     elif init_esp or replace_files:
         raise RecipeError(
@@ -294,10 +302,10 @@ def _sync(
             f"{where} 的 sync 指向 {declared!r}，而 {table.path.name} 声明的分区是 "
             f"{table.partition!r}"
         )
-    items = esp_mod.entries(recipe, table)
+    items = esp_mod.shared_entries(layout, recipe, table)
     files: list[superpart.SyncFile] = []
-    for entry in items:
-        source = _esp_source(layout, recipe, where, entry, payloads)
+    for source_recipe, entry in items:
+        source = _esp_source(layout, recipe, source_recipe, where, entry, payloads)
         files.append(superpart.SyncFile(to=entry.to, source=source, mode=entry.mode))
     return {
         "action": "sync",
@@ -311,14 +319,20 @@ def _sync(
 
 def _esp_source(
     layout: Layout,
-    recipe: Recipe,
+    current: Recipe,
+    source_recipe: Recipe,
     where: str,
     entry: esp_mod.Entry,
     payloads: dict[str, Path],
 ) -> Path:
-    """条目来源：本次 loaf 的切片、pantry 里的对象，或配方目录内的文件。"""
+    """条目来源：本次 loaf 的切片、pantry 里的对象，或来源配方目录内的文件。"""
     name = entry.slice
     if name is not None:
+        if source_recipe.name != current.name:
+            raise RecipeError(
+                f"{where} 的共享条目 {entry.to} 来自 {source_recipe.name} 的切片 {name}，"
+                f"当前 loaf 只含 {current.name} 的切片；改由该配方下发或把条目换成静态文件"
+            )
         if name not in payloads:
             raise RecipeError(
                 f"{where} 的条目 {entry.to} 引用的切片 {name} 不在 loaf 里；"
@@ -326,9 +340,9 @@ def _esp_source(
             )
         return payloads[name]
     if entry.source.startswith("pantry:"):
-        path = layout.pantry_dir(recipe.device) / entry.source[len("pantry:") :]
+        path = layout.pantry_dir(source_recipe.device) / entry.source[len("pantry:") :]
     else:
-        path = recipe_mod.resolve_file(layout, recipe, entry.source)
+        path = recipe_mod.resolve_file(layout, source_recipe, entry.source)
     if not path.is_file():
         raise RecipeError(f"{where} 的条目 {entry.to} 的来源是目录或缺失: {path}")
     return path
@@ -465,7 +479,8 @@ def _boot(
 
 
 def _env_size(where: str, value) -> int:
-    """环境分区的大小，须与 U-Boot 的 env_load_size 一致，否则板上 CRC 校验不过。"""
+    """环境分区的大小。配方里写作 ``0x1f000`` 与 U-Boot 的 env_load_size 对得上；
+    写成 ``124K`` 这类尺寸也接受，两者一致时板上的 CRC 校验才能通过。"""
     text = str(value).strip()
     if text[:2].lower() == "0x":
         try:
@@ -493,8 +508,6 @@ _BUILDERS = {
     "reboot": _reboot,
     "boot": _boot,
 }
-# 每个 builder 的签名统一为 (layout, recipe, channel, where, 原始步骤, 切片表)，
-# 各自只用到其中需要的几项：签名一致才能共用 _BUILDERS 这一份表。
 
 
 def _as_list(value) -> list[str]:

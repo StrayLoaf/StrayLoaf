@@ -20,17 +20,13 @@ import yaml
 
 from .errors import RecipeError
 from .layout import Layout
-from .recipe import TOKEN, Recipe, parse_size, slice_names
+from .recipe import TOKEN, Recipe, load_recipe, parse_size, slice_names
 
 SCHEMA = 1
 TABLE_NAME = "esp.yaml"
-# 写入方式：replace 每次都覆盖，keep 只在设备上缺这份文件时写入。SimpleInit 会把它自己的
-# 配置保存在 esp 上，那份文件因此用 keep 保留设备侧的调整
-MODES = ("replace", "keep")
+MODES = ("replace", "keep", "merge")
 DEFAULT_MODE = "replace"
-# FAT 卷标的字节上限，超过时 mkfs 静默截断
 MAX_VOLUME = 11
-# 条目里的路径均相对卷根书写，只允许绝对路径与普通分量
 NAME = re.compile(r"^/(?:[A-Za-z0-9][A-Za-z0-9._+-]*/?)*$")
 
 
@@ -235,6 +231,44 @@ def entries(recipe: Recipe, table: Table) -> tuple[Entry, ...]:
 def declared_table(recipe: Recipe) -> bool:
     """配方是否声明了 esp 段。serve 的 sync 步骤据此判断是否展开。"""
     return isinstance(recipe.data.get("esp"), dict)
+
+
+def owner_recipe(layout: Layout, table: Table) -> Recipe | None:
+    """表所在目录的配方卡；表放在仓库根或目录缺少配方卡时返回 None。"""
+    parent = table.path.parent
+    if not (parent / "recipe.yaml").is_file():
+        return None
+    try:
+        relative = parent.relative_to(layout.recipes)
+    except ValueError:
+        return None
+    if len(relative.parts) != 2:
+        return None
+    return load_recipe(layout, f"{relative.parts[0]}/{relative.parts[1]}")
+
+
+def shared_entries(
+    layout: Layout, recipe: Recipe, table: Table
+) -> tuple[tuple[Recipe, Entry], ...]:
+    """本次同步的条目：本配方条目加上表所在配方显式登记的条目。
+
+    表所在目录带配方卡时加载该配方，其 esp.entries 一并纳入；当前配方即表所在配方时
+    只展开一次。
+    """
+    own = [(recipe, item) for item in entries(recipe, table)]
+    owner = owner_recipe(layout, table)
+    if owner is None or owner.name == recipe.name:
+        return tuple(own)
+    if not declared_table(owner):
+        return tuple(own)
+    seen = {item.to for _, item in own}
+    combined = list(own)
+    for item in entries(owner, table):
+        if item.to in seen:
+            raise RecipeError(f"共享表条目 {item.to} 在 {recipe.name} 与 {owner.name} 重复登记")
+        combined.append((owner, item))
+        seen.add(item.to)
+    return tuple(combined)
 
 
 def validate(layout: Layout, recipe: Recipe) -> None:

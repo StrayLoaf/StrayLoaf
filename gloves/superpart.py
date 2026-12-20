@@ -16,16 +16,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from . import channel
+from . import channel, simpleinit
 from .digest import sha256_file
 from .errors import GlovesError, RecipeError
 from .ui import Ui
 
-# edl 的扇区单位
 LBA = 4096
-# lpdump 的 extent 单位
 SECTOR = 512
-# liblp 元数据区
 GEOMETRY_BYTES = 4 << 10
 METADATA_SLOT = 64 << 10
 METADATA_BYTES = GEOMETRY_BYTES + 2 * METADATA_SLOT
@@ -263,6 +260,12 @@ def write_super_partition(
 
 
 def write_super_metadata(edl: channel.Edl, image: Path, ui: Ui, *, tmp: Path) -> None:
+    """super 元数据的局部写：只覆盖 4 KiB 几何头与两个 64 KiB 槽。
+
+    成员属性（readonly 与 none）允许与本地产物不同，extent 布局则要求一致：元数据里的
+    extent 决定各逻辑分区落在 super 内的什么位置，布局差异说明本地产物对应设备上的
+    另一块 super，写入后要改成员尺寸时整片写 super。
+    """
     entries = parse_gpt(edl.printgpt())
     entry = super_entry(entries, "super")
     if entry.offset % LBA:
@@ -316,20 +319,13 @@ def readback(
         ui.info(f"回读 SHA-256 {observed}，与镜像一致")
 
 
-# 差异单位与 FAT 的簇同大，也与 edl 的扇区一致；ESP 由 mkfs.vfat 按 4 KiB 簇建立
 SYNC_UNIT = LBA
-# 相邻变更段之间的空隙小于这个扇区数时一并与写：edl ws 每次一个进程，段数比字节数更费时间
 SYNC_GAP = 128
-# 段数上限；超过时改用整片写入
 SYNC_SEGMENTS = 32
-# 变更超过分区的这个比例时改用整片写入：写序不再有意义，一次写完更快
 SYNC_FULL_RATIO = 0.7
-# 组装后的已用空间余量：容量的三十二分之一，少的卷至少留 1 MiB 给 FAT 与目录项
 SYNC_MARGIN_RATIO = 32
 SYNC_MARGIN_FLOOR = 1 << 20
-# 比较两份镜像时一次读入的字节数，须为 SYNC_UNIT 的整数倍
 SYNC_BLOCK = 4 << 20
-# FAT32 引导扇区里两个字段的位置
 BPB_SECTOR_SIZE = 11
 BPB_RESERVED = 14
 BPB_FATS = 16
@@ -505,7 +501,7 @@ def sync_partition(
                 purpose=f"建立 FAT32 卷 {volume}",
                 ui=ui,
             )
-            _copy_entries(ui, assembled, files, replace=True)
+            _copy_entries(ui, assembled, files, replace=True, work_dir=work_dir)
             write_partition(edl, partition, assembled, ui, tmp=tmp)
             return
 
@@ -529,7 +525,7 @@ def sync_partition(
         )
 
         shutil.copyfile(device, assembled)
-        planned = _copy_entries(ui, assembled, files, replace=replace)
+        planned = _copy_entries(ui, assembled, files, replace=replace, work_dir=work_dir)
         used = sum(item.source.stat().st_size for item in planned)
         margin = max(SYNC_MARGIN_FLOOR, capacity // SYNC_MARGIN_RATIO)
         if used + margin > capacity:
@@ -566,18 +562,53 @@ def sync_partition(
 
 
 def _copy_entries(
-    ui: Ui, image: Path, files: Sequence[SyncFile], *, replace: bool
+    ui: Ui,
+    image: Path,
+    files: Sequence[SyncFile],
+    *,
+    replace: bool,
+    work_dir: Path,
 ) -> list[SyncFile]:
     """把条目逐条写进本地副本，返回真正写入的那些。
 
-    keep 条目在设备上已有同名文件时跳过，``replace`` 让它们也覆盖。父目录按级建出来，
-    mcopy 不会自己造目录。
+    keep 条目在设备上已有同名文件时跳过；merge 条目把设备文件与来源按 SimpleInit 配置
+    结构合并，仅追加仓库新增的键路径；``replace`` 让这两类条目按来源直接覆盖。父目录按级
+    建出来，mcopy 依赖预先建立的目录。
     """
     copied: list[SyncFile] = []
-    for item in files:
-        if item.mode == "keep" and not replace and _exists(ui, image, item.to):
+    for index, item in enumerate(files):
+        if replace:
+            pass
+        elif item.mode == "keep" and _exists(ui, image, item.to):
             ui.info(f"{item.to} 已在设备上，按 keep 保留")
             continue
+        elif item.mode == "merge" and _exists(ui, image, item.to):
+            existing = work_dir / f"merge-device-{index:03d}.cfg"
+            channel.run(
+                ["mcopy", "-o", "-i", str(image), f"::{item.to}", str(existing)],
+                purpose=f"读取 {item.to}",
+                ui=ui,
+            )
+            try:
+                device_text = existing.read_text(encoding="utf-8")
+                source_text = item.source.read_text(encoding="utf-8")
+                result = simpleinit.merge(
+                    device_text,
+                    source_text,
+                    device_label=f"设备 {item.to}",
+                    source_label=str(item.source),
+                )
+            except UnicodeDecodeError as exc:
+                raise GlovesError(
+                    f"{item.to} 无法按 UTF-8 合并；用 --replace 以仓库文件覆盖"
+                ) from exc
+            if not result.added:
+                ui.info(f"{item.to} 已含仓库条目，保留设备内容")
+                continue
+            merged = work_dir / f"merge-result-{index:03d}.cfg"
+            merged.write_text(result.text, encoding="utf-8", newline="")
+            ui.info(f"{item.to} 合并 {len(result.added)} 个仓库新增条目")
+            item = SyncFile(to=item.to, source=merged, mode="replace")
         _ensure_dirs(ui, image, item.to)
         channel.run(
             ["mcopy", "-o", "-i", str(image), str(item.source), f"::{item.to}"],
