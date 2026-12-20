@@ -23,14 +23,10 @@ from . import modules as modules_mod
 
 COMPRESS_SUFFIX = {"gzip": ".gz", "lz4": ".lz4", "none": ""}
 DEFAULT_COMPRESS = "gzip"
-# 切片引用非缺省形态时写 ``@ramdisk:lz4``，形态名与 COMPRESS_SUFFIX 的键一致
 REFERENCE = "@ramdisk:"
 DEFAULT_MODE = 0o644
-# 首阶段 init 以 root 身份执行，只需要 root 可读可执行
 INIT_MODE = 0o750
-# 底座归档的压缩形态按魔数判定：厂商首段 ramdisk 是 gzip，本仓库的切片可写 lz4
 BASE_MAGIC = ((b"\x1f\x8b", "gzip"), (b"\x04\x22\x4d\x18", "lz4"))
-# libmodprobe 在恢复模式读 modules.load.recovery，缺它时退回 modules.load；两份都写
 LOAD_FILES = ("modules.load", "modules.load.recovery")
 
 
@@ -132,14 +128,14 @@ def inputs(layout: Layout, recipe: Recipe) -> list[dict]:
         )
     if spec.get("dirs"):
         entries.append(
-            crumb_mod.file_input(
-                resolve_file(layout, recipe, str(spec["dirs"])), label="ramdisk/dirs"
+            crumb_mod.material_input(
+                resolve_file(layout, recipe, str(spec["dirs"])),
+                label="ramdisk/dirs",
+                kind="lines",
             )
         )
     modules = spec.get("modules")
     if isinstance(modules, dict):
-        # 模块树与清单都是从另一套配方的产物里取的，内容指纹不能省：同一个 release 下
-        # 换一版内核时名字不变，只有内容指纹能察觉
         entries.append(
             crumb_mod.tree_input(
                 _input_dir(layout, recipe, str(modules["from"]), "ramdisk.modules"),
@@ -148,9 +144,10 @@ def inputs(layout: Layout, recipe: Recipe) -> list[dict]:
             )
         )
         entries.append(
-            crumb_mod.file_input(
+            crumb_mod.material_input(
                 _input_file(layout, recipe, str(modules["list"]), "ramdisk.modules 清单"),
                 label="ramdisk/modules/list",
+                kind="lines",
             )
         )
     for item in spec.get("files", []) or []:
@@ -183,12 +180,10 @@ def assemble(
         shutil.rmtree(root)
     root.mkdir(parents=True)
 
-    # 底座先铺开：厂商首段 ramdisk 里的 fstab 与 e2fsck 不属于本仓库的源码，但必须留着
     base = spec.get("base")
     if base is not None:
         _unpack(_input_file(layout, recipe, str(base), "ramdisk.base"), root, stage_dir, ui)
 
-    # 首阶段 init 先落位，随后的模块与覆盖层不会覆盖它
     if spec.get("init"):
         init = resolve_file(layout, recipe, str(spec["init"]))
         shutil.copyfile(init, root / "init")
@@ -321,7 +316,6 @@ def _pick_modules(layout: Layout, recipe: Recipe, spec: dict, root: Path) -> int
     target.mkdir(parents=True, exist_ok=True)
     for entry in entries:
         place.place_file(directory / entry, target / entry)
-    # 索引文件（modules.dep、modules.alias、modules.softdep 等）随模块一起走，不以 .ko 结尾
     for item in sorted(directory.iterdir()):
         if item.is_file() and item.suffix != ".ko":
             place.place_file(item, target / item.name)
@@ -385,8 +379,6 @@ def _pack(root: Path, stage_dir: Path, modes_wanted: list[str], ui: Ui) -> list[
     """
     archive = stage_dir / "ramdisk.cpio"
     entries = sorted(path.relative_to(root).as_posix() for path in root.rglob("*"))
-    # --reproducible 把 dev/ino 置零并固定序号：inode 每次创建都不同，不置零时归档字节
-    # 随文件系统状态漂移，payload 哈希与 loaf_id 就不再可比
     argv = ["cpio", "-o", "-H", "newc", "--owner", "root:root", "--quiet", "--reproducible"]
     result = command.run_to_file(
         argv,
@@ -420,10 +412,8 @@ def _compress(archive: Path, stage_dir: Path, compress: str, ui: Ui) -> Path:
         return archive
     target = stage_dir / f"ramdisk.cpio{COMPRESS_SUFFIX[compress]}"
     if compress == "gzip":
-        # -n 不写文件名与时间戳，级别 1 换速度
         argv = ["gzip", "-n", "-1", "-c", str(archive)]
     else:
-        # 内核的 ramdisk 解压只认 legacy 帧，标准帧会报格式不符
         argv = ["lz4", "-l", "-c", str(archive)]
     tool = argv[0]
     if shutil.which(tool) is None:

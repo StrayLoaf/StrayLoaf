@@ -16,11 +16,11 @@ from gloves.layout import Layout
 from gloves.recipe import EDK2_HEADER_VERSION, Recipe
 from gloves.ui import Ui
 from oven import crumb as crumb_mod
+from oven import material as material_mod
 
 from . import source as source_mod
 from . import tools
 
-# android-boot 的各个部件：字段名与 mkbootimg 的选项一一对应
 BOOT_FILES = (
     ("kernel", "--kernel"),
     ("ramdisk", "--ramdisk"),
@@ -33,8 +33,6 @@ BOOT_TEXT = (
     ("os_patch_level", "--os_patch_level"),
     ("pagesize", "--pagesize"),
 )
-# android-boot 的地址字段：与 mkbootimg 的同名选项一一对应。原厂 recovery 链的头部把 base
-# 写成 0、其余地址写成绝对偏移，ABL 按这一组值装载，因此允许配方显式给出
 BOOT_ADDRESSES = (
     ("base", "--base"),
     ("kernel_offset", "--kernel_offset"),
@@ -43,24 +41,19 @@ BOOT_ADDRESSES = (
     ("tags_offset", "--tags_offset"),
     ("dtb_offset", "--dtb_offset"),
 )
-# vendor_boot 自己的文本字段。kernel、ramdisk 与 dtb 单独处理：dtb 是列表，需要拼接
 VENDOR_BOOT_TEXT = (
     ("vendor_cmdline", "--vendor_cmdline"),
     ("os_version", "--os_version"),
     ("os_patch_level", "--os_patch_level"),
     ("pagesize", "--pagesize"),
 )
-# edk2 切片的头部：地址取 mkbootimg 的缺省基址，三个偏移全 0，与 edk2-msm 自带的打包脚本
-# （Silicon/platform.sh.inc）逐项相同。设备树追加在 gzip 流之后，不放进 dtb 段。
 EDK2_ADDRESSES = (
     ("--base", "0x10000000"),
     ("--kernel_offset", "0"),
     ("--ramdisk_offset", "0"),
     ("--tags_offset", "0"),
 )
-# 头版本 1 的缺省页大小，与 edk2-msm 产出的镜像一致；头部里记着它，ABL 按它切分各段
 EDK2_PAGESIZE = 2048
-# UFS 的逻辑扇区：EDL 的 ws 与 fastboot 的 flash 都按它成扇区写入
 EDL_SECTOR = 4096
 
 
@@ -79,7 +72,6 @@ def fit(
     if not its_declared:
         raise RecipeError(f"slice {spec.get('name')} 缺少 its 模板")
     template = source_mod.resolve(recipe, str(its_declared), "its 模板")
-    # incbin 的相对路径由 mkimage 按 ITS 所在目录解析，部件因此与模板同放一个目录
     work = stage_dir / "its" / f"{name}.d"
     if work.exists():
         shutil.rmtree(work)
@@ -96,7 +88,6 @@ def fit(
     result = command.execute(
         ["mkimage", "-f", str(rendered.name), str(payload)],
         cwd=work,
-        # mkimage 默认把当前时刻写进 FIT 的 timestamp，固定住才能跟构建比对
         env=crumb_mod.repro_env(),
         label=f"mkimage {name}",
     )
@@ -123,7 +114,6 @@ def _fit_data(
     )
     target = work / target_name
     if item.get("gzip"):
-        # 级别 1 换速度，正式发布需要体积时声明 level: 9
         level = int(item.get("level", 1))
         target.write_bytes(gzip.compress(source.read_bytes(), compresslevel=level, mtime=0))
     else:
@@ -141,7 +131,6 @@ def image(
     place.place_file(source, payload)
     if not spec.get("erase_footer"):
         return
-    # avbtool 的 erase_footer 就地改写镜像，不给 --output
     result = command.execute(
         ["avbtool", "erase_footer", "--image", str(payload)],
         label=f"avbtool erase_footer {spec.get('name')}",
@@ -170,7 +159,6 @@ def android_boot(
         str(payload),
     ]
     for key, flag in BOOT_FILES:
-        # ramdisk 要归档：目录来源写进 ramdisk 段再引用，交由 _boot_part 统一报出
         if spec.get(key):
             argv += [flag, str(_boot_part(layout, recipe, spec, key, built, stage_dir, ui))]
     for key, flag in BOOT_ADDRESSES:
@@ -178,7 +166,6 @@ def android_boot(
             argv += [flag, str(spec[key])]
     for key, flag in BOOT_TEXT:
         if key == "cmdline" and spec.get("cmdline_files"):
-            # cmdline_files 优先：多个文件按声明顺序拼成一条内核命令行
             argv += [flag, _cmdline(recipe, spec, ui)]
             continue
         if spec.get(key) is not None:
@@ -252,7 +239,6 @@ def dtbo(
     page_size = int(str(spec.get("page_size", 4096)))
     if payload.exists():
         payload.unlink()
-    # 参数用 --名字=值 形式：mkdtboimg 把空格分隔的数值当成位置参数
     tools.run(
         [
             "mkdtboimg",
@@ -297,11 +283,9 @@ def edk2(
         shutil.rmtree(work)
     work.mkdir(parents=True)
 
-    # gzip 头部记着时间戳，缺省取当前时刻会让同一输入的 payload 哈希每次都变
     kernel = work / "kernel"
     packed = gzip.compress(shim.read_bytes() + firmware.read_bytes(), compresslevel=9, mtime=0)
     kernel.write_bytes(packed if header >= 2 else packed + dtb.read_bytes())
-    # build.sh 拼镜像时同样写一个换行当作空 ramdisk
     ramdisk = work / "ramdisk"
     ramdisk.write_bytes(b"\n")
 
@@ -321,7 +305,6 @@ def edk2(
         str(header),
     ]
     if header >= 2:
-        # 头版本 2 把设备树放进独立段，ABL 在 boot 分区上只认这个形态
         argv += ["--dtb", str(dtb)]
     for key, flag in (
         ("cmdline", "--cmdline"),
@@ -334,8 +317,6 @@ def edk2(
     if payload.exists():
         payload.unlink()
     tools.run(argv, crumb_mod.repro_env(), label=f"mkbootimg {name}")
-    # UFS 的扇区是 4096 字节，EDL 与 fastboot 都按它成扇区写入；头版本 2 的页大小 2048 会让
-    # payload 落在半扇区上。尾部的零字节不参与解析（各段长度写在头部），补齐后两个通道都能写
     spare = payload.stat().st_size % EDL_SECTOR
     if spare:
         with payload.open("ab") as handle:
@@ -406,7 +387,7 @@ def _concat_dtbs(dtbs: list[Path], target: Path) -> Path:
 
 
 def _bootconfig(recipe: Recipe, spec: dict) -> str | None:
-    """bootconfig 文本：一个文件或一串文件按顺序拼接，注释与空行原样保留。"""
+    """bootconfig 文本：一个文件或一串文件按顺序拼接，去掉 ``#`` 注释与空行。"""
     declared = spec.get("vendor_bootconfig")
     if not declared:
         return None
@@ -416,7 +397,7 @@ def _bootconfig(recipe: Recipe, spec: dict) -> str | None:
         text = source_mod.resolve(recipe, str(item), "vendor_bootconfig 文件").read_text(
             encoding="utf-8"
         )
-        parts.append(text if text.endswith("\n") else f"{text}\n")
+        parts.append(material_mod.normalize_lines(text))
     return "".join(parts)
 
 
