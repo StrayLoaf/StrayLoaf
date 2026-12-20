@@ -6,12 +6,9 @@ on:
 
 jobs:
   check:
-    # 宿主组件与配方目标发行版一致：avbtool、pacman、mkbootimg 等只在 Arch 有对应包
     runs-on: ubuntu-24.04
     container:
       image: archlinux:latest
-      # 沙箱用例要在 user namespace 内挂载 binfmt_misc、proc 与 dev，docker 默认的
-      # AppArmor 配置拒绝 mount，故申请特权容器
       options: --privileged
     steps:
       - uses: actions/checkout@v4
@@ -19,18 +16,14 @@ jobs:
         with:
           python-version: "3.14"
 
-      # 集成用例调用真实工具，装齐后在 CI 上真实执行
       - name: 安装宿主机组件
         run: |
           pacman -Syu --noconfirm --needed \
             android-tools aria2 base-devel cpio dtc e2fsprogs erofs-utils \
             f2fs-tools git kmod libarchive lz4 mtools openssl python \
             qemu-user-static ripgrep shellcheck sudo uboot-tools zstd
-          # 沙箱按 /etc/subuid 的区间映射 id；容器内以 root 运行，区间登记给 root
           echo 'root:100000:65536' >> /etc/subuid
           echo 'root:100000:65536' >> /etc/subgid
-      # EDL 通道的 edl 只在 bkerler/edl 源码里（包名 edlclient，PyPI 没有），
-      # 版本与本机一致：Python 3.12 加 capstone、keystone-engine
       - name: 安装 edl
         run: |
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
