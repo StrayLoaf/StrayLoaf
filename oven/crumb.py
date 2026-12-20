@@ -20,22 +20,18 @@ from gloves import meter as meter_mod
 from gloves.digest import sha256_bytes, sha256_file, tree_digest
 from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
-from gloves.recipe import Recipe
+from gloves.recipe import RECIPE_STAGES, Recipe
+
+from . import material as material_mod
 
 CRUMB_NAME = "crumb.json"
-# 跨配方产物引用：``@artifacts:<设备>/<系统>@``，与 ``@artifacts@`` 区分开
 EXTERNAL_ARTIFACTS = re.compile(r"@artifacts:([^@\s]+)@")
-STAGES = ("prepare", "mix", "bake", "pack")
+STAGES = RECIPE_STAGES
 SCHEMA = 1
-# 工具快照对源码树算内容指纹，改了实现而未升版本号时复用判定同样察觉
 SOURCE_ROOT = Path(__file__).resolve().parent.parent
 SOURCE_PACKAGES = ("gloves", "oven")
 SOURCE_SUFFIXES = frozenset({".py", ".sh"})
-# 只做度量的模块不进源码指纹：调整采样项与新增计数器不该让内核重编一遍。
-# 排除的条件是它的内容影响不到 payload 的字节，meter.py 改完之后 crumb 里的数字照旧重新采集。
 SOURCE_EXCLUDES = frozenset({"gloves/meter.py"})
-# 可复现构建的时间戳：FIT 的 timestamp、mkfs 的 superblock 时间与归档的 --mtime 都用它。
-# SOURCE_DATE_EPOCH 是跨工具的通用约定，缺省 0。
 REPRO_EPOCH = 0
 
 
@@ -112,10 +108,18 @@ KERNEL_BUILD_USER = "strayloaf"
 
 
 def source_date(epoch: int) -> str:
+    """把 epoch 写成内核与 tar 都能识别的 UTC 文本。"""
     return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(epoch))
 
 
 def kernel_env(device: str, env: dict[str, str] | None = None) -> dict[str, str]:
+    """make 构建的环境：固定 SOURCE_DATE_EPOCH 与内核的四个 KBUILD_BUILD_* 变量。
+
+    ``build-version-auto`` 每次读取 ``scripts/build-version`` 都会把 ``.version`` 加一，
+    而构建树是增量复用的，序号会跟着重编次数往前走；``build-timestamp-auto`` 读取当前
+    时刻；``KBUILD_BUILD_USER``/``HOST`` 缺省读取 whoami 与 hostname。四者都进
+    ``UTS_VERSION``，同一份源码在同一台机器上重编也会产出不同结果。
+    """
     epoch = source_date_epoch()
     return repro_env(
         {
@@ -166,11 +170,9 @@ class Stage:
     dir: Path
     tools: dict
     started: float
-    # 度量器随阶段开工，收尾时读数；复用路径没有 finish，由 stage_run 补一次读数
     measure: meter_mod.Meter | None = None
     inputs: list[dict] = field(default_factory=list)
     digest: str = ""
-    # 失败 crumb 里的附加字段（例如 mix 的 jobs），由阶段在开工前登记
     failure_extra: dict = field(default_factory=dict)
 
     @property
@@ -217,7 +219,6 @@ class Stage:
             "metrics": metrics,
             "elapsed_s": round(time.monotonic() - self.started, 1),
         }
-        # 明细写在读取度量之后：out_bytes 统计的是阶段目录的实占增量，先写会把明细算成产物
         profile = self.profile()
         if profile:
             payload["profile"] = profile
@@ -248,7 +249,6 @@ def stage_run(
         measure=measure,
     )
     try:
-        # 阶段内结算的外部命令都记在这个度量器名下
         with meter_mod.watching(measure):
             yield state
     except Exception as exc:
@@ -266,7 +266,6 @@ def stage_run(
         )
         raise
     finally:
-        # 复用路径没有 finish，采样线程与计数器在这里收尾；metrics 幂等
         state.metrics()
 
 
@@ -324,6 +323,10 @@ def inputs_digest(inputs: list[dict], tools: dict | None = None) -> str:
 
 def file_input(path: Path, label: str | None = None) -> dict:
     return {"path": label or str(path), "sha256": sha256_file(path)}
+
+
+def material_input(path: Path, label: str | None = None, *, kind: str | None = None) -> dict:
+    return {"path": label or str(path), "sha256": material_mod.digest(path, kind=kind)}
 
 
 def tree_input(path: Path, label: str | None = None, *, content: bool = False) -> dict:
