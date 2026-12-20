@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""KMI 符号核对：自编内核需导出 GKI 符号表要求的全部符号。
+"""KMI 符号核对：导出面需覆盖 GKI 符号表要求的全部符号。
 
-导出面读 ``Module.symvers``，核对在 mix 阶段完成。
+导出面读 ``Module.symvers``；预编译内核的 ``kmi.exports`` 补充镜像外官方模块导出。
+核对在 mix 阶段完成。
 """
 
 from __future__ import annotations
@@ -10,7 +11,6 @@ from pathlib import Path
 
 from gloves.errors import GlovesError, RecipeError
 
-# Module.symvers 每行：CRC<TAB>符号<TAB>所属对象<TAB>导出类型<TAB>命名空间
 SYMVERS_FIELD = 1
 
 
@@ -48,6 +48,9 @@ def check(tree: Path, lists: list[str], limit: int = 20) -> dict:
     if not symvers.is_file():
         raise GlovesError(f"缺少 {symvers}，先完成一次内核构建")
     exported = read_exported(symvers)
+    extra = tree / "kmi.exports"
+    if extra.is_file():
+        exported |= read_list(extra)
 
     missing = sorted(required - exported)
     if missing:

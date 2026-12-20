@@ -15,18 +15,21 @@ from pathlib import Path
 
 from gloves import command, place
 from gloves import placeholders as placeholder_mod
+from gloves import signing as signing_mod
 from gloves import toolchain as toolchain_mod
 from gloves.digest import sha256_bytes, sha256_file, tree_digest
 from gloves.errors import GlovesError, RecipeError
 from gloves.layout import Layout
 from gloves.progress import human_duration
-from gloves.recipe import Recipe, expand_vars, resolve_file, resolve_repo_file
+from gloves.recipe import DEFAULT_PROFILE, Recipe, expand_vars, resolve_file, resolve_repo_file
 from gloves.ui import Ui
 
 from . import apk as apk_mod
 from . import crumb as crumb_mod
 from . import dkms as dkms_mod
+from . import kbuild as kbuild_mod
 from . import kmi as kmi_mod
+from . import material as material_mod
 from . import modules as modules_mod
 from . import rootfs as rootfs_mod
 from . import soong as soong_mod
@@ -53,9 +56,9 @@ def run(
     chain: toolchain_mod.Toolchain | None = None,
     placeholders: dict[str, str] | None = None,
     cache: bool = True,
+    profile: str = DEFAULT_PROFILE,
 ) -> bool:
     jobs = jobs or os.cpu_count() or 1
-    # 工具链先确定：版本快照按实际装进 PATH 的那一套记录，缺件在执行之前报出
     chain = chain or toolchain_mod.resolve(layout, recipe, ui)
     tools = _tools(recipe, ui, chain)
     with crumb_mod.stage_run(layout, recipe.name, "mix", tools) as stage:
@@ -68,20 +71,27 @@ def run(
             else {}
         )
         values = placeholders or {}
+        recipe.profile(profile)
         reusable = stage.plan(
-            _collect_inputs(layout, recipe, resolved, values, ui, refresh=not reuse)
+            _collect_inputs(
+                layout, recipe, resolved, values, ui, refresh=not reuse, profile=profile
+            )
         )
         if reuse and reusable:
             ui.task(f"mix: 输入与工具链未变化，复用 {stage.dir}")
             return True
 
         units = _build_units(recipe)
-        # 树外包的跨原料约束在执行之前核对：内核角色需要存在，包目录与补丁的拼写错误
-        # 在此报出，不会推迟到编译阶段
         dkms_mod.declared(recipe)
+        kbuild_blocks = kbuild_mod.declared(recipe)
         if recipe.hal == "prebuilt":
             ui.info("构建途径 prebuilt：自编 HAL 用预制产物，不在 AOSP 树里编译")
-        if not units and spec is None and not _has_prebuilt(recipe):
+        if (
+            not units
+            and spec is None
+            and not _has_prebuilt(recipe)
+            and vendor_mod.declared(recipe) is None
+        ):
             raise RecipeError("配方未声明任何 build 单元或 rootfs 段")
 
         for path in (stage.dir / "build", stage.dir / "artifacts", stage.dir / "log"):
@@ -98,13 +108,14 @@ def run(
             for name, unit in units.items()
             if isinstance(unit.get("soong"), dict)
         }
-        # 本轮真正编译的单元与它们的用时，阶段收尾时按耗时排序汇报
         built: list[dict] = []
         reused_units = 0
         if soong_units:
             soong_mod.preanalyze(layout, recipe, soong_units, stage.dir, ui, jobs)
         for role, spec_unit in units.items():
-            digest = _unit_digest(layout, recipe, role, spec_unit, prepare_units, values, chain)
+            digest = _unit_digest(
+                layout, recipe, role, spec_unit, prepare_units, values, chain, profile
+            )
             previous = done.get(role)
             if (
                 reuse
@@ -113,21 +124,43 @@ def run(
                 and _artifacts_kept(stage.dir, previous.get("artifacts") or [])
             ):
                 ui.task(f"mix: 复用 ingredient/{role}（单元输入未变化）")
-                artifacts.extend(previous.get("artifacts") or [])
+                previous_artifacts = previous.get("artifacts") or []
+                if isinstance(spec_unit.get("kbuild"), dict):
+                    kbuild_mod.store_cache(
+                        layout, recipe, role, stage.dir, previous_artifacts, digest, ui
+                    )
+                artifacts.extend(previous_artifacts)
                 if previous.get("kmi"):
                     kmi[role] = previous["kmi"]
                 reused_units += 1
                 continue
+            if isinstance(spec_unit.get("kbuild"), dict):
+                restored = kbuild_mod.restore_cache(
+                    layout, recipe, role, spec_unit["kbuild"], stage.dir, digest, ui
+                )
+                if restored is not None:
+                    ui.task(f"mix: ingredient/{role} 命中 pantry 预制缓存")
+                    artifacts.extend(restored)
+                    done[role] = {
+                        "digest": digest,
+                        "artifacts": restored,
+                        "kmi": None,
+                        "elapsed_s": 0.0,
+                    }
+                    reused_units += 1
+                    _write_units(stage.dir, done)
+                    continue
             target = stage.dir / "artifacts" / role
             if target.exists():
                 shutil.rmtree(target)
             ui.task(f"mix: 编译 ingredient/{role}/{recipe.ingredient_version(role)}（-j{jobs}）")
             started = time.monotonic()
-            # 缓存计数只针对声明 cache 的单元统计，两次 ``ccache --print-stats`` 的差就是该单元的量
             stats_before = _ccache_stats(layout) if cache and role in cached else {}
             found, check = _build_one(
-                layout, recipe, role, spec_unit, stage.dir, ui, jobs, chain, values, cache
+                layout, recipe, role, spec_unit, stage.dir, ui, jobs, chain, values, cache, profile
             )
+            if isinstance(spec_unit.get("kbuild"), dict):
+                kbuild_mod.store_cache(layout, recipe, role, stage.dir, found, digest, ui)
             elapsed = round(time.monotonic() - started, 1)
             entry: dict = {
                 "digest": digest,
@@ -144,7 +177,10 @@ def run(
             built.append({"unit": role, "elapsed_s": elapsed, "cache": entry.get("cache")})
             _write_units(stage.dir, done)
 
-        _prune_units(stage.dir, set(units))
+        dlkm = kbuild_mod.aggregate(layout, recipe, kbuild_blocks, stage.dir, ui)
+        if dlkm is not None:
+            artifacts.append(dlkm)
+        _prune_units(stage.dir, set(units) | ({"dlkm"} if dlkm is not None else set()))
 
         rootfs_section = None
         if spec is not None:
@@ -160,7 +196,6 @@ def run(
         extra: dict = {
             "jobs": jobs,
             "artifacts": artifacts,
-            # 内容指纹：bake 只凭这一个值判定能否复用，产物内容改动需能被察觉
             "output": {
                 "path": "artifacts",
                 "tree": tree_digest(stage.dir / "artifacts", content=True),
@@ -172,10 +207,12 @@ def run(
             extra["placeholders"] = values
         if kmi:
             extra["kmi"] = kmi
+        build_record = _build_record(layout, recipe, profile)
+        if build_record is not None:
+            extra["build"] = build_record
         if vendor_mod.declared(recipe) is not None:
             extra["vendor"] = vendor_mod.assemble(layout, recipe, ui)
         if soong_mod.declared(recipe) or apk_mod.declared(recipe):
-            # 溯源记录这一轮采用的构建途径；输入指纹里另有 prebuilt 目录的内容
             extra["hal"] = recipe.hal
         record = _cache_record(layout, cached, cache, before_stats) if cached else {}
         if record:
@@ -196,10 +233,8 @@ def _tools(recipe: Recipe, ui: Ui, chain: toolchain_mod.Toolchain | None = None)
     snapshot = crumb_mod.tools_snapshot()
     if rootfs_mod.declared(recipe) is not None:
         snapshot |= crumb_mod.tool_versions(("pacman", "qemu-aarch64-static"), flag="--version")
-    # RRO 覆盖包的产物只由资源与签名输入决定，打包工具的版本同样进指纹
     if apk_mod.declared(recipe):
         snapshot |= crumb_mod.tool_versions(apk_mod.TOOLS, flag="version")
-    # 编译器版本参与复用判定：换一套工具链后旧对象文件不再复用
     if chain is not None:
         snapshot |= {f"toolchain_{name}": version for name, version in chain.versions.items()}
         ui.debug("工具链 " + "、".join(f"{k}={v}" for k, v in chain.versions.items()))
@@ -214,6 +249,16 @@ def _tools(recipe: Recipe, ui: Ui, chain: toolchain_mod.Toolchain | None = None)
 
 
 def _ccache_env(layout: Layout, cross: str, env: dict[str, str], ui: Ui) -> dict[str, str]:
+    """把 ccache 置于 PATH 前面，编译缓存放在仓库的 cache/ 下由所有单元与配方共用。
+
+    借助伪装目录：``<cache>/ccache-bin`` 里放指回 ccache 的符号链接，链接名就是编译器名，
+    Makefile 里写死的 ``CC`` 与 ``HOSTCC`` 因此照常生效，省去逐项目修改命令行。Makefile
+    内的赋值优先于环境变量，仅靠设置 ``CC`` 无法更换编译器，伪装目录因此有必要存在。
+
+    缓存目录首次使用时写入一份 ``ccache.conf`` 默认值，上限与压缩留给使用者改那份文件；
+    工具只通过环境变量告知 ccache 缓存目录的位置。只有配方写了 ``build.cache`` 的单元
+    进入这里，声明了 cache 而宿主缺少 ccache 属于配置错误，直接终止。
+    """
     path = env.get("PATH", os.environ.get("PATH", ""))
     ccache = shutil.which("ccache", path=path)
     if ccache is None:
@@ -243,6 +288,7 @@ def _ccache_env(layout: Layout, cross: str, env: dict[str, str], ui: Ui) -> dict
 
 
 def _ccache_stats(layout: Layout) -> dict[str, int]:
+    """ccache 的计数器快照；宿主没有 ccache 时返回空表。"""
     ccache = shutil.which("ccache")
     if ccache is None:
         return {}
@@ -287,6 +333,7 @@ def _report_units(ui: Ui, built: list[dict], reused: int) -> None:
 
 
 def _cache_record(layout: Layout, roles: list[str], enabled: bool, before: dict[str, int]) -> dict:
+    """写进 mix crumb 的缓存记录：开关、目录、本轮命中与当前占用。"""
     record: dict = {"units": roles, "dir": "cache/ccache"}
     if not enabled:
         record["skipped"] = "--no-cache"
@@ -298,6 +345,10 @@ def _cache_record(layout: Layout, roles: list[str], enabled: bool, before: dict[
 
 
 def _prepare_units(layout: Layout, recipe: Recipe) -> dict[str, str]:
+    """prepare 产物按原料的内容指纹：mix 的输入与单元复用判定都以它为准。
+
+    粒度为单个原料：只改一个单元的源码时，别的单元的指纹不变，构建树与产物继续复用。
+    """
     prepare_dir = crumb_mod.stage_dir(layout, recipe.name, "prepare")
     prepare_crumb = crumb_mod.read_crumb(prepare_dir / crumb_mod.CRUMB_NAME)
     if not prepare_crumb or prepare_crumb.get("status") != "ok":
@@ -306,7 +357,6 @@ def _prepare_units(layout: Layout, recipe: Recipe) -> dict[str, str]:
     recorded = output.get("units")
     if isinstance(recorded, dict) and recorded:
         return {str(role): str(digest) for role, digest in recorded.items()}
-    # 旧 crumb 只记录整树指纹：现场计算按原料的指纹，不把整棵树当成每个单元的输入
     src = prepare_dir / str(output.get("path", "src"))
     return {
         role: tree_digest(src / role / recipe.ingredient_version(role), content=True)
@@ -314,33 +364,46 @@ def _prepare_units(layout: Layout, recipe: Recipe) -> dict[str, str]:
     }
 
 
-def _unit_sources(layout: Layout, recipe: Recipe, spec: dict) -> dict[str, str]:
+def _unit_sources(layout: Layout, recipe: Recipe, spec: dict, profile: str) -> dict[str, str]:
     """单元自己引用的外部文件：内容指纹按配方里写的相对路径索引。
 
     build 段的 files、fragments 与 modules.list 是路径，只把路径字符串放进指纹时，
     内容改了单元依旧被判为未变：改一条 Kconfig 片段、换一份设备树之后内核继续复用
-    上一轮的产物，这正是「改片段未生效」问题的来源。指纹记录内容哈希，索引采用配方里
-    写的相对路径，与仓库位置无关。
+    上一轮的产物，这正是「改片段未生效」问题的来源。指纹记录归一化后的内容哈希，按材料
+    类型去掉注释与空行，索引采用配方里写的相对路径，与仓库位置无关。
     """
     sources: dict[str, str] = {}
     for item in spec.get("files", []) or []:
         relative = str(item.get("from", ""))
-        sources[f"file/{relative}"] = sha256_file(_resolve_source(layout, recipe, relative))
+        sources[f"file/{relative}"] = material_mod.digest(_resolve_source(layout, recipe, relative))
     fragments = spec.get("fragments", []) or []
     for fragment in [fragments] if isinstance(fragments, str) else fragments:
         relative = str(fragment)
-        sources[f"fragment/{relative}"] = sha256_file(_resolve_source(layout, recipe, relative))
+        sources[f"fragment/{relative}"] = material_mod.digest(
+            _resolve_source(layout, recipe, relative), kind="kconfig"
+        )
+    for fragment in recipe.profile_fragments(profile):
+        sources[f"profile-fragment/{fragment}"] = material_mod.digest(
+            _resolve_source(layout, recipe, fragment), kind="kconfig"
+        )
     modules = spec.get("modules")
     if isinstance(modules, dict) and modules.get("list"):
         relative = str(modules["list"])
-        sources[f"modules/{relative}"] = sha256_file(_resolve_source(layout, recipe, relative))
+        sources[f"modules/{relative}"] = material_mod.digest(
+            _resolve_source(layout, recipe, relative), kind="lines"
+        )
+    kbuild = spec.get("kbuild")
+    if isinstance(kbuild, dict):
+        for extra in kbuild.get("extra", []):
+            target = (recipe.inputs["ingredient"].get(extra) or {}).get("build")
+            sources[f"extra/{extra}"] = sha256_bytes(
+                json.dumps(target, sort_keys=True, ensure_ascii=False).encode()
+            )
     script = spec.get("script")
     if isinstance(script, str):
-        # 索引采用配方里写的相对路径，指纹与仓库位置无关
         sources[f"script/{script}"] = sha256_file(resolve_repo_file(layout, recipe, script))
     dkms = spec.get("dkms")
     if isinstance(dkms, dict):
-        # 树外包把板级补丁叠加在获取的源码上：补丁内容变了，模块随之重编
         patterns = dkms.get("patches") or []
         for pattern in [patterns] if isinstance(patterns, str) else patterns:
             for patch in sorted(recipe.path.parent.glob(str(pattern))):
@@ -356,7 +419,18 @@ def _unit_digest(
     units: dict[str, str],
     values: dict[str, str],
     chain: toolchain_mod.Toolchain | None,
+    profile: str,
 ) -> str:
+    """单元的输入指纹。
+
+    只统计该单元自身相关的输入（配方段、它引用的文件内容、它自己的 prepare 指纹、
+    占位值与工具链版本），不含手套自身的源码：改了构建链实现时内核继续复用。代价是
+    构建链修复对已完成的单元不会重新生效；需要整体重编时移除 ``units.json`` 或更换
+    一个占位值。
+
+    sources 只在单元引用外部文件时出现在载荷里：没有这类引用的单元指纹保持不变，
+    避免因新增字段而随之重编。
+    """
     payload = {
         "role": role,
         "version": recipe.ingredient_version(role),
@@ -365,16 +439,35 @@ def _unit_digest(
         "values": values,
         "toolchain": dict(chain.versions) if chain is not None else {},
         "hal": recipe.hal,
+        "profile": {"name": profile, "block": recipe.profile(profile)},
     }
-    sources = _unit_sources(layout, recipe, spec)
+    key = _unit_signing(layout, recipe, spec)
+    if key is not None:
+        payload["signing_key"] = {
+            "sha256": key.key_sha256,
+            "certificate_sha256": key.certificate_sha256,
+        }
+    sources = _unit_sources(layout, recipe, spec, profile)
     if sources:
         payload["sources"] = sources
-    # 树外包的源码从内核原料的 prepare 产物里获取，那棵树变了就需要重编
     dkms = spec.get("dkms")
     if isinstance(dkms, dict):
         kernel = dkms.get("kernel")
         if isinstance(kernel, str) and kernel in units:
             payload["kernel_prepare"] = units[kernel]
+    kbuild = spec.get("kbuild")
+    if isinstance(kbuild, dict):
+        kernel = kbuild.get("kernel")
+        if isinstance(kernel, str) and kernel in units:
+            payload["kernel_prepare"] = units[kernel]
+            kernel_spec = recipe.inputs["ingredient"].get(kernel) or {}
+            payload["kernel_build"] = kernel_spec.get("build")
+        for extra in kbuild.get("extra", []):
+            if extra in units:
+                payload[f"extra_prepare/{extra}"] = units[extra]
+    for item in spec.get("requires", []) or []:
+        if item in units:
+            payload[f"requires_prepare/{item}"] = units[item]
     return sha256_bytes(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode())
 
 
@@ -391,16 +484,19 @@ def _read_units(stage_dir: Path) -> dict[str, dict]:
 
 
 def _write_units(stage_dir: Path, done: dict[str, dict]) -> None:
+    """原子写入，行尾带换行，与阶段 crumb 保持同一种格式。"""
     crumb_mod.write_crumb(_units_path(stage_dir), done)
 
 
 def _artifacts_kept(stage_dir: Path, records: list) -> bool:
+    """记录的产物仍在磁盘上才判定可复用：产物目录可能被手工清除过。"""
     if not records:
         return False
     return all((stage_dir / str(item.get("path", ""))).exists() for item in records)
 
 
 def _prune_units(stage_dir: Path, roles: set[str]) -> None:
+    """配方里已经移除的单元：产物与构建树一并清除，避免旧产物混进镜像。"""
     for parent in (stage_dir / "artifacts", stage_dir / "build"):
         if not parent.is_dir():
             continue
@@ -424,13 +520,13 @@ def _collect_inputs(
     ui: Ui,
     *,
     refresh: bool = False,
+    profile: str = DEFAULT_PROFILE,
 ) -> list[dict]:
     units = _prepare_units(layout, recipe)
-    inputs = [*_recipe_inputs(layout, recipe, values)]
+    inputs = [*_recipe_inputs(layout, recipe, values, profile)]
     inputs += [
         {"path": f"prepare/unit/{role}", "tree": digest} for role, digest in sorted(units.items())
     ]
-    # 全量烘烤刷新仓库数据库，--resume 沿用缓存，复用判定不联网
     inputs += rootfs_mod.inputs(layout, recipe, answers, ui, refresh=refresh)
     inputs += vendor_mod.inputs(layout, recipe, ui)
     inputs += soong_mod.inputs(layout, recipe, ui)
@@ -440,37 +536,62 @@ def _collect_inputs(
     return inputs
 
 
-def _recipe_inputs(layout: Layout, recipe: Recipe, values: dict[str, str]) -> list[dict]:
+def _recipe_inputs(
+    layout: Layout, recipe: Recipe, values: dict[str, str], profile: str = DEFAULT_PROFILE
+) -> list[dict]:
     """mix 实际消费的配方内容：build 段、工具链声明与 rootfs 段。
 
     只挑 mix 读到的字段，并把 build 引用到的文件（铺入源码树的配置、Kconfig 片段、
-    模块清单）一并计入；整体配方的哈希会让无关修改使编译缓存失效。
+    模块清单）一并计入；文本材料按类型去掉注释与空行，整体配方的哈希会让无关修改
+    使编译缓存失效。
     """
     consumed = {
         "hardware": recipe.data.get("hardware") or {},
         "ingredient": recipe.inputs.get("ingredient") or {},
         "toolchain": recipe.inputs.get("toolchain") or {},
         "rootfs": recipe.data.get("rootfs") or {},
-        # 每机占位值也进指纹：换一个蓝牙地址就需要重新生成镜像
         "placeholders": values,
     }
     payload = json.dumps(consumed, sort_keys=True, ensure_ascii=False).encode()
     entries: list[dict] = [{"path": "recipe/mix", "sha256": sha256_bytes(payload)}]
+    profile_block = recipe.profile(profile)
+    profile_payload = json.dumps(
+        {"name": profile, "block": profile_block}, sort_keys=True, ensure_ascii=False
+    ).encode()
+    entries.append({"path": "recipe/profile", "sha256": sha256_bytes(profile_payload)})
+    for fragment in recipe.profile_fragments(profile):
+        source = _resolve_source(layout, recipe, fragment)
+        entries.append(
+            crumb_mod.material_input(
+                source, label=f"mix/profile-fragment/{source.name}", kind="kconfig"
+            )
+        )
+    declarations = signing_mod.recipe_declarations(recipe.inputs.get("ingredient") or {})
+    key = signing_mod.resolve_recipe(layout, recipe.device, declarations)
+    if key is not None:
+        entries.append(crumb_mod.file_input(key.path, label="mix/signing-key"))
+        entries.append(crumb_mod.file_input(key.certificate, label="mix/signing-certificate"))
     for role, spec in (recipe.inputs.get("ingredient") or {}).items():
         build = spec.get("build") if isinstance(spec, dict) else None
         if not isinstance(build, dict):
             continue
         for item in build.get("files", []) or []:
             source = _resolve_source(layout, recipe, str(item.get("from", "")))
-            entries.append(crumb_mod.file_input(source, label=f"mix/file/{role}/{source.name}"))
+            entries.append(crumb_mod.material_input(source, label=f"mix/file/{role}/{source.name}"))
         fragments = build.get("fragments", []) or []
         for fragment in [fragments] if isinstance(fragments, str) else fragments:
             source = _resolve_source(layout, recipe, str(fragment))
-            entries.append(crumb_mod.file_input(source, label=f"mix/fragment/{role}/{source.name}"))
+            entries.append(
+                crumb_mod.material_input(
+                    source, label=f"mix/fragment/{role}/{source.name}", kind="kconfig"
+                )
+            )
         modules = build.get("modules")
         if isinstance(modules, dict) and modules.get("list"):
             source = _resolve_source(layout, recipe, str(modules["list"]))
-            entries.append(crumb_mod.file_input(source, label=f"mix/modules/{role}"))
+            entries.append(
+                crumb_mod.material_input(source, label=f"mix/modules/{role}", kind="lines")
+            )
         script = build.get("script")
         if isinstance(script, str):
             source = resolve_repo_file(layout, recipe, script)
@@ -481,13 +602,14 @@ def _recipe_inputs(layout: Layout, recipe: Recipe, values: dict[str, str]) -> li
 def _has_prebuilt(recipe: Recipe) -> bool:
     """配方里是否有预制型原料：目录已在 ingredient/ 里，mix 没有可编译的内容。"""
     for spec in (recipe.inputs.get("ingredient") or {}).values():
-        if isinstance(spec, dict) and spec.get("source") == "prebuilt":
+        if not isinstance(spec, dict):
+            continue
+        if spec.get("source") == "prebuilt" or spec.get("prebuilt"):
             return True
     return False
 
 
 def _build_units(recipe: Recipe) -> dict[str, dict]:
-    # 选 prebuilt 时这些单元只在 vendor 根导入，不参与编译
     units = {}
     for name, spec in recipe.active_ingredients().items():
         if isinstance(spec, dict) and isinstance(spec.get("build"), dict):
@@ -498,20 +620,27 @@ def _build_units(recipe: Recipe) -> dict[str, dict]:
 def _ordered(units: dict[str, dict]) -> dict[str, dict]:
     """把被引用的单元排到引用的单元前面。
 
-    dkms 单元以另一个单元的构建树为模块头，顺序颠倒时编出来的模块头版本无法匹配，
-    这里按 ``build.dkms.kernel`` 执行一次拓扑排序。其余单元保持配方里的声明顺序。
+    dkms 与 kbuild 单元以另一个单元的构建树为模块头，顺序颠倒时编出来的模块头版本
+    无法匹配，这里按 ``build.dkms.kernel`` 与 ``build.kbuild.kernel`` 执行一次拓扑排序；
+    kbuild 的 ``extra`` 额外符号表同样要先编完。其余单元保持配方里的声明顺序。
     """
     ordered: dict[str, dict] = {}
 
     def visit(role: str, chain: tuple[str, ...]) -> None:
         if role in ordered:
             return
-        block = units[role].get("dkms")
+        block = units[role].get("dkms") or units[role].get("kbuild")
         kernel = block.get("kernel") if isinstance(block, dict) else None
         if isinstance(kernel, str) and kernel in units:
             if kernel in chain:
                 raise RecipeError(f"构建单元互相引用: {' → '.join([*chain, kernel])}")
             visit(kernel, (*chain, role))
+        extras = block.get("extra") if isinstance(block, dict) else None
+        for extra in extras or []:
+            if extra in units:
+                if extra in chain:
+                    raise RecipeError(f"构建单元互相引用: {' → '.join([*chain, extra])}")
+                visit(extra, (*chain, role))
         ordered[role] = units[role]
 
     for role in units:
@@ -530,6 +659,7 @@ def _build_one(
     chain: toolchain_mod.Toolchain,
     values: dict[str, str],
     cache: bool,
+    profile: str = DEFAULT_PROFILE,
 ) -> tuple[list[dict], dict | None]:
     prepared = (
         crumb_mod.stage_dir(layout, recipe.name, "prepare")
@@ -540,27 +670,33 @@ def _build_one(
     if not prepared.is_dir():
         raise GlovesError(f"prepare 产物缺失: {prepared}")
 
-    # soong 单元在 AOSP 树里编译，不经 make，源码同步与产物归置由 ``oven.soong`` 负责
     if isinstance(spec.get("soong"), dict):
         records = soong_mod.build(
             layout, recipe, name, spec["soong"], prepared, stage_dir, ui, jobs
         )
         return records, None
 
-    # apk 单元只经过 aapt2 与 apksigner，源码与产物归置由 ``oven.apk`` 负责
     if isinstance(spec.get("apk"), dict):
         records = apk_mod.build(layout, recipe, name, spec["apk"], prepared, stage_dir, ui, jobs)
         return records, None
 
-    # dkms 单元自己铺设源码并叠加补丁，对另一个单元的构建树交叉编译
     if isinstance(spec.get("dkms"), dict):
-        env = _unit_env(layout, recipe, spec, chain, jobs, cache, ui)
+        env = _unit_env(layout, recipe, spec, chain, jobs, cache, ui, profile)
         records = dkms_mod.build(
             layout, recipe, name, spec["dkms"], prepared, stage_dir, ui, jobs, env
         )
         return records, None
 
+    if isinstance(spec.get("kbuild"), dict):
+        env = _unit_env(layout, recipe, spec, chain, jobs, cache, ui, profile)
+        records = kbuild_mod.build(
+            layout, recipe, name, spec["kbuild"], prepared, stage_dir, ui, jobs, env
+        )
+        return records, None
+
     tree = stage_dir / "build" / name
+    if isinstance(spec.get("script"), str) and tree.exists():
+        shutil.rmtree(tree)
     place.place_tree(prepared, tree)
 
     for entry in spec.get("files", []) or []:
@@ -570,11 +706,17 @@ def _build_one(
         shutil.copyfile(source, target)
         ui.debug(f"铺设 {source} → {target.relative_to(tree)}")
 
-    # 每机占位值在这里落位：补丁与 files 都已就位，编译之前替换
+    for fragment in recipe.profile_fragments(profile):
+        source = _resolve_source(layout, recipe, fragment)
+        target = tree / fragment
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        ui.debug(f"铺设 profile 片段 {source} → {target.relative_to(tree)}")
+
     replaced = placeholder_mod.apply(tree, recipe, values, ui)
     ui.debug(f"占位值已写进 {replaced} 个文件")
 
-    env = _unit_env(layout, recipe, spec, chain, jobs, cache, ui)
+    env = _unit_env(layout, recipe, spec, chain, jobs, cache, ui, profile)
 
     log_path = stage_dir / "log" / f"{name}.log"
     script = spec.get("script")
@@ -586,6 +728,7 @@ def _build_one(
         if defconfig:
             _make(recipe, tree, [str(defconfig)], env, make, log_path, jobs, name, ui)
         fragments = [str(item) for item in spec.get("fragments", []) or []]
+        fragments += recipe.profile_fragments(profile)
         if fragments:
             _merge_fragments(layout, recipe, tree, fragments, env, make, log_path, jobs, name, ui)
         targets = [str(target) for target in spec.get("targets", [])]
@@ -608,18 +751,55 @@ def _unit_env(
     jobs: int,
     cache: bool,
     ui: Ui,
+    profile: str = DEFAULT_PROFILE,
 ) -> dict[str, str]:
-    """编译环境：可复现的构建时刻、声明过的工具链目录、配方与 ccache 预设。"""
-    # 内核的 UTS_VERSION 与内核头归档带构建时刻，固定值由 crumb 派生
+    """编译环境：可复现的构建时刻、声明过的工具链目录、配方、profile 与 ccache 预设。"""
     env = crumb_mod.kernel_env(recipe.device)
-    # 配方声明的工具链目录排在 PATH 前面，内核 Makefile 只看 PATH
     env.update(chain.env())
     for key, value in (spec.get("env", {}) or {}).items():
         env[str(key)] = expand_vars(recipe, str(value), jobs)
+    for key, value in (recipe.profile(profile).get("env") or {}).items():
+        env[str(key)] = expand_vars(recipe, str(value), jobs)
+    env["BUILD_PROFILE"] = profile
+    env["BUILD_PROFILE_FRAGMENTS"] = " ".join(recipe.profile_fragments(profile))
+    key = _unit_signing(layout, recipe, spec)
+    if key is not None:
+        env["KBUILD_SIGNING_KEY"] = str(key.path)
+        env["KBUILD_SIGNING_CERT"] = str(key.certificate)
     cross = str((recipe.inputs.get("toolchain") or {}).get("cross", ""))
     if cache and spec.get("cache"):
         env = _ccache_env(layout, cross, env, ui)
     return env
+
+
+def _unit_signing(layout: Layout, recipe: Recipe, spec: dict) -> signing_mod.SigningKey | None:
+    """单元的签名密钥：自身声明优先，树外模块继承内核单元的声明。"""
+    declared = spec.get("signing_key")
+    if not isinstance(declared, str):
+        block = spec.get("kbuild") or spec.get("dkms")
+        kernel = block.get("kernel") if isinstance(block, dict) else None
+        if isinstance(kernel, str):
+            kernel_spec = (recipe.inputs.get("ingredient") or {}).get(kernel) or {}
+            build = kernel_spec.get("build") if isinstance(kernel_spec, dict) else None
+            if isinstance(build, dict) and isinstance(build.get("signing_key"), str):
+                declared = build["signing_key"]
+    if not isinstance(declared, str):
+        return None
+    return signing_mod.resolve(layout, recipe.device, declared)
+
+
+def _build_record(layout: Layout, recipe: Recipe, profile: str) -> dict | None:
+    """mix crumb 的构建身份记录：profile、构建者与公钥证书指纹。"""
+    block = recipe.profile(profile)
+    env = block.get("env") or {}
+    user = str(env.get("KBUILD_BUILD_USER", crumb_mod.KERNEL_BUILD_USER))
+    host = str(env.get("KBUILD_BUILD_HOST", recipe.device))
+    record: dict = {"profile": profile, "identity": f"{user}@{host}"}
+    declarations = signing_mod.recipe_declarations(recipe.inputs.get("ingredient") or {})
+    key = signing_mod.resolve_recipe(layout, recipe.device, declarations)
+    if key is not None:
+        record["signing_key"] = key.summary()
+    return record
 
 
 def _run_script(
@@ -689,7 +869,6 @@ def _merge_fragments(
             failure=f"合并片段失败: {fragment.name}",
             label=f"合并片段 {fragment.name}",
         )
-    # 片段只写需要改动的项，新增符号的值与依赖关系交给 olddefconfig 补齐
     _make(recipe, tree, ["olddefconfig"], env, make, log_path, jobs, name, ui)
 
 
@@ -722,7 +901,8 @@ def _collect_modules(
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True)
-    stats = modules_mod.collect(tree, target, names, ui)
+    installed = tree / "modules-install"
+    stats = modules_mod.collect(installed if installed.is_dir() else tree, target, names, ui)
     return {
         "ingredient": name,
         "path": target.relative_to(stage_dir).as_posix(),
@@ -748,7 +928,6 @@ def _make(
     ui: Ui,
 ) -> None:
     argv = [make, *targets]
-    # 配置类目标（*config）无并行意义，其余目标追加 -j
     if not any(target.endswith("config") for target in targets):
         argv.append(f"-j{jobs}")
     command.run(
@@ -776,7 +955,6 @@ def _collect_artifacts(
         source = tree / str(entry.get("from", ""))
         destination = target_dir / str(entry.get("to") or source.name)
         if source.is_dir():
-            # 目录产物按整目录复制：GKI 的 modules/ 一类产物由此进入 artifacts
             place.place_tree(source, destination)
             record = {
                 "ingredient": name,
@@ -791,7 +969,6 @@ def _collect_artifacts(
                     gzip.compress(source.read_bytes(), compresslevel=9, mtime=0)
                 )
             else:
-                # reflink 复制保留权限位，产物不再被改动，后续阶段直接共享数据块
                 place.place_file(source, destination)
             record = {
                 "ingredient": name,

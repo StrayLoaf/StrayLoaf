@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from gloves import __version__, command, place
+from gloves import pantry as pantry_mod
 from gloves import stamp as stamp_mod
 from gloves.digest import sha256_file, tree_digest
 from gloves.errors import CrumbError, GlovesError
@@ -28,7 +29,6 @@ def run(
 ) -> bool:
     tools = crumb_mod.tools_snapshot()
     with crumb_mod.stage_run(layout, recipe.name, "pack", tools, watch=[layout.loaves]) as stage:
-        # 印章在执行之前确定：密钥缺失或权限过宽时不写入任何文件
         stamp = stamp_mod.declared(layout, recipe)
         bake_crumb = crumb_mod.read_crumb(
             crumb_mod.stage_dir(layout, recipe.name, "bake") / crumb_mod.CRUMB_NAME
@@ -40,16 +40,14 @@ def run(
             raise GlovesError("bake 阶段未产出 payload")
 
         inputs = [
-            crumb_mod.file_input(recipe.path, label="recipe/recipe.yaml"),
+            crumb_mod.material_input(recipe.path, label="recipe/recipe.yaml", kind="yaml"),
             crumb_mod.epoch_input(),
             {"path": "bake/output", "tree": str(bake_crumb.get("output", {}).get("tree", ""))},
         ]
         if stamp is not None:
-            # 印章也是输入：换密钥或换算法都会改变签名与公钥指纹
             inputs.append(crumb_mod.file_input(stamp.key_path, label="stamp/key"))
             if stamp.pkmd_path is not None:
                 inputs.append(crumb_mod.file_input(stamp.pkmd_path, label="stamp/pkmd"))
-        # payload 逐片记哈希：目录指纹只看尺寸，内容变了而尺寸不变时无法察觉
         inputs += [
             {"path": f"bake/payload/{item['slice']}", "sha256": str(item["sha256"])}
             for item in payloads
@@ -115,8 +113,8 @@ def _assemble(
 
     built_at = _timestamp()
     sources = _sources(layout, recipe)
+    builds = _build_records(layout, recipe)
     bake_dir = crumb_mod.stage_dir(layout, recipe.name, "bake")
-    # 未声明 stamp 时保留无印章的标记，读者据此看出这份 loaf 没有签名
     summary = stamp.summary(layout.root) if stamp is not None else {"algorithm": "none"}
     written: list[dict] = []
 
@@ -131,9 +129,7 @@ def _assemble(
         slice_dir = target / slice_name
         slice_dir.mkdir()
         payload = slice_dir / source.name
-        # 与 bake 阶段共享数据块：后续盖章改写 loaf 副本时由 reflink 完成写时复制
         place.place_file(source, payload)
-        # 逐片哈希已在 bake 阶段计算过，复制只可能改变尺寸；这里不重读数 GB 的 payload
         size = payload.stat().st_size
         declared = int(item.get("bytes", -1))
         if declared >= 0 and size != declared:
@@ -162,6 +158,8 @@ def _assemble(
             "built_at": built_at,
             "inputs": sources,
         }
+        if builds:
+            slice_crumb["builds"] = builds
         if stamp is not None:
             stamp_mod.seal(slice_crumb, stamp, summary)
         else:
@@ -179,6 +177,8 @@ def _assemble(
         "payloads": written,
         "inputs": sources,
     }
+    if builds:
+        loaf_crumb["builds"] = builds
     if stamp is not None:
         stamp_mod.seal(loaf_crumb, stamp, summary)
     else:
@@ -221,16 +221,29 @@ def _sources(layout: Layout, recipe: Recipe) -> dict:
     pantry = []
     for item in recipe.inputs.get("pantry", []) or []:
         object_id = str(item.get("id", ""))
-        path = layout.pantry_dir(recipe.device) / object_id
+        dest = pantry_mod.destination(layout, recipe, item)
         entry = {"id": object_id}
-        if path.is_file():
-            entry["sha256"] = sha256_file(path)
+        if dest.path.is_file():
+            entry["sha256"] = sha256_file(dest.path)
         pantry.append(entry)
 
     summary: dict = {"ingredient": ingredient, "pantry": pantry, "oven": {"version": __version__}}
     if recipe.prebuilt_units():
         summary["hal"] = recipe.hal
     return summary
+
+
+def _build_records(layout: Layout, recipe: Recipe) -> dict:
+    """本配方与依赖配方 mix crumb 的构建身份记录，含 profile 与签名证书指纹。"""
+    names = (recipe.name, *recipe.depends)
+    records: dict = {}
+    for name in names:
+        crumb = crumb_mod.read_crumb(
+            crumb_mod.stage_dir(layout, name, "mix") / crumb_mod.CRUMB_NAME
+        )
+        if isinstance(crumb, dict) and isinstance(crumb.get("build"), dict):
+            records[name] = crumb["build"]
+    return records
 
 
 def _next_build_number(layout: Layout, prefix: str) -> int:

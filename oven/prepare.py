@@ -30,7 +30,6 @@ def run(
         if src_root.exists():
             ui.debug(f"清理旧产物 {src_root}")
             if _sandboxed_base(recipe):
-                # 基础归档里有属主无读权限的文件，宿主身份无法删除，交给沙箱
                 sandbox.run(
                     ["rm", "-rf", str(src_root)], mounts=False, ui=ui, label="清理 prepare/src"
                 )
@@ -50,7 +49,9 @@ def run(
 
 
 def _collect_inputs(layout: Layout, recipe: Recipe, ui: Ui) -> list[dict]:
-    inputs: list[dict] = [crumb_mod.file_input(recipe.path, label="recipe/recipe.yaml")]
+    inputs: list[dict] = [
+        crumb_mod.material_input(recipe.path, label="recipe/recipe.yaml", kind="yaml")
+    ]
 
     ingredient = recipe.active_ingredients()
     for role, spec in ingredient.items():
@@ -91,6 +92,13 @@ def _collect_inputs(layout: Layout, recipe: Recipe, ui: Ui) -> list[dict]:
 def _check_fingerprint(
     layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path]
 ) -> None:
+    """pantry 条目引用的内容变化时立即终止，让调用方先执行 ``fetch``。
+
+    指纹由 ``fetch`` 写在 ``pantry/<设备>/.state/<系统>/``。``op: command`` 的产物由脚本现场生成，
+    改过引用文件（脚本本身，或它读取的配方内文件）而不重新生成时，产物内容照旧，准备阶段
+    按旧内容记录输入，复用判定无法察觉差别，镜像里就留下了旧策略。缺记录同样意味着盘上
+    产物无法对应任何一轮输入。两种情形都在开烤之前终止。
+    """
     object_id = str(item.get("id", "?"))
     others = {key: value for key, value in entries.items() if key != object_id}
     state = pantry.step_fingerprint(layout, recipe, item, others)
@@ -123,6 +131,7 @@ def _is_local(spec: object) -> bool:
 
 
 def _local_source(layout: Layout, role: str, spec: dict) -> Path:
+    """local 来源的源码目录，缺 path 或目录不存在时就地终止。"""
     declared = spec.get("path")
     if not isinstance(declared, str) or not declared:
         raise RecipeError(f"ingredient/{role} 的 local 来源缺少 path")
@@ -140,8 +149,9 @@ def _sandboxed_base(recipe: Recipe) -> str | None:
 def _materialize(layout: Layout, recipe: Recipe, src_root: Path, ui: Ui) -> dict[str, Path]:
     """把原料复制到阶段目录，补丁在副本上应用，原树保持原样。
 
-    根文件系统的基础归档里有属主无读权限的文件，那份复制交给沙箱；其余原料对当前
-    用户可读，宿主侧直接复制更快。
+    local 源码从配方目录读取，其余原料从 ``ingredient/`` 读取；后者是 fetch 备好的副本，
+    前者本来就在仓库里，不再多存一份。根文件系统的基础归档里有属主无读权限的文件，
+    那份复制交给沙箱；其余原料对当前用户可读，宿主侧直接复制更快。
     """
     src_root.mkdir(parents=True, exist_ok=True)
     sandboxed = _sandboxed_base(recipe)

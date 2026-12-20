@@ -23,15 +23,12 @@ from gloves.ui import Ui
 from . import crumb as crumb_mod
 from . import prebuilt as prebuilt_mod
 
-# 通用规则写在前，逐项规则写在后：libselinux 用最后一条匹配的规则，精确路径因此优先于
-# (/.*)? 这一层。基础类型固定成 vendor 策略里的名字，所以挂载点只能是 /vendor。
 BASE_CONTEXTS = (
     ("/vendor", "vendor_file"),
     ("/vendor(/.*)?", "vendor_file"),
     ("/vendor/etc(/.*)?", "vendor_configs_file"),
 )
 MOUNT = "/vendor"
-# 清单条目只允许这些字符：路径会拼进 file_contexts 的正则
 RELATIVE_RE = re.compile(r"^[A-Za-z0-9_@./+-]+/?$")
 METACHARS = re.compile(r"([][\\.^$*+?(){}|])")
 
@@ -59,6 +56,8 @@ def declared(recipe: Recipe) -> dict | None:
         for entry in entries:
             if not isinstance(entry, dict):
                 raise RecipeError(f"vendor.{key} 的条目须为映射")
+            if key == "files" and "append" in entry and not isinstance(entry["append"], bool):
+                raise RecipeError(f"vendor.files 的 append 须为布尔值: {entry.get('append')!r}")
     return spec
 
 
@@ -79,7 +78,10 @@ def inputs(layout: Layout, recipe: Recipe, ui: Ui) -> list[dict]:
             "sha256": sha256_bytes(json.dumps(spec, sort_keys=True).encode()),
         }
     ]
+    referenced = _referenced_roots(spec)
     for name, value in (spec.get("roots") or {}).items():
+        if referenced is not None and name not in referenced:
+            continue
         root = _by_prefix(layout, recipe, value)
         if _produced_here(root, stage):
             continue
@@ -88,7 +90,9 @@ def inputs(layout: Layout, recipe: Recipe, ui: Ui) -> list[dict]:
         entries.append(crumb_mod.tree_input(root, label=f"vendor/root/{name}", content=True))
     for entry in spec.get("lists") or []:
         manifest = _path(layout, recipe, entry, "list")
-        entries.append(crumb_mod.file_input(manifest, label=f"vendor/list/{manifest.name}"))
+        entries.append(
+            crumb_mod.material_input(manifest, label=f"vendor/list/{manifest.name}", kind="lines")
+        )
     for entry in spec.get("files") or []:
         source = _by_prefix(layout, recipe, _field(entry, "from", "files"))
         if _produced_here(source, stage):
@@ -103,6 +107,13 @@ def inputs(layout: Layout, recipe: Recipe, ui: Ui) -> list[dict]:
             entries.append(
                 crumb_mod.tree_input(source, label=f"vendor/tree/{source.name}", content=True)
             )
+        if entry.get("list"):
+            manifest = _path(layout, recipe, entry, "list")
+            entries.append(
+                crumb_mod.material_input(
+                    manifest, label=f"vendor/tree/list/{manifest.name}", kind="lines"
+                )
+            )
     for entry in spec.get("globs") or []:
         source = _by_prefix(layout, recipe, _field(entry, "from", "globs"))
         if _produced_here(source, stage):
@@ -112,6 +123,17 @@ def inputs(layout: Layout, recipe: Recipe, ui: Ui) -> list[dict]:
         )
     ui.debug(f"vendor 输入 {len(entries)} 项")
     return entries
+
+
+def _referenced_roots(spec: dict) -> set[str] | None:
+    """清单实际会读取的来源根；有任一清单省略 roots 时返回 None，表示全部参与。"""
+    used: set[str] = set()
+    for entry in spec.get("lists") or []:
+        chosen = entry.get("roots")
+        if not chosen:
+            return None
+        used.update(str(name) for name in chosen)
+    return used
 
 
 def assemble(layout: Layout, recipe: Recipe, ui: Ui) -> dict:
@@ -133,7 +155,12 @@ def assemble(layout: Layout, recipe: Recipe, ui: Ui) -> dict:
         _read_list(layout, recipe, tree, roots, entry, labels)
     for entry in spec.get("files") or []:
         source = _by_prefix(layout, recipe, _field(entry, "from", "files"))
-        _put(source, tree, _relative(entry, "to", "files"), _field(entry, "label", "files"), labels)
+        relative = _relative(entry, "to", "files")
+        label = _field(entry, "label", "files")
+        if entry.get("append"):
+            _append(source, tree, relative, label, labels)
+        else:
+            _put(source, tree, relative, label, labels)
     for entry in spec.get("trees") or []:
         _read_tree(layout, recipe, tree, entry, labels)
     for entry in spec.get("globs") or []:
@@ -277,7 +304,6 @@ def _expand_list(sources: list[Path], manifest: Path) -> list[tuple[str, Path]]:
             continue
         _check_relative(relative, manifest, index)
         if relative.endswith("/"):
-            # 目录要跨根合并：同名的 a650_* 与 adsp.* 分在不同覆盖层里
             roots = [item for item in sources if (item / relative).is_dir()]
             if not roots:
                 raise RecipeError(f"{manifest}:{index} 的目录在任何一个根下都不存在: {relative}")
@@ -316,8 +342,21 @@ def _put(source: Path, tree: Path, relative: str, label: str, labels: dict[str, 
     target = tree / relative
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
-    # 复刻源文件的可执行位；其余权限与属主由 e2fsdroid 按 libcutils 的表重写
     target.chmod(source.stat().st_mode & 0o777)
+    labels[relative] = label
+
+
+def _append(source: Path, tree: Path, relative: str, label: str, labels: dict[str, str]) -> None:
+    """把多个片段并成一个目标文件；先出现的条目建立目标，后续条目依次追加。"""
+    if not source.is_file():
+        raise RecipeError(f"vendor 声明里的源文件缺失: {source}")
+    target = tree / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = source.read_bytes()
+    if data and not data.endswith(b"\n"):
+        data += b"\n"
+    with target.open("ab") as handle:
+        handle.write(data)
     labels[relative] = label
 
 
@@ -387,6 +426,7 @@ def _by_prefix(layout: Layout, recipe: Recipe, value: str) -> Path:
         if value.startswith("@artifacts/") and role in recipe.prebuilt_units():
             root = prebuilt_mod.dir(layout, recipe, role)
             return root / member if member else root
+    value = crumb_mod.external_artifacts(layout, recipe, value)
     value = _expand(layout, recipe, value)
     if value.startswith("pantry:"):
         return layout.pantry_dir(recipe.device) / value[len("pantry:") :]
