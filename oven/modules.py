@@ -10,29 +10,31 @@ from gloves import command, place
 from gloves.errors import GlovesError
 from gloves.ui import Ui
 
-# modules.builtin 记录的是安装路径，带 kernel/ 前缀；构建树里的 ko 按源码树路径落盘
 INSTALL_PREFIX = "kernel/"
-# 生成索引与加载顺序都要用的附件，平铺后原样保留
 INDEX_FILES = ("modules.order", "modules.builtin", "modules.builtin.modinfo")
 
 
 def collect(tree: Path, out: Path, names: list[str], ui: Ui) -> dict:
-    """按模块清单把闭包平铺到 ``<out>/lib/modules/<release>/``，返回统计。"""
+    """按模块清单把闭包平铺到 ``<out>/lib/modules/<release>/``，返回统计。
+
+    ``tree`` 可以是内核构建树，也可以是 ``modules_install`` 的安装树：前者以树根为
+    模块根，后者取 ``lib/modules/<release>`` 作为模块根。
+    """
     release = _release(tree)
-    pruned = prune_stale(tree, ui)
+    root = _module_root(tree, release)
+    pruned = prune_stale(root, ui)
 
     index = out.parent / f".{out.name}-index"
     if index.exists():
         shutil.rmtree(index)
     staged = index / "lib" / "modules" / release
     staged.mkdir(parents=True)
-    _copy_index(tree, staged)
-    for ko in sorted(tree.rglob("*.ko")):
-        target = staged / ko.relative_to(tree)
+    _copy_index(root, staged)
+    for ko in sorted(root.rglob("*.ko")):
+        target = staged / ko.relative_to(root)
         target.parent.mkdir(parents=True, exist_ok=True)
         place.place_file(ko, target)
 
-    # 依赖闭包要从完整的模块索引里求：闭包自身就是 modules.dep 的子图
     _depmod(index, release)
     ordered = closure(staged / "modules.dep", names)
 
@@ -40,10 +42,8 @@ def collect(tree: Path, out: Path, names: list[str], ui: Ui) -> dict:
     flat.mkdir(parents=True, exist_ok=True)
     for relative in ordered:
         place.place_file(staged / relative, flat / Path(relative).name)
-    _copy_index(tree, flat)
-    # 平铺后的路径与索引都已变化，索引需按新布局重算，modules.load 才与它相互匹配
+    _copy_index(root, flat)
     _depmod(out, release)
-    # modules.load 列清单里的模块名，依赖顺序交给 libmodprobe 按 modules.dep 处理
     (flat / "modules.load").write_text("".join(f"{name}.ko\n" for name in names), encoding="utf-8")
     shutil.rmtree(index)
 
@@ -67,7 +67,11 @@ def prune_stale(tree: Path, ui: Ui) -> int:
         for line in builtin_file.read_text(encoding="utf-8").splitlines()
         if line.strip()
     }
-    stale = sorted(ko for ko in tree.rglob("*.ko") if ko.relative_to(tree).as_posix() in builtin)
+    stale = sorted(
+        ko
+        for ko in tree.rglob("*.ko")
+        if ko.relative_to(tree).as_posix().removeprefix(INSTALL_PREFIX) in builtin
+    )
     for ko in stale:
         ui.debug(f"删除陈旧模块 {ko.relative_to(tree)}")
         ko.unlink()
@@ -129,12 +133,22 @@ def closure(dep_file: Path, names: list[str]) -> list[str]:
 
 def _release(tree: Path) -> str:
     path = tree / "include" / "config" / "kernel.release"
-    if not path.is_file():
-        raise GlovesError(f"缺少 {path}，先完成一次内核构建")
-    release = path.read_text(encoding="utf-8").strip()
-    if not release:
-        raise GlovesError(f"{path} 内容为空，内核版本无从确定")
-    return release
+    if path.is_file():
+        release = path.read_text(encoding="utf-8").strip()
+        if not release:
+            raise GlovesError(f"{path} 内容为空，内核版本无从确定")
+        return release
+    modules = tree / "lib" / "modules"
+    if modules.is_dir():
+        found = [entry.name for entry in modules.iterdir() if entry.is_dir()]
+        if len(found) == 1:
+            return found[0]
+    raise GlovesError(f"缺少 {path}，先完成一次内核构建")
+
+
+def _module_root(tree: Path, release: str) -> Path:
+    candidate = tree / "lib" / "modules" / release
+    return candidate if candidate.is_dir() else tree
 
 
 def _copy_index(tree: Path, target: Path) -> None:
