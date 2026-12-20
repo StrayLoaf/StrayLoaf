@@ -106,7 +106,6 @@ def build_parser() -> argparse.ArgumentParser:
     _global_options(parser)
 
     operations = parser.add_subparsers(dest="operation", metavar="<operation>", title="操作")
-    # 未提供操作时打印自我介绍，由 main 在分发前处理
     operations.required = False
 
     def add(name: str) -> argparse.ArgumentParser:
@@ -172,6 +171,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="不启用配方声明的编译缓存，用于核对编译差异",
     )
+    bake_parser.add_argument(
+        "--profile",
+        metavar="<name>",
+        help="构建 profile 名称，缺省为 dev；配方 profiles 段声明可选值",
+    )
 
     add("list")
 
@@ -232,7 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument(
         "--replace",
         action="store_true",
-        help="让 esp 条目里的 keep 项也覆盖设备上已有的同名文件",
+        help="让 esp 条目里的 keep 与 merge 项直接以来源覆盖设备上已有文件",
     )
 
     console_parser = add("console")
@@ -283,14 +287,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         layout = Layout.discover(args.root)
-        # 逐文件摘要的缓存放进仓库的 cache/：同一棵树第二次开烤时命中缓存
         digest.use_cache(layout.cache / digest.CACHE_NAME)
         return HANDLERS[args.operation](layout, ui, args)
     except GlovesError as exc:
         ui.error(str(exc))
         return exc.exit_code
     except OSError as exc:
-        # 外部工具缺失、磁盘满、权限不足一类系统错误；栈回溯对使用者无帮助
         ui.error(_os_message(exc))
         return 1
     except KeyboardInterrupt:

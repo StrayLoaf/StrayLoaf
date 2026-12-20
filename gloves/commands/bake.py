@@ -14,8 +14,9 @@ from gloves.errors import UsageError
 from gloves.layout import Layout
 from gloves.lock import build_lock
 from gloves.progress import human_size
-from gloves.recipe import load_recipe
+from gloves.recipe import DEFAULT_PROFILE, load_recipe
 from gloves.ui import Ui
+from oven import depend
 from oven.crumb import CRUMB_NAME, STAGES, read_crumb, stage_dir
 
 
@@ -36,15 +37,22 @@ def _plan(layout: Layout, recipe, ui: Ui, stages: tuple[str, ...], answers: dict
             state = "已给出" if item.key in answers else "缺值，开烤时会询问"
             ui.info(f"{item.key:12} {item.placeholder}  {state}")
 
+    if {"mix", "bake", "pack"} & set(stages):
+        dependencies = depend.resolve(layout, recipe)
+        if dependencies:
+            ui.step("依赖配方")
+            for item in dependencies:
+                chain = " → ".join(depend.stages(item))
+                ui.info(f"{item.name:24} {chain}")
+
     if recipe.slices:
         ui.step("切片计划")
         for item in recipe.slices:
             name = item.get("name", "?")
             ui.info(f"{name:12} {item.get('format', '?'):12} {item.get('its', '')}")
-    else:
+    elif "bake" in recipe.stages:
         ui.warn("配方未声明 slices")
 
-    # dry-run 的用途是看清将要发生什么，依赖与空间只报告不终止
     ui.step("宿主依赖")
     path = toolchain.resolve(layout, recipe, ui).path()
     lacking = 0
@@ -87,13 +95,15 @@ def _answers(pairs: list[str] | None) -> dict[str, str]:
 
 def run(layout: Layout, ui: Ui, args) -> int:
     recipe = load_recipe(layout, args.recipe, hal=args.hal)
-    # dry-run 也要过一遍校验，让配方错误在开烤前暴露
+    profile = args.profile or DEFAULT_PROFILE
+    recipe.profile(profile)
     oven.validate(layout, recipe)
     answers = _answers(args.answer)
     passwords = Path(args.passwords).expanduser() if args.passwords else None
     if args.stage and args.stage not in STAGES:
         raise UsageError(f"未知阶段 {args.stage}，可选：{', '.join(STAGES)}")
-    stages = STAGES[: STAGES.index(args.stage) + 1] if args.stage else STAGES
+    requested = STAGES[: STAGES.index(args.stage) + 1] if args.stage else STAGES
+    stages = oven.clip_stages(recipe, requested, ui)
 
     with build_lock(layout, ui):
         ui.step(f"烘烤 {recipe.name}: {' → '.join(stages)}")
@@ -113,7 +123,7 @@ def run(layout: Layout, ui: Ui, args) -> int:
             answers=answers,
             passwords=passwords,
             cache=not args.no_cache,
+            profile=profile,
         )
-    # 度量已经在各阶段 crumb 里，明细在同目录的 profile/，终端只在 -v 下汇总一遍
     meter.report(ui, reports)
     return 0
