@@ -13,17 +13,12 @@ from dataclasses import dataclass
 from gloves.errors import RecipeError
 from gloves.recipe import parse_margin, parse_size
 
-# 成员尺寸需要按逻辑块舍入，extent 才能按块描述
 BLOCK = 4 << 10
-# 两个元数据槽各 64 KiB，记录分区表与 extent 布局
 METADATA_SLOT = 64 << 10
-# 每组的分区与 super 总长都按 1 MiB 舍入
 GROUP_ALIGN = 1 << 20
 SUPER_ALIGN = 1 << 20
-# AVB hashtree 与 FEC 的尾部开销
 HASHTREE_RATIO = 128
 HASHTREE_TAIL = 64 << 10
-# 缺省余量：选百分比与固定值中较大者
 DEFAULT_PERCENT = 10.0
 DEFAULT_BYTES = 128 << 20
 

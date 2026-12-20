@@ -15,10 +15,8 @@ from gloves.errors import RecipeError
 from gloves.recipe import Recipe
 from gloves.ui import Ui
 
-# 两种后端的完整性标记，相对树根
 SOONG_MARKER = "build/soong"
 SDK_MARKER = "prebuilts/sdk"
-# 终端里问到过的树：(配方全名, 标记) → 路径
 _ASKED: dict[tuple[str, str], Path] = {}
 
 

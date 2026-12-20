@@ -21,8 +21,6 @@ def snapshot(ui: Ui) -> dict:
     versions |= crumb_mod.tool_versions(("cpio", "gzip", "lz4"), flag="--version")
     versions |= crumb_mod.tool_versions(("mke2fs", "debugfs", "e2fsck"), flag="-V")
     versions["avbtool"] = _version(("avbtool", "version"), "avbtool")
-    # e2fsdroid、mkbootimg、mkdtboimg 与 lpmake 都没有读版本的参数，按可执行文件
-    # 指纹记一笔，包升级时同样会让复用判定失效
     versions["e2fsdroid"] = _digest("e2fsdroid")
     versions["mkbootimg"] = _digest("mkbootimg")
     versions["mkdtboimg"] = _digest("mkdtboimg")

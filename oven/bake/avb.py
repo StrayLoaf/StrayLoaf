@@ -104,8 +104,6 @@ def footer(
         crumb_mod.stable_salt(f"{recipe.name}/{name}/avb"),
     ]
     if hashtree:
-        # ext4 与 f2fs 的块大小都是 4096，与 hashtree 一致。不生成 FEC 时尾部只剩 hashtree
-        # 与 vbmeta blob，``lp.hashtree_bytes`` 的估算因此是上界
         argv += [
             "--hash_algorithm",
             "sha256",
@@ -116,7 +114,6 @@ def footer(
     if key is not None:
         argv += ["--key", str(key)]
     if key is not None and stamp is not None and stamp.pkmd_path is not None:
-        # public key metadata 只在签名时才有意义，内容进 footer 的 vbmeta blob
         argv += ["--public_key_metadata", str(stamp.pkmd_path)]
     if avb.get("rollback_index") is not None:
         argv += ["--rollback_index", str(int(str(avb["rollback_index"])))]
@@ -161,8 +158,6 @@ def vbmeta(
     公钥，适合多层校验的设备；这里的 loaf 只有一层，一份 vbmeta 覆盖全部成员。
     """
     argv = ["avbtool", "make_vbmeta_image", "--output", str(payload)]
-    # avbtool 不自动填充，产出的字节数是头与辅助块的和；serve 的整分区写入按扇区成段，
-    # 因此在这里补到 4096 的整数倍。填充字节在头部记的长度之外，libavb 读时略过。
     argv += ["--padding_size", "4096"]
     algorithm = spec.get("algorithm") or (stamp.algorithm if stamp else None)
     key = signing_key(recipe, spec, stamp)

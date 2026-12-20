@@ -28,17 +28,11 @@ from gloves.ui import Ui
 
 from . import crumb as crumb_mod
 
-# 包目录里的三个固定文件名
 CONF = "dkms.conf"
 MAKEFILE = "Makefile"
 SOURCES = "sources"
-# 内核原料的构建树准备完成的判据，由 ``make modules_prepare`` 写出
 KDIR_MARKER = Path("include/config/kernel.release")
-# 编译中间物：包源码入库与入镜像之前按这些模式清掉
 PRODUCTS = ("*.o", "*.ko", "*.cmd", ".*.cmd", "*.mod", "*.mod.c", "modules.order", "Module.symvers")
-# 树外构建不经过内核的 Kconfig 与 Makefile 注册，补丁里的登记段与绑定文档随排除项跳过。
-# 包自己的 Makefile 就是构建入口，登记段在树外构建中不参与任何步骤。
-# 模式按 git apply 的 pathspec 语义写：`*` 不跨目录、`**` 跨目录。
 PATCH_EXCLUDES = ("*.yaml", "**/Kconfig", "**/Makefile")
 
 
@@ -109,8 +103,6 @@ def build(
     if tree.exists():
         shutil.rmtree(tree)
     tree.mkdir(parents=True)
-    # 先铺设从内核源码取来的驱动源码，再铺设包目录：包目录里的 Makefile 与清单优先，
-    # 镜像源码树的包因此可以用自己的 Makefile 覆盖上游那份
     _stage_sources(role, kernel_src, tree, source / SOURCES)
     place.place_tree(source, tree)
     _require_files(role, tree)

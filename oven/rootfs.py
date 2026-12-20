@@ -298,8 +298,6 @@ def _pacman_conf(stage: Path, spec: dict) -> Path:
         "Architecture = aarch64",
         "SigLevel = Required DatabaseOptional",
         "LocalFileSigLevel = Optional",
-        # 内核随仓库升版：树外包对着发行版头文件包编译，两者的版本串需要一致，
-        # 把 linux-aarch64 放进 IgnorePkg 会让基础包里的旧内核与新头文件并存
         "",
     ]
     for repo in repos:
@@ -343,8 +341,6 @@ def _install_packages(
     (pacman_dir / "db").mkdir(parents=True, exist_ok=True)
     (pacman_dir / "cache").mkdir(parents=True, exist_ok=True)
     _seed_local_db(root, pacman_dir / "db")
-    # GnuPG 的 unix socket 路径上限约 107 字节，密钥环家目录放到短路径下；它只在本次装包
-    # 过程中充当本地信任库
     gpg = Path(tempfile.mkdtemp(prefix="strayloaf-gpg-"))
     try:
         pacman = _pacman(root, pacman_dir, gpg, config)
@@ -373,7 +369,6 @@ def _install_packages(
             ui=ui,
             label="pacman -Su",
         )
-        # 用 pacman 自己核对：任何一个期望的包缺席都说明安装没有完成
         output = sandbox.run(
             [*pacman, "-Q", *packages],
             rootfs=root,
@@ -462,7 +457,6 @@ def _install_build_outputs(layout: Layout, recipe: Recipe, root: Path, ui: Ui, j
                 continue
             if not source.is_file():
                 raise GlovesError(f"build.install.tree 来源缺失: {source}")
-            # 单个文件：to 以斜线结尾时当作目录，否则整条当作落点路径
             declared = str(entry.get("to", ""))
             destination = target / source.name if declared.endswith("/") else target
             sandbox.run(

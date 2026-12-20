@@ -21,8 +21,6 @@ from oven import crumb as crumb_mod
 from . import source as source_mod
 from . import tools
 
-# FAT 的目录项时间从 1980-01-01 起算，更早的 mtime 会被折成七位年份字段的负数，
-# Windows 与 mtools 把这串字节读成 2098 年；写到 1980-01-01T00:00:00Z 为止
 FAT_EPOCH = 315532800
 
 
@@ -36,8 +34,6 @@ def build(layout: Layout, recipe: Recipe, spec: dict, payload: Path, kind: str, 
     if payload.exists():
         payload.unlink()
 
-    # mkfs 默认生成随机 UUID、随机 hash_seed 并写入当前时刻，三者按构建上下文定住，同一片
-    # slice 的产出才能跨构建比对哈希与 loaf_id
     seed = f"{recipe.name}/{spec.get('name', '')}"
     uuid = crumb_mod.stable_uuid(f"{seed}/fs")
     env = {"SOURCE_DATE_EPOCH": str(crumb_mod.source_date_epoch())}
@@ -62,7 +58,6 @@ def build(layout: Layout, recipe: Recipe, spec: dict, payload: Path, kind: str, 
         sandbox.run(argv, env=env, mounts=False, ui=ui, label=f"mkfs.ext4 {spec.get('name')}")
         return
 
-    # mkfs.f2fs 要求目标已存在，先按尺寸建空文件
     total = parse_size(size)
     payload.touch()
     os.truncate(payload, total)
@@ -101,7 +96,6 @@ def vfat(
     两者只声明一个也够，ESP 里既要发行方准备的文件、又要自己打包的引导镜像时用得上。
     """
     name = str(spec.get("name", ""))
-    # FAT 卷标上限 11 个字符，且只容大写与数字
     label = str(spec.get("label", name))[:11].upper()
     size = str(spec.get("size", DEFAULT_IMAGE_SIZE))
     additions = _vfat_additions(layout, recipe, spec, name, built)
@@ -109,8 +103,6 @@ def vfat(
     staging = payload.parent / f"{name}-tree"
     if staging.exists():
         shutil.rmtree(staging)
-    # mtools 把 mtime 按本地时间写进目录项，固定成 UTC 并压到 FAT 的起始年份，
-    # 同一份来源在不同时区、不同 SOURCE_DATE_EPOCH 缺省值下得到同一串字节
     env = crumb_mod.repro_env({"TZ": "UTC"})
     if spec.get("source"):
         source = source_mod.source_dir(layout, recipe, spec)
@@ -124,7 +116,6 @@ def vfat(
     for path, relative in additions:
         target = staging / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        # 这里复制文件，使下面的 mtime 归一化仅作用于副本
         shutil.copyfile(path, target)
 
     total = parse_size(f"{_vfat_size(staging)}M") if size == "auto" else parse_size(size)

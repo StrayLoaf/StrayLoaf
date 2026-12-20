@@ -108,7 +108,6 @@ def source_path(
     elif text.startswith("file:"):
         path = material_path(layout, recipe, text[len("file:") :])
     elif text.startswith("/"):
-        # 跨配方产物标记展开成绝对路径，直接使用
         path = Path(text)
     elif text.startswith("@"):
         raise NotAvailable(f"slice {name} 的 {key} {declared!r} 尚未接入")
@@ -149,7 +148,6 @@ def source_dir(layout: Layout, recipe: Recipe, spec: dict) -> Path:
             raise GlovesError(f"rootfs 目录缺失: {directory}，先执行 mix 阶段")
         return directory
     text = expand(layout, recipe, str(declared))
-    # 引导介质一类的原料整棵树由 pantry 提供，形状与单文件材料相同，定位规则共用一处
     if text.startswith(("file:", "dir:")):
         _, _, argument = text.partition(":")
         directory = material_path(layout, recipe, argument)

@@ -21,11 +21,9 @@ from gloves.ui import Ui
 from . import aosp, prebuilt
 from . import crumb as crumb_mod
 
-# AOSP 输入的缺省位置按 Android 16 的平台代次定，换平台时由配方覆盖
 DEFAULT_ANDROID_JAR = "prebuilts/sdk/36/public/android.jar"
 DEFAULT_KEY = "build/target/product/security/platform.pk8"
 DEFAULT_CERT = "build/target/product/security/platform.x509.pem"
-# 打包用到的宿主工具：先编资源再链接，签名在对齐之后
 TOOLS = ("aapt2", "zipalign", "apksigner")
 
 
@@ -39,7 +37,6 @@ def declared(recipe: Recipe) -> dict[str, dict]:
         if not isinstance(build, dict) or "apk" not in build:
             continue
         units[str(role)] = _check_block(str(role), build["apk"])
-        # 现场编译与预制同时声明，--hal 才可从中选择
         prebuilt.require(recipe, str(role), "apk")
     return units
 
@@ -179,7 +176,6 @@ def build(
         failure=f"覆盖包的资源链接失败: {role}",
         label=f"aapt2 link {role}",
     )
-    # apksigner 的 v2 签名在 zipalign 之后进行
     command.run(
         ["zipalign", "-f", "4", str(unsigned), str(aligned)],
         cwd=work,
@@ -208,7 +204,6 @@ def build(
         failure=f"覆盖包签名失败: {role}",
         label=f"apksigner sign {role}",
     )
-    # 签名结果当场复核：装进镜像之后再验一次要解出 ext4
     command.run(
         ["apksigner", "verify", str(signed)],
         cwd=work,

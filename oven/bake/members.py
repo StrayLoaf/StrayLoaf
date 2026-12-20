@@ -110,7 +110,6 @@ def member_source(
         target = declared[len("@slice:") :]
         if target in built:
             return built[target]
-        # 成员名自带槽位后缀时，按后缀用对应的展开口，vbmeta 的 chain 也是这条规则
         slot = partition[-2:]
         candidate = f"{target}{slot}" if slot in ("_a", "_b") else ""
         if candidate and candidate in built:

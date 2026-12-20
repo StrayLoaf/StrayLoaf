@@ -30,7 +30,6 @@ def run(
     tool_versions = tools.snapshot(ui)
     with crumb_mod.stage_run(layout, recipe.name, "bake", tool_versions) as stage:
         mix_crumb = _require_stage(layout, recipe, "mix")
-        # 印章先定下来：avb 段的算法与密钥缺省为它，缺密钥时在开工前就报出来
         stamp = stamp_mod.declared(layout, recipe)
         artifacts = _artifacts(layout, recipe, mix_crumb)
         answers = rootfs_mod.saved_answers(layout, recipe)
@@ -47,7 +46,6 @@ def run(
             shutil.rmtree(payloads_dir)
         payloads_dir.mkdir(parents=True)
 
-        # ramdisk 放在 bake：它只依赖 mix 的模块产物与配方文本
         extras: dict = {}
         if ramdisk_mod.declared(recipe) is not None:
             extras["ramdisk"] = ramdisk_mod.assemble(layout, recipe, artifacts, stage.dir, ui)
@@ -64,7 +62,6 @@ def run(
             if extra:
                 extras.update(extra)
 
-        # 每片 payload 已逐条记下 sha256，目录指纹只用于察觉文件增删，保持快速模式
         payload = stage.finish(
             payloads=payloads,
             output={"path": "payloads", "tree": tree_digest(payloads_dir)},
@@ -112,7 +109,6 @@ def _bake_slice(
     fmt = source_mod.format_of(spec, answers)
     results: list[dict] = []
     extra: dict = {}
-    # 声明 slots 的切片按槽位各产一片；两片的输入相同，只有名字与 payload 目录不同
     for name in slice_names(spec):
         payload_dir = stage_dir / "payloads" / name
         payload_dir.mkdir(parents=True, exist_ok=True)
@@ -142,12 +138,10 @@ def _bake_slice(
         elif fmt == "vbmeta":
             avb.vbmeta(layout, recipe, spec, name, payload, built, ui, stamp)
         else:
-            # 新增格式时先补分派，再入 SLICE_EXTENSIONS
             raise NotAvailable(f"slice {name} 的格式 {fmt!r} 还没有打包分支")
 
         if not payload.is_file() or payload.stat().st_size == 0:
             raise GlovesError(f"slice {name} 的 payload 未生成: {payload}")
-        # footer 改变 payload 的字节与尺寸，需在算哈希与字节数之前附加
         footer = (
             avb.footer(layout, recipe, spec, fmt, name, payload, stamp, ui)
             if spec.get("avb")
