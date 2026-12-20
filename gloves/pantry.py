@@ -3,7 +3,8 @@
 
 pantry 存放设备分区、EDL 备份、官方 OTA、主机固件与普通文件。采用哪块材料、封装里的哪个
 文件、切出哪一段，皆由配方声明；材料目录里没有目标文件时在终端询问，脚本化运行用
-``--material <key>=<路径>`` 预置。
+``--material <key>=<路径>`` 预置。目录顶层按材料类别分开，手工来源放入 ``raw/``，
+派生材料按 ``firmware/``、``gsi/``、``hal/``、``selinux/``、``config/`` 等类别归位。
 """
 
 from __future__ import annotations
@@ -36,30 +37,25 @@ from .ui import Ui
 SPARSE_MAGIC = bytes.fromhex("3aff26ed")
 BOOT_MAGIC = b"ANDROID!"
 EXTERNAL_PAYLOAD_TOOL = "payload_dumper"
-# 压缩格式按魔数判定，后缀不可靠
 INFLATE_MAGIC = (
     (b"\x28\xb5\x2f\xfd", "zstd"),
     (b"\xfd7zXZ\x00", "xz"),
     (b"\x1f\x8b", "gzip"),
     (b"BZh", "bzip2"),
-    # lz4 的标准帧与旧式 legacy 帧
     (b"\x04\x22\x4d\x18", "lz4"),
     (b"\x02\x21\x4c\x18", "lz4"),
 )
-# cpio 的 newc/odc 归档以 ASCII 魔数开头
 CPIO_MAGIC = (b"070701", b"070702", b"070707")
 AUX = re.compile(r"\{aux:([^}]+)\}")
 HOST_ROOT = Path("/usr/lib/firmware")
-# linux-firmware 的缺省基地址，配方可用 material.upstream 覆盖
 UPSTREAM_BASE = "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain"
-# carve 的块大小；块之间留出标记长度的重叠
 CARVE_CHUNK = 1 << 20
 
 
 @dataclass(frozen=True)
 class Blob:
     path: Path
-    kind: str  # file | tree | archive | image | ota | ramdisk
+    kind: str
 
 
 @dataclass(frozen=True)
@@ -132,17 +128,12 @@ def extract(
         else:
             raise RecipeError(f"pantry/{item.get('id')} 的步骤操作未知: {operation!r}")
 
-    # ramdisk 是 bootimg 步骤拆出的 cpio 归档：字节已经在盘上，直接当普通文件产出；
-    # 要取其中的成员时在这一步之后补一条带 member 的 bootimg 或 extract 步骤
     if current.kind not in {"file", "ramdisk", "tree"}:
         raise RecipeError(
             f"pantry/{item.get('id')} 的步骤未能解出普通文件（当前为 {current.kind}），"
             "补一条 extract、raw 或 command 步骤"
         )
     return current.path
-
-
-# ----------------------------------------------------------------- 材料核对
 
 
 def verify_hash(path: Path, item: dict, ui: Ui | None = None) -> None:
@@ -172,18 +163,21 @@ def verify_hash(path: Path, item: dict, ui: Ui | None = None) -> None:
         ui.debug(f"pantry {object_id}: {algorithm} 校验通过")
 
 
-# ----------------------------------------------------------------- 步骤指纹
-
-# 记录格式的版本：条目结构与字段含义变化时加一，旧记录随之失效并触发一次重建
 STATE_SCHEMA = 1
 STATE_DIR = ".state"
 
 
 def state_file(layout: Layout, recipe: Recipe, object_id: str) -> Path:
-    return layout.pantry_dir(recipe.device) / STATE_DIR / f"{object_id}.json"
+    """条目上一轮产出的指纹记录位置，按系统分目录避免同 id 条目互相覆盖。"""
+    return layout.pantry_dir(recipe.device) / STATE_DIR / recipe.system / f"{object_id}.json"
 
 
 def read_state(layout: Layout, recipe: Recipe, object_id: str) -> dict | None:
+    """读回上一轮的指纹记录。
+
+    记录缺失、损坏或版本不符时返回 ``None``：这一轮重建条目，记录随后覆盖。重建是最安全的
+    方向，不值得为一份本机缓存阻断 fetch。
+    """
     path = state_file(layout, recipe, object_id)
     if not path.is_file():
         return None
@@ -204,6 +198,14 @@ def write_state(layout: Layout, recipe: Recipe, object_id: str, payload: dict) -
 
 
 def step_fingerprint(layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path]) -> dict:
+    """条目定义与它引用内容的指纹，供 ``fetch`` 判断既有产物是否仍对应这一轮输入。
+
+    ``op: command`` 把 ``run`` 与 ``args`` 里的路径原样交给外部脚本，产物由脚本现生成，
+    内容无法进入 ``hash``；引用文件改过之后，仅凭目标存在与否无法判定，需要
+    ``fetch --force`` 重新拉取。仓库内的文件按内容计入，目录按 ``tree_digest``；指向
+    pantry 另一条目的位置按那条目的定义计入，产物动辄数 GB，重算内容摘要不如查看配方中
+    的声明。材料来源（分区镜像、OTA 包）由配方里的 ``hash`` 与来源名负责，不在这里重算。
+    """
     payload = _payload(layout, recipe, item, entries, set())
     payload["schema"] = STATE_SCHEMA
     payload["fingerprint"] = _payload_digest(payload)
@@ -229,6 +231,7 @@ def _payload_digest(payload: dict) -> str:
 def _references(
     layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path], visiting: set[str]
 ) -> list[dict]:
+    """列出条目引用到的位置与各自的摘要，按位置排序以便两次计算的顺序一致。"""
     visiting = visiting | {str(item.get("id", ""))}
     produced = _produced_index(layout, recipe)
     records: dict[str, dict] = {}
@@ -259,6 +262,7 @@ def _references(
 
 
 def _produced_index(layout: Layout, recipe: Recipe) -> dict[Path, dict]:
+    """pantry 各条目输出位置到条目本身的索引，用于把引用归到条目上。"""
     index: dict[Path, dict] = {}
     for entry in recipe.inputs.get("pantry", []) or []:
         if not entry.get("id"):
@@ -270,6 +274,7 @@ def _produced_index(layout: Layout, recipe: Recipe) -> dict[Path, dict]:
 def _origin_paths(
     layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path]
 ) -> list[Path]:
+    """``from: file:<条目 id>`` 指向前一条目的产出，按那条目的定义参与计算。"""
     kind, _, argument = str(item.get("from", "")).partition(":")
     if kind not in {"file", "dir"} or not argument:
         return []
@@ -280,6 +285,7 @@ def _origin_paths(
 
 
 def _reference_texts(item: dict) -> list[str]:
+    """条目里可能写着路径的字符串：``from`` 的路径部分与各步骤的取值。"""
     texts: list[str] = []
     _, _, argument = str(item.get("from", "")).partition(":")
     if argument:
@@ -298,6 +304,12 @@ def _reference_texts(item: dict) -> list[str]:
 def _candidate_paths(
     layout: Layout, recipe: Recipe, item: dict, entries: dict[str, Path], text: str
 ) -> list[Path]:
+    """把一个字符串展开成可能的位置。
+
+    占位符 ``{aux:<id>}`` 与 ``{in}`` 换成实际路径；``{out}`` 是这一轮的临时产物，展开不出
+    已有文件，随其余不存在的写法一起略去。
+    """
+
     def resolve(object_id: str) -> str:
         known = entries.get(object_id)
         return str(known or layout.pantry_dir(recipe.device) / object_id)
@@ -316,6 +328,7 @@ def _candidate_paths(
 
 
 def _shown(layout: Layout, path: Path) -> str:
+    """记录里的位置写法：仓库内的路径相对仓库根，其余写完整路径。"""
     root = layout.root.resolve()
     return str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
 
@@ -329,16 +342,11 @@ def _verify_tree(path: Path, item: dict, object_id: str, ui: Ui | None) -> None:
     algorithm, _, expected = str(declared).partition(":")
     if algorithm != "sha256" or not expected:
         raise RecipeError(f"pantry 条目 {object_id} 的 tree 字段须为 sha256:<值>: {declared}")
-    # 与配方声明的值对照，不走逐文件摘要缓存：缓存命中靠 mtime 与字节数，而这一处要核的
-    # 正是盘上的字节
     actual = tree_digest(path, content=True, cache=False)
     if actual != expected:
         raise RecipeError(f"pantry 条目 {object_id} 的目录指纹不符: {actual} != {expected}")
     if ui is not None:
         ui.debug(f"pantry {object_id}: 目录指纹校验通过")
-
-
-# ----------------------------------------------------------------- 定位材料
 
 
 def _locate(
@@ -393,7 +401,6 @@ def _roots(
     roots: list[Path] = []
     if materials and key in materials:
         roots.append(Path(materials[key]).expanduser())
-    # file: 与 archive: 先检索已抓取的 blob，再检索配方声明的目录与仓库根
     if key == "files":
         roots.append(layout.pantry_dir(recipe.device))
     declared = (recipe.inputs.get("material") or {}).get(key)
@@ -502,19 +509,12 @@ def _sniff(path: Path) -> str:
     if head == b"CrAU":
         return "ota"
     if head[:6] in CPIO_MAGIC:
-        # 未压缩的 cpio 交给 bsdtar 解出成员，与压缩 ramdisk 同一流程
         return "ramdisk"
-    # 分区镜像常以普通文件出现（从归档里解出的 system.img），按文件系统魔数判定。
-    # 这一条要先于 tar 判定：ext4 的 uuid 字段偶尔在 257 字节处与 ustar 特征重合，
-    # tarfile.is_tarfile() 会把它当成归档
     if _fs_kind(path) is not None:
         return "image"
     if tarfile.is_tarfile(path):
         return "archive"
     return "file"
-
-
-# ------------------------------------------------------------------- 步骤实现
 
 
 def _extract(
@@ -671,7 +671,6 @@ def _image_path(image: Path, inner: str, workdir: Path, item: dict) -> Path:
         tool = shutil.which("mcopy")
         if tool is None:
             raise NotAvailable("FAT 镜像按文件位置解出内容需要 mtools（pacman -S mtools）")
-        # -n 避免覆盖，-i 指定镜像文件，源端用 ::/ 前缀表示镜像内路径
         result = subprocess.run(
             [tool, "-n", "-i", str(real), f"::/{inner}", str(target)],
             capture_output=True,
@@ -717,7 +716,6 @@ def _fs_kind(image: Path) -> str | None:
         return "f2fs"
     with image.open("rb") as handle:
         boot = handle.read(512)
-    # FAT 的引导扇区以 0x55AA 收尾，文件系统类型标签在 BPB 的 FAT12/16 或 FAT32 位置
     if (
         len(boot) == 512
         and boot[510:512] == b"\x55\xaa"
@@ -762,7 +760,7 @@ def _find_marker(handle, marker: bytes, path: Path) -> int:
     块之间留出 ``len(marker) - 1`` 字节的重叠，标记跨块时仍能命中。
     """
     overlap = len(marker) - 1
-    position = 0  # 当前窗口首字节的绝对偏移
+    position = 0
     window = b""
     while True:
         block = handle.read(CARVE_CHUNK)
@@ -806,7 +804,6 @@ def _elf(material: Blob, step: dict, workdir: Path, item: dict) -> Blob:
             end = start + segment["p_filesz"]
             if not start <= address < end:
                 continue
-            # 符号跨过段尾时数据会落入下一段，越界即终止
             if address + size > end:
                 raise GlovesError(
                     f"符号 {symbol_name} 的数据越过段边界: {address}+{size} > {end}: "
@@ -871,7 +868,6 @@ def _inflate(material: Blob, step: dict, workdir: Path, item: dict) -> Blob:
             detail = result.stderr.decode().strip()
             raise GlovesError(f"{format} 解压失败: {material.path}: {detail}")
         target.write_bytes(result.stdout)
-        # 解压后重新识别：Android ramdisk 解出来是 cpio，后续步骤要按 ramdisk 处理
         return Blob(target, _sniff(target))
 
     opener = {"xz": lzma.open, "gzip": gzip.open, "bzip2": bz2.open}[format]
@@ -954,7 +950,13 @@ def _command(
 
 
 def _aux_path(object_id: str, layout: Layout, recipe: Recipe) -> Path:
-    path = layout.pantry_dir(recipe.device) / object_id
+    entry = next(
+        (item for item in recipe.inputs.get("pantry", []) or [] if item.get("id") == object_id),
+        None,
+    )
+    if entry is None:
+        raise RecipeError(f"command 步骤引用的材料尚未声明: {object_id}")
+    path = destination(layout, recipe, entry).path
     if not path.is_file():
         raise RecipeError(f"command 步骤引用的材料尚未抓到: {object_id}（{path}）")
     return path

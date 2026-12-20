@@ -33,8 +33,6 @@ from ..ui import Ui
 
 GIT_PROGRESS = re.compile(r"Receiving objects:\s+(\d+)%")
 GIT_RATE = re.compile(r"Receiving objects:.*?([\d.]+)\s+([KMG]iB)/s")
-# git 自身没有整体超时，用 http.lowSpeedLimit 判定链路已断：速率持续低于 1 KiB/s 达
-# 超时时长即中止，与 urllib 一侧的判定一致
 GIT_LOW_SPEED_LIMIT = 1024
 ARCHIVE_SUFFIXES = (
     ".tar.zst",
@@ -82,14 +80,12 @@ def run(layout: Layout, ui: Ui, args) -> int:
     pantry_count = len(recipe.inputs.get("pantry", []) or [])
     stats.total = ingredient_count + pantry_count
     materials = _materials(recipe, args.material)
-    # 超时配置先解析：非法值在加锁之前即报告出来
     options = Options(
         force=args.force,
         allow_unpinned=args.allow_unpinned,
         timeout=download.timeout(),
     )
     _check_pins(recipe, ui, options.allow_unpinned)
-    # 烘烤会读 ingredient/ 与 pantry/，这里会 checkout 与覆盖它们，与 bake 共用构建锁
     with build_lock(layout, ui):
         _ingredients(layout, recipe, ui, options, stats)
         _pantry(layout, recipe, ui, options.force, stats, materials)
@@ -101,11 +97,7 @@ def run(layout: Layout, ui: Ui, args) -> int:
     return 0
 
 
-# ---------------------------------------------------------------- ingredient
-
-
 def _ingredients(layout: Layout, recipe: Recipe, ui: Ui, options: Options, stats: Stats) -> None:
-    # 选 prebuilt 时自编单元只在 vendor 根导入，源码树不需要同步
     for role, spec in recipe.active_ingredients().items():
         if not isinstance(spec, dict):
             raise RecipeError(f"ingredient/{role} 的声明须为映射")
@@ -121,10 +113,13 @@ def _ingredients(layout: Layout, recipe: Recipe, ui: Ui, options: Options, stats
         elif source == "local":
             changed = _local(layout, label, spec, target, ui)
         elif source == "prebuilt":
-            if not target.is_dir():
-                raise RecipeError(f"{label} 标记为 prebuilt，请先放置到 {target}")
-            ui.task(f"{label}: prebuilt 就绪（{human_size(_dir_bytes(target))}）")
-            changed = False
+            if spec.get("artifacts"):
+                changed = _prebuilt(layout, label, spec, target, ui, options, stats)
+            else:
+                if not target.is_dir():
+                    raise RecipeError(f"{label} 标记为 prebuilt，请先放置到 {target}")
+                ui.task(f"{label}: prebuilt 就绪（{human_size(_dir_bytes(target))}）")
+                changed = False
         else:
             raise RecipeError(f"{label} 的 source 未知: {source!r}")
         stats.changed += int(changed)
@@ -141,7 +136,6 @@ def _git(label: str, spec: dict, target: Path, ui: Ui, options: Options, stats: 
         if target.exists():
             raise RecipeError(f"{label} 目录已存在且不是 git 工作树: {target}")
         target.parent.mkdir(parents=True, exist_ok=True)
-        # 先试浅克隆；ref 不在浅历史里时退化为完整克隆
         code = _git_stream(
             ["clone", "--progress", "--depth", "1", "--branch", ref, url, str(target)],
             ui,
@@ -156,7 +150,6 @@ def _git(label: str, spec: dict, target: Path, ui: Ui, options: Options, stats: 
                 ["clone", "--progress", url, str(target)], ui, label, options.timeout
             )
             _git_or_fail(["-C", str(target), "checkout", "--quiet", ref])
-        # 子模组先补齐再统计体积，下载量把它们的字节也算进去
         _ensure_submodules(target, spec, ui, label, options.timeout)
         size = _dir_bytes(target)
         ui.task(f"{label}: 克隆完成（{human_size(size)}）")
@@ -172,7 +165,6 @@ def _git(label: str, spec: dict, target: Path, ui: Ui, options: Options, stats: 
         _ensure_submodules(target, spec, ui, label, options.timeout)
         ui.task(f"{label}: checkout {ref} → {head[:12]}")
         return True
-    # 已检出的树也可能缺子模组（上一轮中断，或配方新近才声明 submodules）
     if _ensure_submodules(target, spec, ui, label, options.timeout):
         ui.task(f"{label}: 子模组已补齐（{head[:12]}）")
         return True
@@ -185,7 +177,7 @@ def _ensure_submodules(target: Path, spec: dict, ui: Ui, label: str, limit: int)
 
     edk2-msm 一类树把整套构建依赖放在子模组里，缺少一份即编译失败。判定先在本地做：
     ``git submodule status`` 里以 ``-`` 开头的行是尚未检出的项，全部就位时不访问远端。
-    拉取沿用外层仓库的 ``--depth 1`` 与慢速中止参数，进度同样走 ``_git_stream``。
+    拉取沿用父仓库的 ``--depth 1`` 与慢速中止参数，进度同样走 ``_git_stream``。
     """
     if not spec.get("submodules"):
         return False
@@ -215,7 +207,6 @@ def _fetch_ref(target: Path, ref: str, ui: Ui, label: str, limit: int) -> list[s
     elif remote.startswith("refs/heads/"):
         tracking = f"refs/remotes/origin/{ref}"
         refspec = f"+{remote}:{tracking}"
-        # -B 把本地分支指向刚获取的提交，下一次运行才能凭 HEAD 与本地 ref 判定无变化
         checkout = ["checkout", "--quiet", "-B", ref, tracking]
     else:
         tracking = f"refs/remotes/origin/{ref}"
@@ -282,7 +273,6 @@ def _git_stream(argv: list[str], ui: Ui, label: str, limit: int) -> int:
     assert process.stderr is not None
     tail: list[str] = []
     for raw in process.stderr:
-        # git 用 \r 刷新同一行
         for line in raw.replace("\r", "\n").splitlines():
             if line.strip():
                 tail.append(line.strip())
@@ -333,10 +323,7 @@ def _tarball(
     if not url:
         raise RecipeError(f"{label} 的 tarball 来源缺少 url")
     if not expected and not options.allow_unpinned:
-        # 入口已按配方一次列全并终止，执行到这里说明配方在运行中被改过
         raise RecipeError(f"{label} 的 tarball 来源未声明 sha256 或 hash")
-    # 解包暂存目录留下来说明上一轮在解包中途退出，目标目录此时可能是半棵树；
-    # 这种情况不算就绪，重新解包一遍
     staging = layout.ingredient / f".unpack-{label.replace('/', '-')}"
     if staging.exists():
         ui.warn(f"{label}: 上一次解包未完成（{staging.name}），重新解包")
@@ -346,8 +333,6 @@ def _tarball(
 
     cache = layout.ingredient / ".cache"
     cache.mkdir(parents=True, exist_ok=True)
-    # 保留归档后缀，解包器靠它识别格式；版本号里的点会被 Path.suffixes 当成后缀，
-    # 因此按已知归档后缀匹配。无哈希时用 URL 文件名做缓存键，同一来源重复同步仍命中同一份
     suffixes = _archive_suffix(url)
     stem = Path(urlparse(url).path).name
     if suffixes and stem.endswith(suffixes):
@@ -383,6 +368,114 @@ def _tarball(
     else:
         staging.rename(target)
     ui.task(f"{label}: 解包完成 → {target}（{human_size(_dir_bytes(target))}）")
+    return True
+
+
+EXTRACTED_ARTIFACTS = {
+    "kernel-headers.tar.gz": "headers",
+    "system_dlkm_staging_archive.tar.gz": "system_dlkm",
+}
+EXTRACTED_MARKERS = {
+    "headers": "include/generated/autoconf.h",
+    "system_dlkm": "flatten/lib/modules",
+}
+
+
+def _prebuilt(
+    layout: Layout,
+    label: str,
+    spec: dict,
+    target: Path,
+    ui: Ui,
+    options: Options,
+    stats: Stats,
+) -> bool:
+    """按配方逐项下载 GKI 产物，校验 SHA256 后解包到 ingredient 树。"""
+    url = str(spec.get("url") or "")
+    artifacts = spec.get("artifacts")
+    if not isinstance(artifacts, dict) or not artifacts:
+        raise RecipeError(f"{label} 的 prebuilt 来源缺少 artifacts")
+    if not url:
+        raise RecipeError(f"{label} 的 prebuilt 来源缺少 url")
+    if not options.force and _prebuilt_ready(target, artifacts):
+        ui.task(f"{label}: prebuilt 就绪（{human_size(_dir_bytes(target))}）")
+        return False
+
+    cache = layout.ingredient / ".cache" / "prebuilt"
+    cache.mkdir(parents=True, exist_ok=True)
+    downloaded = 0
+    for name, expected in artifacts.items():
+        archive = cache / f"{expected}-{name}"
+        if not archive.is_file() or hash_file(archive, "sha256") != expected:
+            archive.unlink(missing_ok=True)
+            source = f"{url.rstrip('/')}/{name}"
+            size = download.fetch(source, archive, ui, f"{label}/{name}")
+            downloaded += size
+        actual = hash_file(archive, "sha256")
+        if actual != expected:
+            archive.unlink(missing_ok=True)
+            raise GlovesError(
+                f"下载的 prebuilt 产物哈希不符: {label}/{name}: {actual} != {expected}"
+            )
+    stats.downloaded += downloaded
+
+    staging = layout.ingredient / f".unpack-{label.replace('/', '-')}"
+    if staging.exists():
+        _remove_tree(staging)
+    staging.mkdir(parents=True)
+    try:
+        for name in artifacts:
+            archive = cache / f"{artifacts[name]}-{name}"
+            directory = EXTRACTED_ARTIFACTS.get(name)
+            if directory is None:
+                shutil.copyfile(archive, staging / name)
+                continue
+            _unpack_prebuilt(archive, staging, directory)
+        if target.exists():
+            _remove_tree(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        staging.rename(target)
+    except GlovesError:
+        _remove_tree(staging)
+        raise
+    except (OSError, tarfile.TarError, ValueError) as exc:
+        _remove_tree(staging)
+        raise GlovesError(f"prebuilt 产物解包失败: {label}: {exc}") from exc
+    ui.task(f"{label}: prebuilt 完成，{len(artifacts)} 项（{human_size(_dir_bytes(target))}）")
+    return True
+
+
+def _unpack_prebuilt(archive: Path, staging: Path, directory: str) -> None:
+    work = staging / f".{directory}-unpack"
+    if work.exists():
+        _remove_tree(work)
+    work.mkdir(parents=True)
+    _unpack(archive, work)
+    entries = list(work.iterdir())
+    destination = staging / directory
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if directory == "headers" and len(entries) == 1 and entries[0].is_dir():
+        entries[0].rename(destination)
+        _remove_tree(work)
+    else:
+        work.rename(destination)
+
+
+def _prebuilt_ready(target: Path, artifacts: dict) -> bool:
+    if not target.is_dir():
+        return False
+    for name, expected in artifacts.items():
+        directory = EXTRACTED_ARTIFACTS.get(name)
+        if directory is not None:
+            marker = EXTRACTED_MARKERS.get(directory)
+            if not (target / directory).is_dir():
+                return False
+            if marker and not (target / directory / marker).exists():
+                return False
+            continue
+        path = target / name
+        if not path.is_file() or hash_file(path, "sha256") != expected:
+            return False
     return True
 
 
@@ -477,15 +570,12 @@ def _member_filter(
     def guard(member: tarfile.TarInfo, dest: str) -> tarfile.TarInfo:
         name = member.name.lstrip("/")
         if not PurePosixPath(name).parts:
-            # "./" 一类的根目录条目：解包位置即 target 自身
             return member
         _reject_escape(name, member, archive)
         if member.islnk():
             _reject_escape(member.linkname.lstrip("/"), member, archive)
         if member.ischr() or member.isblk():
             raise GlovesError(f"归档含设备节点，拒绝解包: {member.name}（{archive}）")
-        # tarfile 给的 dest 是解包根目录（末尾带分隔符），成员目标要自行拼接；先前的成员
-        # 已经写入，此处 resolve 会展开包内符号链接
         landing = Path(dest, name)
         parent = landing.parent.resolve()
         if parent != root and root not in parent.parents:
@@ -509,13 +599,18 @@ def _unpack_zip(archive: Path, target: Path) -> None:
                     raise GlovesError(f"归档成员名越界: {info.filename}（{archive}）")
                 bundle.extract(info, target)
     except zipfile.BadZipFile as exc:
-        # tarfile 与 zipfile 都识别不出的包装（例如 .tar.zst），提示到格式这一层
         raise GlovesError(
             f"归档格式无法识别: {archive}，改用 tar.gz、tar.xz、tar.zst 或 zip"
         ) from exc
 
 
 def _local(layout: Layout, label: str, spec: dict, target: Path, ui: Ui) -> bool:
+    """核对 local 来源就位，不向 ingredient 复制。
+
+    local 源码留在配方目录，prepare 直接读取。早先的写法把它复制成
+    ``ingredient/<角色>/<版本>``，只在缺件时复制；配方一侧改动之后 ingredient 仍是旧副本，
+    prepare 展开旧副本并按旧指纹判定复用，改动因此被静默丢弃。
+    """
     declared = spec.get("path")
     if not isinstance(declared, str) or not declared:
         raise RecipeError(f"{label} 的 local 来源缺少 path")
@@ -539,9 +634,6 @@ def _dir_bytes(path: Path) -> int:
             except OSError:
                 continue
     return total
-
-
-# -------------------------------------------------------------------- pantry
 
 
 def _materials(recipe: Recipe, pairs: list[str] | None) -> dict[str, Path]:
@@ -600,7 +692,6 @@ def _pantry(
                 others,
             )
             if produced.is_dir():
-                # 目录条目独占一个 target，先清空再写入，残留文件会让目录指纹对不上
                 if dest.path.exists():
                     shutil.rmtree(dest.path)
                 place.place_tree(produced, dest.path)
@@ -610,7 +701,8 @@ def _pantry(
                         f"pantry/{object_id} 的 target 以斜杠结尾，但来源解出了单个文件: "
                         f"{dest.path}"
                     )
-                place.place_file(produced, dest.path)
+                if produced.resolve() != dest.path.resolve():
+                    place.place_file(produced, dest.path)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
         pantry.verify_hash(dest.path, item, ui)
