@@ -21,7 +21,6 @@ from gloves.recipe import load_recipe
 from gloves.ui import Ui
 
 RECIPE = "dby-w09/aosp16"
-# edk2 配方的切片名与 serve 段都只有一处，单独取一份常量便于下面的用例复用
 EDK2_RECIPE = "dby-w09/edk2"
 EDK2_PAYLOAD = b"EDK2-FD\n" * 64
 LOADER = "Huawei865870_devprg.elf"
@@ -34,13 +33,13 @@ serve:
     - {{reboot: system}}
 """
 
-# esp 的最小现场：表的归属在引导固件那一侧，本配方经 depends 引用它
 ESP_TABLE = """schema: 1
 partition: esp
 volume: ESP
 capacity: 512M
 owners:
   - {prefix: /aosp/, system: aosp16}
+  - {prefix: /simpleinit.uefi.cfg, system: edk2}
 """
 
 ESP_RECIPE = """
@@ -65,7 +64,6 @@ serve:
        cmdline: cmdline, bootconfig: [bootconfig, bootconfig-debug]}
 """
 
-# ABL 的 fastboot 只认 flash 与 reboot：写 recovery 之后直接复位进固件
 EDK2_BODY = """
 serve:
   fastboot:
@@ -108,7 +106,6 @@ def plan_for(
 
 
 def serve(root: Path, *extra: str, recipe: str = RECIPE) -> int:
-    # loaf 目录名用连字符，选择器按子串匹配，这里传与 loaf 一致的名字
     selector = recipe.replace("/", "-")
     return main(["-r", str(root), "--color", "never", "serve", selector, *extra])
 
@@ -169,11 +166,9 @@ def test_fastboot_启动计划合并命令行(tmp_path: Path) -> None:
     assert step["addr"] == 0xA6000000
     assert step["staging"] == "staging"
     assert step["staging_size"] == 255 << 20
-    # 两个 bootconfig 与 cmdline 合成一条，注释行被去掉
     assert "console=dbyfb" in step["cmdline"]
     assert "androidboot.verifiedbootstate=orange" in step["cmdline"]
     assert "#" not in step["cmdline"]
-    # 默认不写 U-Boot 环境，自启动沿用板上已有的 bootargs
     assert step["env_part"] is None
     assert step["env_size"] is None
 
@@ -190,7 +185,6 @@ def test_fastboot_启动可写环境分区(tmp_path: Path) -> None:
     step = plan.steps[0]
     assert step["env_part"] == "reserved1"
     assert step["env_size"] == 0x1F000
-    # 生成环境镜像需要 mkenvimage，随计划一并核对
     assert "mkenvimage" in plan.tools
 
 
@@ -251,7 +245,6 @@ def test_flash_可以用_pantry_里的固件件(tmp_path: Path) -> None:
     step = plan.steps[0]
     assert step["payload"] == firmware
     assert step["partition"] == "ramdisk"
-    # 计划行写出的是来源名字与目标分区，读完即知这一轮动了哪块
     assert "flash  ramdisk.img" in serve_mod.describe(plan)[0]
 
 
@@ -294,7 +287,6 @@ def test_sync_把切片写进_esp(tmp_path: Path) -> None:
     assert files[0].mode == "replace"
     assert files[0].source.read_bytes() == b"ANDROID!" + bytes(8192)
     assert reboot == {"action": "reboot", "target": "system"}
-    # 计划行写明要动的是设备上的卷，本地的整片镜像由此区分开
     assert "sync   esp" in serve_mod.describe(plan)[0]
 
 
@@ -321,10 +313,39 @@ def test_init_esp_与_replace_写进计划行(tmp_path: Path) -> None:
     assert plan.steps[0]["init"] is True and plan.steps[0]["replace"] is True
 
 
+def test_sync_纳入表所在配方的显式条目(tmp_path: Path) -> None:
+    setup_esp(tmp_path)
+    make_recipe(
+        tmp_path,
+        EDK2_RECIPE,
+        "esp:\n  entries:\n"
+        "    - {to: /simpleinit.uefi.cfg, from: files/simpleinit.uefi.cfg, mode: merge}\n",
+    )
+    cfg = tmp_path / "recipe/dby-w09/edk2/files/simpleinit.uefi.cfg"
+    cfg.parent.mkdir(parents=True)
+    cfg.write_text('boot {\n    default = "android"\n}\n', encoding="utf-8")
+
+    plan = plan_for(tmp_path)
+    files = plan.steps[0]["files"]
+    assert [item.to for item in files] == ["/aosp/boot.img", "/simpleinit.uefi.cfg"]
+    assert files[1].mode == "merge"
+    assert files[1].source == cfg
+
+
+def test_共享条目的切片来自其他配方时终止(tmp_path: Path, capsys) -> None:
+    setup_esp(tmp_path)
+    make_recipe(
+        tmp_path,
+        EDK2_RECIPE,
+        'esp:\n  entries:\n    - {to: /simpleinit.uefi.cfg, from: "@slice:cfg"}\n',
+    )
+    assert serve(tmp_path, "--dry-run") == 1
+    assert "当前 loaf 只含" in capsys.readouterr().err
+
+
 def test_缺少_loader_时下发终止(tmp_path: Path, capsys) -> None:
     setup(tmp_path, EDL_BODY)
     (tmp_path / "pantry/dby-w09" / LOADER).unlink()
-    # 计划能打出来，执行前才终止
     assert serve(tmp_path, "--dry-run") == 0
     capsys.readouterr()
     assert serve(tmp_path) == 1
@@ -365,7 +386,6 @@ def test_edk2_配方的计划是写_recovery_后复位(tmp_path: Path) -> None:
     assert flash["slice"] == "edk2"
     assert flash["partition"] == "recovery"
     assert flash["payload"].read_bytes() == EDK2_PAYLOAD
-    # 固件不做 vbmeta 校验，缺省即不下发 disable-verification
     assert flash["disable_verification"] is False
     assert reboot == {"action": "reboot", "target": "system"}
 
@@ -480,7 +500,6 @@ def test_启动步骤按_32_mib_分段(tmp_path: Path) -> None:
         staging_size=None,
         chunk_blocks=4,
     )
-    # 10 个块、每段 4 块 → 4 + 4 + 2
     with fit.open("r+b") as handle:
         handle.truncate(10 * uboot.BLOCK_SIZE)
     assert spec.chunks() == [(0, 4), (4, 4), (8, 2)]
@@ -502,7 +521,6 @@ def test_启动时写环境镜像供自启动使用(tmp_path: Path) -> None:
         workdir=tmp_path,
     )
     fake = _RecordingFastboot()
-    # 记录用的替身只实现 boot 用到的三个方法，cast 让它满足 Fastboot 的标注
     uboot.boot(cast(channel.Fastboot, fake), spec, Ui(color="never", quiet=True))
 
     assert "flash reserved1 uboot.env" in fake.calls
@@ -514,7 +532,6 @@ def test_启动时写环境镜像供自启动使用(tmp_path: Path) -> None:
     assert zlib.crc32(blob[4:]) == int.from_bytes(blob[:4], "little")
     body = blob[4:].split(b"\0", 1)[0].decode()
     assert body == f"bootargs={cmdline}"
-    # 余下部分按 mkenvimage 的缺省填充字节补齐
     assert set(blob[4 + len(body) + 1 :]) <= {0xFF, 0x00}
 
     plain = replace(spec, env_part=None, env_size=None)

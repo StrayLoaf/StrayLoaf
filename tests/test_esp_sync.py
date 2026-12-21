@@ -18,7 +18,6 @@ from gloves.errors import GlovesError
 from gloves.ui import Ui
 
 PARTITION = "esp"
-# 8 MiB 足够放下几份两三百 KiB 的文件，建卷与比对都很快
 CAPACITY = 8 << 20
 OFFSET = 0x10000000
 UNIT = 4096
@@ -91,7 +90,6 @@ def put(image: Path, relative: str, content: bytes) -> None:
     current = ""
     for part in Path(relative).parts[:-1]:
         current += f"/{part}"
-        # mmd 对已存在的目录返回非零，逐级建时忽略这一种失败
         subprocess.run(["mmd", "-i", str(image), f"::{current}"], capture_output=True, check=False)
     run(["mcopy", "-o", "-i", str(image), str(source), f"::{relative}"])
 
@@ -104,6 +102,9 @@ def take(image: Path, relative: str) -> bytes:
     return result.stdout
 
 
+OLD_CFG = b'boot {\n    default = "serial-shell"\n}\n'
+
+
 @pytest.fixture()
 def device(tmp_path: Path) -> tuple[FakeEdl, Path]:
     """设备上的 esp：一块 FAT32，里面已经有两套系统的文件。"""
@@ -111,7 +112,7 @@ def device(tmp_path: Path) -> tuple[FakeEdl, Path]:
     image = tmp_path / "device.img"
     build_image(image)
     put(image, "EFI/Boot/bootaa64.efi", b"WINPE-BOOTMGR" * 512)
-    put(image, "simpleinit.uefi.cfg", b'boot { default = "serial-shell" }\n')
+    put(image, "simpleinit.uefi.cfg", OLD_CFG)
     put(image, "aosp/boot.img", b"OLD-ANDROID-BOOT" * 4096)
     return FakeEdl(bytearray(image.read_bytes())), image
 
@@ -126,7 +127,7 @@ def sync(
     volume: str = "ESP",
 ) -> None:
     superpart.sync_partition(
-        fake,  # type: ignore[arg-type]
+        fake,  # pyright: ignore[reportArgumentType]
         PARTITION,
         files,
         ui_quiet(),
@@ -156,10 +157,8 @@ def test_只回写_aosp_的段且别的系统的文件完好(device: tuple[FakeE
     after = extract(fake, tmp_path)
     assert take(after, "aosp/boot.img") == boot.read_bytes()
     assert take(after, "EFI/Boot/bootaa64.efi") == b"WINPE-BOOTMGR" * 512
-    assert take(after, "simpleinit.uefi.cfg") == b'boot { default = "serial-shell" }\n'
-    # 写入量远小于整片：只动了 boot.img 的簇、FAT 与目录项
+    assert take(after, "simpleinit.uefi.cfg") == OLD_CFG
     assert fake.written_bytes < CAPACITY // 2
-    # 未被写入的扇区与读回时逐字节相同
     changed = sum(sectors for _, sectors in fake.writes)
     assert 0 < changed < CAPACITY // UNIT
     assert before.stat().st_size == after.stat().st_size
@@ -173,7 +172,51 @@ def test_keep_保留设备上已有的文件(device: tuple[FakeEdl, Path], tmp_p
     sync(fake, tmp_path, [superpart.SyncFile(to="/simpleinit.uefi.cfg", source=cfg, mode="keep")])
 
     after = extract(fake, tmp_path)
-    assert take(after, "simpleinit.uefi.cfg") == b'boot { default = "serial-shell" }\n'
+    assert take(after, "simpleinit.uefi.cfg") == OLD_CFG
+
+
+def test_merge_保留设备取值并补齐仓库新增项(device: tuple[FakeEdl, Path], tmp_path: Path) -> None:
+    fake, _ = device
+    cfg = tmp_path / "simpleinit.uefi.cfg"
+    cfg.write_bytes(
+        b"boot {\n"
+        b'    default = "android"\n'
+        b"    configs {\n"
+        b"        android17 {\n"
+        b'            mode = "linux"\n'
+        b"        }\n"
+        b"    }\n"
+        b"}\n"
+    )
+
+    sync(
+        fake,
+        tmp_path,
+        [superpart.SyncFile(to="/simpleinit.uefi.cfg", source=cfg, mode="merge")],
+    )
+
+    after = extract(fake, tmp_path)
+    merged = take(after, "simpleinit.uefi.cfg").decode()
+    assert 'default = "serial-shell"' in merged
+    assert 'boot.configs.android17.mode = "linux"' in merged
+    assert take(after, "EFI/Boot/bootaa64.efi") == b"WINPE-BOOTMGR" * 512
+
+
+def test_merge_的_replace_直接覆盖设备文件(device: tuple[FakeEdl, Path], tmp_path: Path) -> None:
+    fake, _ = device
+    content = b'boot {\n    default = "android"\n}\n'
+    cfg = tmp_path / "simpleinit.uefi.cfg"
+    cfg.write_bytes(content)
+
+    sync(
+        fake,
+        tmp_path,
+        [superpart.SyncFile(to="/simpleinit.uefi.cfg", source=cfg, mode="merge")],
+        replace=True,
+    )
+
+    after = extract(fake, tmp_path)
+    assert take(after, "simpleinit.uefi.cfg") == content
 
 
 def test_replace_覆盖_keep_条目(device: tuple[FakeEdl, Path], tmp_path: Path) -> None:
@@ -199,7 +242,6 @@ def test_内容一致时不写(device: tuple[FakeEdl, Path], tmp_path: Path) -> 
 
     sync(fake, tmp_path, [superpart.SyncFile(to="/aosp/boot.img", source=boot, mode="replace")])
 
-    # mcopy 换一份新文件会改写 FAT 与目录项，文件内容本身与设备上一致即可
     after = extract(fake, tmp_path)
     assert take(after, "aosp/boot.img") == boot.read_bytes()
 
@@ -253,7 +295,6 @@ def test_段数超过上限时整片写入(
     boot = tmp_path / "boot.img"
     boot.write_bytes(b"NEW-ANDROID-BOOT" * 4096)
 
-    # 段数上限设为 0，让一次正常的同步进入整片写入的分支
     monkeypatch.setattr(superpart, "SYNC_SEGMENTS", 0)
     sync(fake, tmp_path, [superpart.SyncFile(to="/aosp/boot.img", source=boot, mode="replace")])
 
@@ -277,7 +318,6 @@ def test_写入量超过上限时整片写入(
 
 def test_相邻变更段合并成一段() -> None:
     assert superpart.plan_segments([10, 11, 12]) == [(10, 3)]
-    # 空隙不超过 128 个扇区时并入同一段，超过时各成一段
     assert superpart.plan_segments([0, 100]) == [(0, 101)]
     assert superpart.plan_segments([0, 4096]) == [(0, 1), (4096, 1)]
     assert superpart.plan_segments([0, 4096], gap=0) == [(0, 1), (4096, 1)]
@@ -292,7 +332,6 @@ def test_写序为数据区_FAT_引导区() -> None:
         fats=2,
         fat_sectors=64,
     )
-    # 按 4 KiB 的差异单位换算：引导区占 0..3 号，FAT 占 4..19 号，数据区从 20 号起
     segments = [(1, 1), (5, 1), (30, 1)]
     ordered = superpart.order_segments(segments, geometry)
     assert [item[0] for item in ordered] == [30, 5, 1]

@@ -142,13 +142,27 @@ def test_写到别人的位置时终止(tmp_path: Path) -> None:
         esp_mod.entries(card_, table)
 
 
-def test_写入方式只能是两种之一(tmp_path: Path) -> None:
+def test_merge_允许保留设备侧取值(tmp_path: Path) -> None:
     write(tmp_path, "recipe/demo/bootloader/esp.yaml", TABLE)
     write(
         tmp_path,
         "recipe/demo/bootloader/recipe.yaml",
         BOOT_HEAD
         + "esp:\n  entries:\n    - {to: /simpleinit.uefi.cfg, from: files/cfg, mode: merge}\n",
+    )
+    card_ = card(tmp_path, "demo/bootloader")
+    table = esp_mod.load_table(layout_of(tmp_path), card_)
+    items = esp_mod.entries(card_, table)
+    assert items[0].mode == "merge"
+
+
+def test_未知写入方式在开写之前终止(tmp_path: Path) -> None:
+    write(tmp_path, "recipe/demo/bootloader/esp.yaml", TABLE)
+    write(
+        tmp_path,
+        "recipe/demo/bootloader/recipe.yaml",
+        BOOT_HEAD
+        + "esp:\n  entries:\n    - {to: /simpleinit.uefi.cfg, from: files/cfg, mode: append}\n",
     )
     card_ = card(tmp_path, "demo/bootloader")
     table = esp_mod.load_table(layout_of(tmp_path), card_)
