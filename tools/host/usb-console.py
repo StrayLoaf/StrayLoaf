@@ -20,7 +20,6 @@ import time
 def open_port(port):
     fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     attrs = termios.tcgetattr(fd)
-    # raw 模式：不做行缓冲与回显转换
     iflag, oflag, cflag, lflag, ispeed, ospeed, cc = attrs
     iflag &= ~(
         termios.IGNBRK
@@ -83,7 +82,6 @@ def main():
 
     fd = open_port(args.port)
     try:
-        # 丢弃接入前积压的数据
         drain(fd, 0.3)
 
         if args.read is not None:

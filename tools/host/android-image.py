@@ -23,10 +23,8 @@ BOOT_MAGIC = b"ANDROID!"
 DTBO_MAGIC = 0xD7B7AB1E
 FDT_MAGIC = b"\xd0\x0d\xfe\xed"
 
-# 各版本头部长度，用于计算第一段数据的起始页
 BOOT_HEADER_SIZE = {0: 1632, 1: 1648, 2: 1660}
 
-# v1 起新增 recovery_dtbo 与 header_size，v2 再新增 dtb 字段
 RECOVERY_DTBO_SIZE_OFF = 1632
 DTB_SIZE_OFF = 1648
 DTB_ADDR_OFF = 1652
@@ -101,7 +99,6 @@ def extract_boot(image: Path, outdir: Path) -> None:
 
     outdir.mkdir(parents=True, exist_ok=True)
 
-    # 头部占首部整页，之后各段依次按页对齐
     cursor = align(BOOT_HEADER_SIZE[header_version], page_size)
 
     if kernel_size:

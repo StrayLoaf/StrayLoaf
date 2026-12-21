@@ -28,7 +28,6 @@ import time
 from pathlib import Path
 
 AAVMF = Path("/usr/share/edk2/aarch64/QEMU_EFI.fd")
-# 分区起点按 1 MiB 对齐，末端之后留 1 MiB 给备份 GPT
 ALIGN = 1 << 20
 
 
@@ -146,7 +145,6 @@ def capture(work: Path, args) -> int:
             try:
                 hmp(monitor, f"screendump {shot} -f png")
             except OSError:
-                # 虚拟机已经退出，监视器断开是预期状态，直接结束循环
                 break
             if not shot.is_file():
                 continue

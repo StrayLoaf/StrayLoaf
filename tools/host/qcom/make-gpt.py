@@ -25,10 +25,8 @@ SECTOR = 4096
 MIB = 1024**2
 ENTRY_SIZE = 128
 
-# ESP 的类型 GUID（UEFI 规范 5.3 节），磁盘上按混合字节序存储
 ESP_TYPE = struct.pack("<IHH8s", 0xC12A7328, 0xF81F, 0x11D2, bytes.fromhex("BA4B00A0C93EC93B"))
 
-# super 之后的分区：名称与容量，容量为 None 时占用剩余空间
 TAIL = [
     ("esp", 512 * MIB),
     ("recovery_vbmeta", 1 * MIB),
@@ -39,7 +37,6 @@ TAIL = [
     ("userdata", None),
 ]
 
-# 新名字 -> 基线里提供模板的条目名
 TEMPLATE = {"esp": "staging"}
 
 
@@ -131,13 +128,11 @@ def main() -> int:
     if "super" not in known:
         raise SystemExit("基线里没有 super 分区")
 
-    # super 及其之前的条目原样沿用，起点从 super 的末尾接上
     kept: list[tuple[str, bytes]] = []
     cursor = None
     for name, entry in head_entries:
         kept.append((name, entry))
         if name == "super":
-            # 分区项在头部：唯一 GUID 16 字节，起止 LBA 各 8 字节，属性 8 字节紧随
             cursor = u64(entry, 40) + 1
             break
     if cursor is None:
@@ -167,7 +162,6 @@ def main() -> int:
         raise SystemExit(f"条目数 {len(kept)} 超过表容量 {count}")
 
     blob = bytearray(entries_bytes)
-    # 逐条填入：前段沿用原条目，后段按计算出的起点与长度改写
     positions = {name: (first, sectors) for name, first, sectors in tail}
     for i, (name, entry) in enumerate(kept):
         if name in positions:

@@ -33,7 +33,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 
-# PI 规范卷 3 定义的 EFI_DEPEX 操作码
 OP_BEFORE = 0x00
 OP_AFTER = 0x01
 OP_PUSH = 0x02
@@ -45,7 +44,6 @@ OP_FALSE = 0x07
 OP_END = 0x08
 OP_SOR = 0x09
 
-# 只有一个操作数的操作码；两个以上操作数的按二元处理
 UNARY = {OP_NOT: 1}
 BINARY = {OP_AND: 2, OP_OR: 2}
 
@@ -94,7 +92,6 @@ def parse(payload: bytes) -> Node:
         else:
             fail(f"未建模的操作码 0x{opcode:02X}（位置 0x{offset - 1:X}）")
 
-    # END 之后允许 0 填充，其它字节说明布局与预期不同
     if any(payload[offset:]):
         fail("END 之后出现非零字节")
     if len(stack) != 1:
@@ -137,7 +134,6 @@ def drop(node: Node, guids: set[uuid.UUID], removed: list[uuid.UUID]) -> Node | 
         kept.append(trimmed)
     if not kept:
         return None
-    # 二元节点只剩一项时化简为子项，表达式因此保持可解析
     if node.kind in ("and", "or") and len(kept) == 1:
         return kept[0]
     return Node(node.kind, tuple(kept))

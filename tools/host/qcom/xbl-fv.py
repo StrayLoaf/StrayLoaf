@@ -48,7 +48,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 
-# 固件卷与 FFS 的头部字段位置，定义见 PI 规范卷 3
 FV_SIGNATURE = b"_FVH"
 FV_SIGNATURE_OFFSET = 0x28
 FV_LENGTH_OFFSET = 0x20
@@ -77,13 +76,11 @@ PT_LOAD = 1
 DXE_VOLUME_FILE = "9E21FD93-9C72-4C15-8C4B-E77F1DB2D792"
 UEFIPLAT_FILE = "DDE58710-41CD-4306-DBFB-3FA90BB1D2DD"
 UEFIPLAT_SIZE = 8153
-# 本机 XBL 用这枚 GUID 标记 gzip 压缩节，解出的是完整固件卷
 GZIP_SECTION_GUID = "1D301FE9-BE79-4353-91C2-D23BC959AE0C"
 
 SMEM_GUID = "F4E5C7D0-D239-47CB-AACD-7F66EF763238"
 SPMI_GUID = "FA5F306B-F47D-4AC4-A47D-882F8204EC30"
 
-# 运行时按 UI 名查找的配置档，GUID 取自厂商 DXE 固件卷
 CONFIGS: tuple[tuple[str, str], ...] = (
     ("SecParti.cfg", "A1E235DE-E825-4591-9623-C43175811826"),
     ("uefipil.cfg", "21E9BDD9-6C3F-4F10-84A5-BBEC322741F1"),
@@ -259,8 +256,6 @@ def read_files(data: bytes, start: int, end: int) -> tuple[File, ...]:
     files: list[File] = []
     offset = start
     while offset + FFS_HEADER_LENGTH <= end:
-        # 固件卷剩余空间是全 0xFF，整段 FFS 头为 0xFF 即到末尾；
-        # PAD 文件（类型 0xF0，名字为全 F）带真实长度，按普通文件跳过
         if data[offset : offset + FFS_HEADER_LENGTH] == b"\xff" * FFS_HEADER_LENGTH:
             break
         guid = guid_text(data, offset)
@@ -272,7 +267,6 @@ def read_files(data: bytes, start: int, end: int) -> tuple[File, ...]:
             header = FFS_EXTENDED_HEADER_LENGTH
         if size < header or offset + size > end:
             fail(f"FFS 文件 {guid} 的长度 {size} 越出固件卷")
-        # PAD 文件只占位，体内没有节结构，内容是 0xFF
         sections = (
             () if kind == FILE_TYPE_PAD else read_sections(data, offset + header, offset + size)
         )
@@ -284,7 +278,6 @@ def read_files(data: bytes, start: int, end: int) -> tuple[File, ...]:
 def gunzip(payload: bytes, label: str) -> bytes:
     if payload[:2] != GZIP_MAGIC:
         fail(f"{label} 不是 gzip 流")
-    # 压缩节尾部带填充，用 decompressobj 读到流结束即可
     stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
     try:
         return stream.decompress(payload) + stream.flush()

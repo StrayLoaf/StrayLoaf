@@ -18,7 +18,6 @@ import argparse
 import subprocess
 from pathlib import Path
 
-# 统一的源素材参数：720p、30 帧、2 秒。三路用同一组参数，帧数便于互相核对。
 WIDTH = 1280
 HEIGHT = 720
 WIDTH_1080P = 1920
@@ -62,7 +61,6 @@ def main() -> None:
             str(FRAMES),
         ]
 
-    # 关键帧间隔 30，保证中途有 IDR，除分辨率切换之外的解码路径同样被覆盖
     common = ["-pix_fmt", "yuv420p", "-g", "30"]
 
     def encode_h264(width: int, height: int, name: str) -> None:

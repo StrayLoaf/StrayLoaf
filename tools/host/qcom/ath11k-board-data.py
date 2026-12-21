@@ -20,8 +20,6 @@ IE_BOARD_NAME = 0
 IE_BOARD_DATA = 1
 PT_LOAD = 1
 
-# 原厂 bdwlan.eXX 的 ELF 布局：32 位小端 ARM EXEC，一个 PT_LOAD，文件偏移 0x400，
-# 虚拟地址 0x1000，入口 0x8000。固件只读程序头，节头省略。
 ELF_IDENT = bytes([0x7F, 0x45, 0x4C, 0x46, 0x01, 0x01, 0x01, 0x61]) + bytes(8)
 ELF_HEADER_SIZE = 52
 PROGRAM_HEADER_SIZE = 32
@@ -66,16 +64,16 @@ def make_elf(payload: bytes) -> bytes:
     """按原厂 bdwlan.eXX 的布局把裸 BDF 包进单段 ELF。"""
     header = ELF_IDENT + struct.pack(
         "<HHIIIIIHHHHHH",
-        2,  # e_type = ET_EXEC
+        2,
         EM_ARM,
-        1,  # e_version
+        1,
         ELF_ENTRY,
-        ELF_HEADER_SIZE,  # e_phoff
-        0,  # e_shoff：不写节头
-        0,  # e_flags
+        ELF_HEADER_SIZE,
+        0,
+        0,
         ELF_HEADER_SIZE,
         PROGRAM_HEADER_SIZE,
-        1,  # e_phnum
+        1,
         0,
         0,
         0,

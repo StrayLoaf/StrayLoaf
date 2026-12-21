@@ -6,7 +6,7 @@
 
 用法：
   tools/host/check-docs-links.py
-  tools/host/check-docs-links.py --root docs
+  tools/host/check-docs-links.py --root DevDocs
 """
 
 import argparse
@@ -17,7 +17,6 @@ from pathlib import Path
 
 DEFAULT_ROOT = Path(__file__).resolve().parent.parent.parent
 
-# 第三方源码树、构建产物与历史归档不参与检查
 IGNORED_DIRS = {
     ".git",
     ".tmp",

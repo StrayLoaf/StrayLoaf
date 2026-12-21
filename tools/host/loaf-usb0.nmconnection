@@ -1,11 +1,3 @@
-# StrayLoaf：设备 USB ECM 网络的主机侧连接配置
-#
-# 安装位置：/etc/NetworkManager/system-connections/loaf-usb0.nmconnection
-# 权限必须为 600，否则 NetworkManager 拒绝加载。
-#
-# 之前由 NetworkManager 自动生成的 DHCP 配置会持续失败，因为设备侧
-# 不提供 DHCP 服务。这里显式配置静态地址，并设置 never-default，
-# 避免把设备的链路当作主机默认路由。
 
 [connection]
 id=loaf-usb0

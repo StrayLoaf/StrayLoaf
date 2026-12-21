@@ -18,7 +18,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-# 只匹配行首的 expandtypeattribute 与 typeattribute，mapping 里每条独占一行
 EXPAND = re.compile(r"^\(expandtypeattribute \(([A-Za-z0-9_]+)\)")
 DECLARE = re.compile(r"^\(typeattribute ([A-Za-z0-9_]+)\)")
 
@@ -70,8 +69,6 @@ def main():
     if not names:
         raise SystemExit(f"{member} 里没有 expandtypeattribute 语句")
 
-    # 平台代次与 vendor 版本相同时 mapping 是恒等映射，声明写在 mapping 自己里，
-    # 这时不能重复声明，只写一份空文件占位
     missing = sorted(set(names) - declared)
     with open(args.output, "w", encoding="utf-8") as handle:
         handle.write(HEADER)

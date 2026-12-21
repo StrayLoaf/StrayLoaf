@@ -30,8 +30,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-# 成员所在目录与文件名前缀：固件的 firmware-name 写作 qcom/sm8250/dby-w09/npu.mdt，
-# 分片名由 qcom_mdt_load() 把末三个字符换成 b%02d 得到。
 MEMBER_DIR = "::/image"
 MEMBER_PREFIX = "npu."
 
@@ -55,7 +53,6 @@ def members(image: Path) -> list[str]:
             names.append(name)
     if not names:
         raise SystemExit(f"{image} 的 {MEMBER_DIR} 下没有 {MEMBER_PREFIX}* 成员")
-    # 加载入口是 .mdt，缺了它其余分片没有意义
     if "npu.mdt" not in names:
         raise SystemExit(f"{image} 的 {MEMBER_DIR} 下缺少 npu.mdt")
     return sorted(names)

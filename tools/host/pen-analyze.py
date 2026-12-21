@@ -39,7 +39,6 @@ def parse_capture(path):
             elif tag.upper() == "DONE":
                 continue
             else:
-                # 报文行：<单调时钟> <序号> <hex>
                 if len(parts) >= 3:
                     try:
                         data = bytes.fromhex(parts[2])
@@ -100,7 +99,6 @@ def main():
             print("    偏移  最小  最大  取值数")
             for index, low, high, distinct in report_stats(group):
                 print(f"    {index:4d}  {low:4d}  {high:4d}  {distinct:5d}")
-            # 0x55 的四路压力候选：偏移 3、5、7、9 起的小端 16 位。
             if report_id == 0x55:
                 for offset in (3, 5, 7, 9):
                     stats = pair_stats(group, offset)

@@ -34,36 +34,28 @@ import sys
 import urllib.parse
 from pathlib import Path
 
-# Windows PE 附加包的固定入口：ADK 10.1.26100.9457（2026 年 9 月）
 DEFAULT_LINK = "2289981"
-# 只取这三组：引导文件（含 Media 模板）、wim 本体、copype 一类脚本
 PACKAGES = (
     "package_WindowsPEBootFilesOnecoreUAP_x86_en_us",
     "package_WindowsPEwimsDesktopEditions_x86_en_us",
     "package_WindowsPEScripts_x86_en_us",
 )
-# 每次解包与裁切都要用到的宿主工具与对应的包
 TOOLS = (
     ("curl", "curl"),
     ("7z", "p7zip"),
     ("msiextract", "msitools"),
     ("hivexregedit", "hivex"),
 )
-# BCD 里 WinPE 条目的对象 GUID 与 ramdisk 选项对象 GUID，与 bcdedit 的取值一致
 PE_ENTRY = "{7619dcc9-fafe-11d9-b411-000476eba25f}"
 BOOTMGR_ENTRY = "{9dea862c-5cdd-4e70-acc1-f32b344d4795}"
 RAMDISK_OPTIONS = "{7619dcc8-fafe-11d9-b411-000476eba25f}"
 BOOTLOADER_SETTINGS = "{6efb52bf-1766-41db-a6b3-0ee5eff72bd7}"
 ZERO_GUID = "{00000000-0000-0000-0000-000000000000}"
-# 设备块的枚举值，取自 bcdeditmod 收录的 bcd.h：启动设备与 ramdisk 分属两层
 BOOT = 5
 BLOCK_IO = 0
 RAM_DISK = 3
 NEEDS_CREATION = 1
-# 启动环境设备体的联合体最大成员是 PARTITION_IDENTIFIER_EX，固定 56 字节
 BODY_SIZE = 56
-# BootMenuPolicy（250000c2）：参照 BCD 存成 8 字节的 1，即标准菜单；整数元素按 1 字节写
-# 时 bootmgr 判定的长度与它自己读的 ULONG64 不一致
 BOOT_MENU_POLICY = b"\x01" + b"\x00" * 7
 
 
@@ -112,12 +104,10 @@ def burn_manifest(setup: Path, cache: Path) -> list[tuple[str, str, int]]:
     unpacked = cache / "setup"
     if not unpacked.is_dir():
         run(["7z", "x", "-y", str(setup), f"-o{unpacked}"])
-    # 清单是 UTF-16 的 XML，文件名由 Burn 决定，按内容识别
     for candidate in sorted(unpacked.iterdir()):
         if not candidate.is_file():
             continue
         raw = candidate.read_bytes()
-        # 前面还有 WixBundleProperties 一类节点，只检查开头一段会漏掉清单本身
         text = raw.decode("utf-16-le", errors="replace")
         if "WixPayloadProperties" not in text:
             continue
@@ -185,7 +175,6 @@ def ramdisk_device(path: str) -> bytes:
     """
     wide = path.encode("utf-16-le") + b"\x00\x00"
     parent = fixed_device(BOOT)
-    # FILE_PATH 三字段是版本、本段长度与内嵌设备的类型，长度从 Version 算到块末尾
     file_path = struct.pack("<III", 1, 12 + len(parent) + len(wide), BOOT) + parent + wide
     body = struct.pack("<I", RAM_DISK) + struct.pack("<QQI", 0, 0, 0) + file_path
     return (
@@ -245,14 +234,12 @@ def bcd_reg(image: str, sdi: str) -> str:
 
     lines = ["Windows Registry Editor Version 5.00", ""]
     for guid, (kind, elements) in objects.items():
-        # hivexregedit 不会创建中间父键，新对象的每一层键都要单独占一段
         lines.extend([f"[\\Objects\\{guid}]", ""])
         lines.extend([f"[\\Objects\\{guid}\\Description]", f'"Type"=dword:{kind:08x}', ""])
         lines.extend([f"[\\Objects\\{guid}\\Elements]", ""])
         for element, value in elements.items():
             lines.extend([f"[\\Objects\\{guid}\\Elements\\{element}]", f'"Element"={value}', ""])
 
-    # 菜单顺序只接受 application 对象；默认项、旧式顺序与等待时长一并写好
     for element, value in (
         ("24000001", multi_sz([PE_ENTRY])),
         ("23000003", reg_string(PE_ENTRY)),
@@ -288,7 +275,6 @@ def assemble(media: Path, wim: Path, output: Path) -> None:
     shutil.copyfile(wim, output / "sources" / "boot.wim")
 
     boot = output / "EFI" / "Microsoft" / "Boot"
-    # 同目录的 bootmgr.efi 与 EFI/Boot/bootaa64.efi 是同一个程序的两个名字，引导时按后者
     shutil.copyfile(output / "bootmgr.efi", boot / "bootmgfw.efi")
     write_bcd(boot / "BCDTemplate", boot / "BCD", r"\sources\boot.wim", r"\boot\boot.sdi")
     (boot / "BCDTemplate").unlink()
@@ -318,7 +304,6 @@ def main() -> None:
     installers = download_payloads(base, entries, cache)
 
     for msi in sorted(installers.glob("*.msi")):
-        # Media 模板在 Boot Files 包，wim 在 wims 包，两棵解包树需要分别遍历
         workdir = cache / f"msi-{msi.stem}"
         root = extract_msi(msi, workdir)
         for candidate in root.rglob(args.arch):

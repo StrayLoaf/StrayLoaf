@@ -27,7 +27,6 @@ Y_PHASES = 4
 Y_SLOTS = 50
 Y_STRIDE = 4
 
-# 解算访问到的最大节点与完整帧的最小长度
 MAX_NODE = max(X_OFF + X_LINES - 1, Y_BASE1 + Y_PHASES - 1 + (Y_SLOTS - 1) * Y_STRIDE)
 MIN_FRAME_LEN = NODE_OFF + (MAX_NODE + 1) * 2
 
@@ -40,8 +39,6 @@ def parse_frames(path):
 
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            # print_hex_dump 每一行都带同一个前缀，按偏移列切分帧：
-            # 偏移 0 开始新帧，其余行的偏移与当前长度衔接。
             body = line
             for candidate in ("nvt-pen-frame:", "nvt-frame:"):
                 if candidate in body:
@@ -61,7 +58,6 @@ def parse_frames(path):
                     frames.append(bytes(current))
                 current = bytearray()
             if offset != len(current):
-                # 偏移不连续说明帧被截断，丢弃当前内容重新同步
                 current = bytearray()
                 if offset != 0:
                     continue
@@ -70,7 +66,6 @@ def parse_frames(path):
     if current:
         frames.append(bytes(current))
 
-    # 截断帧缺少 Y 轴尾部节点，继续解算会读到相邻字节或越界
     complete = [f for f in frames if len(f) >= MIN_FRAME_LEN]
     dropped = len(frames) - len(complete)
     if dropped:
@@ -113,7 +108,6 @@ def y_track(frame, base):
 
 
 def x_px(q):
-    # 窗口起点 893 比厂商标定脚本早 3 个节点，截距相应减去 1199.5
     return (0.390453 * q + 5.96) / 8
 
 
