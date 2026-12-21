@@ -1,0 +1,1 @@
+console=dbypanel panic=0 lpm_levels.sleep_disabled=1 swiotlb=2048 loop.max_part=7 cgroup.memory=nokmem,nosocket printk.devkmsg=on log_buf_len=2M firmware_class.path=/vendor/firmware efi=debug loglevel=5

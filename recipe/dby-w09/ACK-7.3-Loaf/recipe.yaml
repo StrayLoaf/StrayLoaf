@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+device: dby-w09
+system: ACK-7.3-Loaf
+description: 华为 MatePad 11 2021（SM8250）的 CoWave-Fall 自编 ACK 7.3 内核
+
+depends: [dby-w09/StaryLoaf-KernelModule]
+modules: [dby-w09/StaryLoaf-KernelModule/ACK]
+
+stages: [prepare, mix]
+
+hardware:
+  soc: sm8250
+  kernel_flavor: gki
+  libc: bionic
+  bootloader: edk2-2026.03
+  dtb: dts/sm8250-huawei-dby-w09.dts
+  partitions:
+    bootloader: boot
+    super: 16G
+    forbidden: [cache, log]
+  features:
+    - display
+    - touchscreen
+    - pen
+    - audio
+    - wifi
+    - bluetooth
+    - sensors
+    - camera
+    - video
+
+inputs:
+  placeholders:
+    - key: bd-address
+      prompt: 蓝牙控制器地址（oeminfo 的 MAC 记录，小端字节序，例如 02 00 00 00 00 01）
+      placeholder: "01 00 00 00 00 02"
+      files:
+        - dts/sm8250-huawei-dby-w09.dts
+  ingredient:
+    kernel:
+      version: android18-7.3
+      source: git
+      url: https://android.googlesource.com/kernel/common
+      ref: android18-7.3
+      patches:
+        - patches/90_strayloaf-panel-early-console.patch
+        - patches/95_strayloaf-rawlogdump.patch
+        - patches/96_qcom-scm-export-qseecom-raw-call.patch
+      build:
+        env:
+          ARCH: arm64
+          LLVM: "1"
+          RUSTC_BOOTSTRAP: "1"
+          HOSTCFLAGS: "-Wno-error=unused-but-set-global"
+          KERNEL_LOCALVERSION: "-r1"
+          KERNEL_RELEASE: "7.3.2-r1"
+          JOBS: "{jobs}"
+        files:
+          - {from: dts/sm8250-huawei-dby-w09.dts, to: dts/sm8250-huawei-dby-w09.dts}
+          - {from: dts/sm8250-huawei-dby-w09-min.dts, to: dts/sm8250-huawei-dby-w09-min.dts}
+          - {from: dts/sm8250-huawei-dby-w09-nosmmu.dts, to: dts/sm8250-huawei-dby-w09-nosmmu.dts}
+          - {from: dts/sm8250-huawei-dby-w09-probe.dts, to: dts/sm8250-huawei-dby-w09-probe.dts}
+          - {from: "include/dt-bindings/clock/qcom,sm8250-npucc.h",
+             to: "include/dt-bindings/clock/qcom,sm8250-npucc.h"}
+          - {from: include/linux/soc/qcom/qcom_npucc.h,
+             to: include/linux/soc/qcom/qcom_npucc.h}
+          - {from: include/linux/msm_npu.h, to: include/uapi/linux/msm_npu.h}
+        script: tools/host/qcom/cowave-kbuild.sh
+        signing_key: pantry:keys/cowave-fall/kernel-signing.pem
+        cache: true
+        modules:
+          list: lists/modules.list
+        outputs:
+          - {from: Image, to: Image}
+          - {from: dtb/sm8250-huawei-dby-w09.dtb, to: dby-w09.dtb}
+  toolchain:
+    llvm: clang-r596125
+    rust: 1.91.1
+
+profiles:
+  dev:
+    env:
+      KBUILD_BUILD_USER: CoWave-Fall
+      KBUILD_BUILD_HOST: StrayLoaf
+    fragments:
+      - fragments/board.fragment
+      - fragments/performance.fragment
+      - fragments/features.fragment
+      - fragments/virtualization.fragment
+  release:
+    env:
+      KBUILD_BUILD_USER: DBY-W09
+      KBUILD_BUILD_HOST: StrayLoaf
+    fragments:
+      - fragments/board.fragment
+      - fragments/performance.fragment
+      - fragments/features.fragment
+      - fragments/virtualization.fragment
