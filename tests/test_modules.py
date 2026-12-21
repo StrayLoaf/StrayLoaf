@@ -75,8 +75,6 @@ def test_平铺成安卓模块目录(tmp_path: Path) -> None:
     write(tree, "modules.builtin", "")
     write(tree, "drivers/clk/qcom/clk-rpmh.ko")
     write(tree, "drivers/soc/qcom/qcom-pdc.ko")
-    # 空 ko 无法让 depmod 推出依赖，夹具的 modules.dep 只声明无依赖的模块；
-    # 依赖闭包的顺序由 test_闭包依赖排在前面 用合成索引单独核对
     write(tree, "modules.dep", "drivers/soc/qcom/qcom-pdc.ko:\n")
 
     out = tmp_path / "artifacts" / "modules"
@@ -84,12 +82,31 @@ def test_平铺成安卓模块目录(tmp_path: Path) -> None:
 
     flat = out / "lib/modules/6.18.0-strayloaf"
     assert (flat / "qcom-pdc.ko").is_file()
-    # 平铺后 modules.dep 由 depmod 按新布局重算，路径是扁平的名字
     index = (flat / "modules.dep").read_text(encoding="utf-8")
     assert "qcom-pdc.ko:" in index
-    # modules.load 只列清单里的模块，依赖顺序交给 libmodprobe
     assert (flat / "modules.load").read_text(encoding="utf-8") == "qcom-pdc.ko\n"
     assert stats["release"] == "6.18.0-strayloaf"
     assert stats["modules"] == 1
-    # 中间的索引目录用完即删
     assert not (out.parent / ".modules-index").exists()
+
+
+def test_从签名安装树收集模块(tmp_path: Path) -> None:
+    require("depmod")
+
+    install = tmp_path / "modules-install"
+    modules_dir = install / "lib/modules/6.18.39-r4"
+    write(modules_dir, "modules.order", "kernel/drivers/soc/qcom/qcom-pdc.ko\n")
+    write(modules_dir, "modules.builtin", "kernel/drivers/soc/qcom/cmd-db.ko\n")
+    write(modules_dir, "modules.builtin.modinfo", "")
+    write(modules_dir, "kernel/drivers/soc/qcom/qcom-pdc.ko")
+    stale = write(modules_dir, "kernel/drivers/soc/qcom/cmd-db.ko")
+    write(modules_dir, "modules.dep", "kernel/drivers/soc/qcom/qcom-pdc.ko:\n")
+
+    out = tmp_path / "artifacts" / "modules"
+    stats = modules.collect(install, out, ["qcom-pdc"], Ui(color="never"))
+
+    flat = out / "lib/modules/6.18.39-r4"
+    assert (flat / "qcom-pdc.ko").is_file()
+    assert (flat / "modules.load").read_text(encoding="utf-8") == "qcom-pdc.ko\n"
+    assert stats == {"release": "6.18.39-r4", "modules": 1, "declared": 1, "pruned": 1}
+    assert not stale.exists()
