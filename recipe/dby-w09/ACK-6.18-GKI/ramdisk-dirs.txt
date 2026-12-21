@@ -1,0 +1,7 @@
+debug_ramdisk
+dev
+metadata
+mnt
+proc
+second_stage_resources
+sys
