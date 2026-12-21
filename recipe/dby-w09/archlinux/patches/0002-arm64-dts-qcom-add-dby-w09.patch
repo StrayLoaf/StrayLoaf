@@ -28,7 +28,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
  						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 --- /dev/null
 +++ b/arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dts
-@@ -0,0 +1,1690 @@
+@@ -0,0 +1,1711 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Huawei MatePad 11 2021 (DBY-W09), Qualcomm SM8250 (kona).
@@ -95,6 +95,17 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		/* 动态帧率切换数据区 */
 +		dfps_data_mem: memory@9e300000 {
 +			reg = <0x0 0x9e300000 0x0 0x100000>;
++			no-map;
++		};
++
++		/* 原厂 HarmonyOS DTB 保留的故障转储与启动失败记录区 */
++		rainbow_mem: memory@b0000000 {
++			reg = <0x0 0xb0000000 0x0 0x400000>;
++			no-map;
++		};
++
++		bootfail_mem: memory@b0400000 {
++			reg = <0x0 0xb0400000 0x0 0x1000>;
 +			no-map;
 +		};
 +
@@ -1718,4 +1729,14 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		flash-max-microamp = <1500000>;
 +		flash-max-timeout-us = <1280000>;
 +	};
++};
++
++/*
++ * fastrpc_init_reserved_mem() 在 ADSP probe 时直接调用 qcom_scm_assign_mem()
++ * 将 adsp-rpc-remote-heap 移交 ADSP 独享，未经过 CMA 分配。移除上游
++ * sm8250.dtsi 的 reusable 并改为 no-map，避免 ZONE_DMA 分配到受 XPU 保护的页面。
++ */
++&adsp_rpc_remote_heap_mem {
++	/delete-property/ reusable;
++	no-map;
 +};
