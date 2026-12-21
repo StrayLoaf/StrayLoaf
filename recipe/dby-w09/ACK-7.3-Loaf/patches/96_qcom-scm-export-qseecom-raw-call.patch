@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff -ruN a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
+--- a/drivers/firmware/qcom/qcom_scm.c	2026-12-22 22:05:41.923174363 +0800
++++ b/drivers/firmware/qcom/qcom_scm.c	2026-12-22 22:06:14.103630835 +0800
+@@ -28,6 +28,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/reset-controller.h>
+ #include <linux/sizes.h>
++#include <linux/string.h>
+ #include <linux/types.h>
+ 
+ #include "qcom_scm.h"
+@@ -2098,6 +2099,55 @@
+ #endif /* CONFIG_QCOM_QSEECOM */
+ 
+ /**
++ * qcom_scm_qseecom_call_raw() - Perform a raw QSEECOM SCM call.
++ * @owner:   TZ owner of the call.
++ * @svc:     TZ service of the call.
++ * @cmd:     Command within the service.
++ * @arginfo: Argument type metadata.
++ * @args:    Argument values, up to 10 entries.
++ * @nr_args: Number of entries in @args.
++ * @result:  Where the TA result is stored.
++ * @resp_type: Where the response type is stored.
++ * @data:    Where the response data is stored.
++ *
++ * Routes through qcom_scm_call(), so SMC conventions, wait queues, extended
++ * arguments and error remapping follow the upstream path. The response is
++ * returned verbatim, which lets callers distinguish incomplete and
++ * blocked-on-listener results.
++ *
++ * Return: Zero on success, negative errno on failure.
++ */
++int qcom_scm_qseecom_call_raw(u32 owner, u32 svc, u32 cmd, u32 arginfo,
++			      const u64 *args, size_t nr_args,
++			      u64 *result, u64 *resp_type, u64 *data)
++{
++	struct qcom_scm_desc desc = {};
++	struct qcom_scm_res res = {};
++	int status;
++
++	if (nr_args > ARRAY_SIZE(desc.args))
++		return -EINVAL;
++
++	desc.owner = owner;
++	desc.svc = svc;
++	desc.cmd = cmd;
++	desc.arginfo = arginfo;
++	if (nr_args)
++		memcpy(desc.args, args, nr_args * sizeof(*args));
++
++	status = qcom_scm_call(__scm->dev, &desc, &res);
++	if (result)
++		*result = res.result[0];
++	if (resp_type)
++		*resp_type = res.result[1];
++	if (data)
++		*data = res.result[2];
++
++	return status;
++}
++EXPORT_SYMBOL_GPL(qcom_scm_qseecom_call_raw);
++
++/**
+  * qcom_scm_qtee_invoke_smc() - Invoke a QTEE object.
+  * @inbuf: start address of memory area used for inbound buffer.
+  * @inbuf_size: size of the memory area used for inbound buffer.
+diff -ruN a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
+--- a/include/linux/firmware/qcom/qcom_scm.h	2026-12-22 22:05:41.927174421 +0800
++++ b/include/linux/firmware/qcom/qcom_scm.h	2026-12-22 22:06:14.107630891 +0800
+@@ -175,6 +175,14 @@
+ 
+ #endif /* CONFIG_QCOM_QSEECOM */
+ 
++#ifndef QCOM_SCM_QSEECOM_CALL_RAW
++#define QCOM_SCM_QSEECOM_CALL_RAW 1
++#endif
++
++int qcom_scm_qseecom_call_raw(u32 owner, u32 svc, u32 cmd, u32 arginfo,
++			      const u64 *args, size_t nr_args,
++			      u64 *result, u64 *resp_type, u64 *data);
++
+ int qcom_scm_qtee_invoke_smc(phys_addr_t inbuf, size_t inbuf_size,
+ 			     phys_addr_t outbuf, size_t outbuf_size,
+ 			     u64 *result, u64 *response_type);

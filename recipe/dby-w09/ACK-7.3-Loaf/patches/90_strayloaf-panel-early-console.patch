@@ -1,0 +1,455 @@
+# SPDX-License-Identifier: GPL-2.0-only
+diff --git a/arch/arm64/include/asm/strayloaf-panel.h b/arch/arm64/include/asm/strayloaf-panel.h
+new file mode 100644
+index 000000000..5e0ab67b1
+--- /dev/null
++++ b/arch/arm64/include/asm/strayloaf-panel.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef __ASM_STRAYLOAF_PANEL_H
++#define __ASM_STRAYLOAF_PANEL_H
++
++/* 引导早期的面板通道与记号，实现在 arch/arm64/kernel/strayloaf-panel.c，仅用于诊断 */
++void strayloaf_panel_mark(unsigned int step);
++void strayloaf_panel_start(void);
++
++#endif /* __ASM_STRAYLOAF_PANEL_H */
+diff --git a/arch/arm64/include/asm/fixmap.h b/arch/arm64/include/asm/fixmap.h
+index 635a43c4e..17febfda9 100644
+--- a/arch/arm64/include/asm/fixmap.h
++++ b/arch/arm64/include/asm/fixmap.h
+@@ -23,6 +23,8 @@
+ #include <asm/page.h>
+ #include <asm/pgtable-prot.h>
+ 
++#define STRAYLOAF_PANEL_WINDOW_PAGES	26
++
+ /*
+  * Here we define all the compile-time 'special' virtual
+  * addresses. The point is to have a constant address at
+@@ -48,6 +50,14 @@ enum fixed_addresses {
+ 	FIX_EARLYCON_MEM_BASE,
+ 	FIX_TEXT_POKE0,
+ 
++	/*
++	 * 引导早期的面板通道（arch/arm64/kernel/strayloaf-panel.c）把一行文字的扫描线按页
++	 * 铺在这里：VGA8x16 的一行是 100 KiB，加上页内偏移要 26 页。永久槽位，
++	 * early_ioremap_reset() 与 init 段释放之后照样可用。
++	 */
++	FIX_STRAYLOAF_PANEL_END,
++	FIX_STRAYLOAF_PANEL = FIX_STRAYLOAF_PANEL_END + STRAYLOAF_PANEL_WINDOW_PAGES - 1,
++
+ #ifdef CONFIG_KVM
+ 	/* One slot per CPU, mapping the guest's VNCR page at EL2. */
+ 	FIX_VNCR_END,
+diff --git a/arch/arm64/kernel/Makefile b/arch/arm64/kernel/Makefile
+index 76f32e424..95b756eda 100644
+--- a/arch/arm64/kernel/Makefile
++++ b/arch/arm64/kernel/Makefile
+@@ -34,7 +34,7 @@ obj-y			:= debug-monitors.o entry.o irq.o fpsimd.o		\
+ 			   cpufeature.o alternative.o cacheinfo.o		\
+ 			   smp.o smp_spin_table.o topology.o smccc-call.o	\
+ 			   syscall.o proton-pack.o idle.o patching.o pi/	\
+-			   rsi.o jump_label.o
++			   rsi.o jump_label.o strayloaf-panel.o
+ 
+ obj-$(CONFIG_COMPAT)			+= sys32.o signal32.o			\
+ 					   sys_compat.o
+diff --git a/arch/arm64/kernel/strayloaf-panel.c b/arch/arm64/kernel/strayloaf-panel.c
+new file mode 100644
+index 000000000..cd0de0374
+--- /dev/null
++++ b/arch/arm64/kernel/strayloaf-panel.c
+@@ -0,0 +1,307 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * DBY-W09 引导早期的面板通道，仅用于诊断。
++ *
++ * setup_arch() 期间能用的输出只有帧缓冲：GKI 关掉了 VT 与 fbcon，面板属于 DRM 的
++ * msm 驱动，而它是模块；这块板子又没有引出串口。这条 console 在 early_ioremap_init()
++ * 之后、setup_machine_fdt() 之前注册，setup_arch() 余下的日志与 panic 正文都落到面板上。
++ *
++ * 帧缓冲几何取 EDK2 的 PcdMipiFrameBufferAddress 与设备树 /chosen/framebuffer 两处
++ * 一致的值：0x9c000000、1600x2560、每行 6400 字节、a8r8g8b8。字体用内建的 VGA8x16，
++ * 屏幕因此排下 200 列；最下面 64 像素留给标记块，可写的文本行是 156 行。
++ *
++ * 寻址方式：一行文字是 16 条扫描线、100 KiB。本文件在 fixmap 里占了一组永久槽位
++ * （FIX_STRAYLOAF_PANEL，见 arch/arm64/include/asm/fixmap.h），每次换行把这一行按页铺进去，
++ * 绘制完 dcache_clean_poc() 把脏行写回内存。不走 early_ioremap() 的原因有两条：
++ *
++ *   - 线性映射盖不到帧缓冲。EFI 的内存图把它列为 Reserved，efi_init() 会先
++ *     memblock_remove(0, PHYS_ADDR_MAX) 再只按 EFI 的可用内存重建，于是它不在
++ *     memblock.memory 里；map_mem() 只为 memblock.memory 里的区间建线性映射，
++ *     __va() 因此落在未映射的地址上，写一下就同步异常。
++ *   - early_ioremap() 在 system_state 进入 RUNNING 之后会 WARN，而 WARN 又要走
++ *     console，这条路径会自己咬自己。
++ *
++ * 永久槽位与 early_ioremap() 的临时槽位互不重叠，early_ioremap_reset() 之后照样可用，
++ * init 段释放之后也照样可用（__set_fixmap() 住在 .text），因此 initcall 阶段的 panic
++ * 同样能读到。
++ *
++ * 显示控制器不参与 cache 一致性，画完必须 dcache_clean_poc()，否则面板停在 SimpleInit
++ * 留下的画面上。
++ *
++ * 记号的用途：head.S 在打开 MMU 之前就往面板写一条洋红，那是「内核代码确实执行过」的
++ * 唯一证据；内核若死在 setup_arch() 的前几条语句里，面板上只有它，没有文本。
++ */
++
++#include <linux/console.h>
++#include <linux/font.h>
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/math.h>
++#include <linux/string.h>
++#include <linux/types.h>
++
++#include <asm/cacheflush.h>
++#include <asm/strayloaf-panel.h>
++#include <asm/fixmap.h>
++#include <asm/memory.h>
++#include <asm/tlbflush.h>
++
++#define STRAYLOAF_PANEL_BASE		0x9c000000UL
++#define STRAYLOAF_PANEL_WIDTH		1600U
++#define STRAYLOAF_PANEL_HEIGHT	2560U
++/* a8r8g8b8，每像素 4 字节；小端下 32 位字按 B、G、R、A 逐字节落内存 */
++#define STRAYLOAF_PANEL_STRIDE	(STRAYLOAF_PANEL_WIDTH * 4U)
++#define STRAYLOAF_PANEL_FG		0xffffffffU
++#define STRAYLOAF_PANEL_BG		0xff000000U
++
++/* 最下面 64 像素留给标记块，文本不画到这里 */
++#define STRAYLOAF_PANEL_MARK_Y	(STRAYLOAF_PANEL_HEIGHT - 64U)
++#define STRAYLOAF_PANEL_MARK_W	128U
++#define STRAYLOAF_PANEL_MARK_H	16U
++
++static const struct font_desc *strayloaf_font;
++static u32 strayloaf_pitch;		/* 字模每行的字节数 */
++static u32 strayloaf_cols;
++static u32 strayloaf_rows;
++static u32 strayloaf_col;
++static u32 strayloaf_row;
++
++/* 当前文本行铺在 fixmap 里的窗口，以及它是哪一行 */
++static void *strayloaf_span;
++static u32 strayloaf_span_row = ~0U;
++
++static u32 strayloaf_text_bytes(void)
++{
++	return strayloaf_font->height * STRAYLOAF_PANEL_STRIDE;
++}
++
++/*
++ * 把 [pa, pa + bytes) 按页铺进本文件占的那组永久槽位，返回带页内偏移的指针。
++ * 行起点不对齐，所以一行的窗口最坏要 STRAYLOAF_PANEL_WINDOW_PAGES 页。
++ */
++static void *strayloaf_map_window(phys_addr_t pa, u32 bytes)
++{
++	unsigned long vstart = __fix_to_virt(FIX_STRAYLOAF_PANEL);
++	phys_addr_t base = pa & PAGE_MASK;
++	u32 pages = DIV_ROUND_UP(offset_in_page(pa) + bytes, PAGE_SIZE);
++	u32 i;
++
++	if (pages > STRAYLOAF_PANEL_WINDOW_PAGES)
++		return NULL;
++
++	/*
++	 * 槽位会被下一行复用，先写 PTE 再刷 TLB：残留的旧表项在这之后失效，
++	 * 之后的访问一律走新映射。
++	 */
++	for (i = 0; i < pages; i++)
++		__set_fixmap(FIX_STRAYLOAF_PANEL - i, base + (phys_addr_t)i * PAGE_SIZE,
++			     FIXMAP_PAGE_NORMAL);
++	flush_tlb_kernel_range(vstart, vstart + (unsigned long)pages * PAGE_SIZE);
++
++	return (void *)(vstart + offset_in_page(pa));
++}
++
++static void strayloaf_span_put(void)
++{
++	strayloaf_span = NULL;
++	strayloaf_span_row = ~0U;
++}
++
++static void *strayloaf_span_get(u32 row)
++{
++	phys_addr_t pa = STRAYLOAF_PANEL_BASE + (phys_addr_t)row * strayloaf_text_bytes();
++
++	if (strayloaf_span_row == row)
++		return strayloaf_span;
++
++	strayloaf_span = strayloaf_map_window(pa, strayloaf_text_bytes());
++	strayloaf_span_row = strayloaf_span ? row : ~0U;
++
++	return strayloaf_span;
++}
++
++/* 只清本字符占的那一格：清洗按 cache line 计，清整行是 1600 倍的开销 */
++static void strayloaf_cell_clean(void *base, u32 col)
++{
++	unsigned long cell = (unsigned long)base + col * strayloaf_font->width * 4U;
++	u32 gy;
++
++	for (gy = 0; gy < strayloaf_font->height; gy++)
++		dcache_clean_poc(cell + gy * STRAYLOAF_PANEL_STRIDE,
++				 cell + gy * STRAYLOAF_PANEL_STRIDE + strayloaf_font->width * 4U);
++}
++
++static void strayloaf_glyph(u8 ch)
++{
++	const u8 *glyph = strayloaf_font->data +
++			  (size_t)ch * strayloaf_font->height * strayloaf_pitch;
++	u32 gy, gx;
++	void *base;
++
++	base = strayloaf_span_get(strayloaf_row);
++	if (!base)
++		return;
++
++	for (gy = 0; gy < strayloaf_font->height; gy++) {
++		u32 *dst = (u32 *)((char *)base + gy * STRAYLOAF_PANEL_STRIDE) +
++			   strayloaf_col * strayloaf_font->width;
++		u8 bits = glyph[gy * strayloaf_pitch];
++
++		for (gx = 0; gx < strayloaf_font->width; gx++)
++			dst[gx] = (bits & (0x80 >> gx)) ? STRAYLOAF_PANEL_FG : STRAYLOAF_PANEL_BG;
++	}
++
++	strayloaf_cell_clean(base, strayloaf_col);
++}
++
++/* 整行填背景色：换行时把上一轮的长行尾巴擦掉 */
++static void strayloaf_row_fill(u32 row, u32 from_col, u32 color)
++{
++	void *base;
++	u32 gy, x;
++
++	if (from_col >= strayloaf_cols)
++		return;
++
++	base = strayloaf_span_get(row);
++	if (!base)
++		return;
++
++	for (gy = 0; gy < strayloaf_font->height; gy++) {
++		u32 *dst = (u32 *)((char *)base + gy * STRAYLOAF_PANEL_STRIDE);
++
++		for (x = from_col * strayloaf_font->width; x < STRAYLOAF_PANEL_WIDTH; x++)
++			dst[x] = color;
++	}
++
++	dcache_clean_poc((unsigned long)base, (unsigned long)base + strayloaf_text_bytes());
++}
++
++static void strayloaf_newline(void)
++{
++	strayloaf_row_fill(strayloaf_row, strayloaf_col, STRAYLOAF_PANEL_BG);
++	strayloaf_col = 0;
++	strayloaf_row = (strayloaf_row + 1) % strayloaf_rows;
++	strayloaf_span_put();
++}
++
++static void strayloaf_putc(u8 ch)
++{
++	if (strayloaf_col >= strayloaf_cols)
++		strayloaf_newline();
++
++	strayloaf_glyph(ch);
++
++	if (++strayloaf_col >= strayloaf_cols)
++		strayloaf_newline();
++}
++
++static void strayloaf_write(struct console *con, const char *s, unsigned int count)
++{
++	unsigned int i;
++
++	if (!strayloaf_font || !strayloaf_cols || !strayloaf_rows)
++		return;
++
++	for (i = 0; i < count; i++) {
++		u8 ch = s[i];
++
++		switch (ch) {
++		case '\n':
++			strayloaf_newline();
++			break;
++		case '\r':
++			strayloaf_col = 0;
++			break;
++		case '\t':
++			do {
++				strayloaf_putc(' ');
++			} while (strayloaf_col % 8);
++			break;
++		default:
++			if (ch >= 0x20 && ch < 0x7f)
++				strayloaf_putc(ch);
++			break;
++		}
++	}
++
++	strayloaf_span_put();
++}
++
++static struct console strayloaf_console = {
++	.name = "strayloafpanel",
++	.write = strayloaf_write,
++	.flags = CON_PRINTBUFFER,
++	.index = -1,
++};
++
++/*
++ * 记号的八种颜色，按下标取。小端 32 位字按 B、G、R、A 落内存，因此 0x00ff0000 是红、
++ * 0x000000ff 是蓝。
++ */
++static const u32 strayloaf_mark_color[] = {
++	0x00ff00ffU,	/* 洋红 */
++	0x0000ffffU,	/* 青 */
++	0x00ff0000U,	/* 红 */
++	0x0000ff00U,	/* 绿 */
++	0x00ffff00U,	/* 黄 */
++	0x000000ffU,	/* 蓝 */
++	0x00ffffffU,	/* 白 */
++	0x00808080U,	/* 灰 */
++};
++
++void __init strayloaf_panel_mark(unsigned int step)
++{
++	phys_addr_t top = STRAYLOAF_PANEL_BASE +
++			  (phys_addr_t)(STRAYLOAF_PANEL_MARK_Y + step * STRAYLOAF_PANEL_MARK_H) *
++				  STRAYLOAF_PANEL_STRIDE +
++			  (STRAYLOAF_PANEL_WIDTH - STRAYLOAF_PANEL_MARK_W) * 4U;
++	u32 color = strayloaf_mark_color[step % ARRAY_SIZE(strayloaf_mark_color)];
++	u32 len = STRAYLOAF_PANEL_MARK_W * 4U;
++	u32 y, x;
++
++	for (y = 0; y < STRAYLOAF_PANEL_MARK_H; y++) {
++		phys_addr_t pa = top + (phys_addr_t)y * STRAYLOAF_PANEL_STRIDE;
++		u32 *pixels = strayloaf_map_window(pa, len);
++
++		if (!pixels)
++			return;
++
++		for (x = 0; x < STRAYLOAF_PANEL_MARK_W; x++)
++			pixels[x] = color;
++
++		dcache_clean_poc((unsigned long)pixels, (unsigned long)pixels + len);
++	}
++}
++
++void __init strayloaf_panel_start(void)
++{
++	static const char banner[] =
++		"strayloafpanel: early console active (8x16, 200 cols)\n";
++	u32 row;
++
++	strayloaf_font = find_font("VGA8x16");
++	if (!strayloaf_font)
++		strayloaf_font = get_default_font(STRAYLOAF_PANEL_WIDTH, STRAYLOAF_PANEL_HEIGHT, NULL, NULL);
++	if (!strayloaf_font)
++		return;
++
++	/* 一行的窗口按 STRAYLOAF_PANEL_WINDOW_PAGES 页预留，字高变大就装不下了 */
++	if (DIV_ROUND_UP(strayloaf_text_bytes() + PAGE_SIZE, PAGE_SIZE) > STRAYLOAF_PANEL_WINDOW_PAGES)
++		return;
++
++	strayloaf_pitch = DIV_ROUND_UP(strayloaf_font->width, 8);
++	strayloaf_cols = STRAYLOAF_PANEL_WIDTH / strayloaf_font->width;
++	strayloaf_rows = STRAYLOAF_PANEL_MARK_Y / strayloaf_font->height;
++
++	for (row = 0; row < strayloaf_rows; row++) {
++		strayloaf_row = row;
++		strayloaf_row_fill(row, 0, STRAYLOAF_PANEL_BG);
++	}
++	strayloaf_row = 0;
++	strayloaf_col = 0;
++
++	strayloaf_write(&strayloaf_console, banner, sizeof(banner) - 1);
++
++	register_console(&strayloaf_console);
++}
+diff --git a/arch/arm64/kernel/head.S b/arch/arm64/kernel/head.S
+index 27a19e1a0..a9f897414 100644
+--- a/arch/arm64/kernel/head.S
++++ b/arch/arm64/kernel/head.S
+@@ -83,6 +83,20 @@
+ 	 *  x21        primary_entry() .. start_kernel()        FDT pointer passed at boot in x0
+ 	 */
+ SYM_CODE_START(primary_entry)
++	/*
++	 * 诊断：此处 MMU 与 D-cache 都还关着，按物理地址在面板右下角画一块洋红，
++	 * 当作「内核代码已经执行」的证据。帧缓冲地址取 EDK2 的
++	 * PcdMipiFrameBufferAddress，与设备树 /chosen/framebuffer 是同一段。
++	 * 只碰 x4 到 x6，x0 到 x3 留给 preserve_boot_args()。
++	 */
++	movz	x4, #0x9cf3, lsl #16		// 0x9c000000 + (2496 * 6400 + 1472 * 4)
++	movk	x4, #0xd700
++	mov	w5, #64			// 128 像素宽，每像素 4 字节
++	mov	w6, #0x00ff00ff		// 洋红
++1:	stp	w6, w6, [x4], #8
++	subs	w5, w5, #1
++	b.ne	1b
++
+ 	bl	record_mmu_state
+ 	bl	preserve_boot_args
+ 
+diff --git a/arch/arm64/kernel/setup.c b/arch/arm64/kernel/setup.c
+index 56e69b249..2853a5fb5 100644
+--- a/arch/arm64/kernel/setup.c
++++ b/arch/arm64/kernel/setup.c
+@@ -38,6 +38,7 @@
+ #include <asm/cpu.h>
+ #include <asm/cputype.h>
+ #include <asm/daifflags.h>
++#include <asm/strayloaf-panel.h>
+ #include <asm/elf.h>
+ #include <asm/cpufeature.h>
+ #include <asm/cpu_ops.h>
+@@ -290,6 +291,13 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 	early_fixmap_init();
+ 	early_ioremap_init();
+ 
++	/*
++	 * 诊断：面板通道在 setup_machine_fdt() 之前接上，setup_arch() 余下的日志与
++	 * panic 正文都能在屏幕上读到。记号画在文本区之外，清理与换行不会覆盖它。
++	 */
++	strayloaf_panel_mark(1);
++	strayloaf_panel_start();
++
+ 	setup_machine_fdt(__fdt_pointer);
+ 
+ 	/*
+@@ -332,8 +340,13 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 
+ 	arm64_memblock_init();
+ 
++	pr_emerg("strayloaf: arm64_memblock_init done\n");
++
+ 	paging_init();
+ 
++	strayloaf_panel_mark(2);
++	pr_emerg("strayloaf: paging_init done\n");
++
+ 	acpi_table_upgrade();
+ 
+ 	/* Parse the ACPI tables for possible boot-time configuration */
+@@ -348,6 +361,9 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 
+ 	request_standard_resources();
+ 
++	strayloaf_panel_mark(3);
++	pr_emerg("strayloaf: resources done\n");
++
+ 	early_ioremap_reset();
+ 
+ 	if (acpi_disabled)
+@@ -361,6 +377,9 @@ void __init __no_sanitize_address setup_arch(char **cmdline_p)
+ 	smp_init_cpus();
+ 	smp_build_mpidr_hash();
+ 
++	strayloaf_panel_mark(4);
++	pr_emerg("strayloaf: setup_arch done\n");
++
+ #ifdef CONFIG_ARM64_SW_TTBR0_PAN
+ 	/*
+ 	 * Make sure init_thread_info.ttbr0 always generates translation

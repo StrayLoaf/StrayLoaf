@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+90_strayloaf-panel-early-console.patch    # kind: diag
+95_strayloaf-rawlogdump.patch    # kind: diag
+96_qcom-scm-export-qseecom-raw-call.patch    # kind: driver-patch
