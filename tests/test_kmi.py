@@ -63,3 +63,12 @@ def test_符号表缺失时指明路径(tmp_path: Path) -> None:
     with pytest.raises(RecipeError) as caught:
         kmi.check(tmp_path, ["gki/aarch64/symbols/base"])
     assert "gki/aarch64/symbols/base" in str(caught.value)
+
+
+def test_kmi_exports_补充镜像外模块导出(tmp_path: Path) -> None:
+    write(tmp_path, "gki-kmi/qcom", "[abi_symbol_list]\nmodule_layout\nextra_sym\n")
+    write(tmp_path, "Module.symvers", "0x1\tmodule_layout\tvmlinux\tEXPORT_SYMBOL\t\n")
+    write(tmp_path, "kmi.exports", "module_layout\nextra_sym\n")
+    result = kmi.check(tmp_path, ["gki-kmi/qcom"])
+    assert result["missing"] == 0
+    assert result["exported"] == 2

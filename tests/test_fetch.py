@@ -179,7 +179,6 @@ def make_repo_with_submodule(root: Path) -> Path:
 
 def test_git_来源带子模组时一并检出(tmp_path: Path, capsys, monkeypatch) -> None:
     """submodules 为真时递归初始化，已就位的树不再重复拉取。"""
-    # 子模组地址是本地路径，git 默认拦 file 传输；放开到本用例的 git 子进程
     monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
     repo = make_repo_with_submodule(tmp_path)
     recipe(
@@ -449,7 +448,6 @@ inputs:
 """,
     )
     assert fetch(tmp_path) == 0
-    # 模拟中断：目标树只剩一部分，暂存目录留着
     (tmp_path / "ingredient/uboot/1.0/version.txt").unlink()
     staging = tmp_path / "ingredient/.unpack-ingredient-uboot-1.0"
     write(staging, "version.txt", "half\n")
@@ -804,3 +802,84 @@ inputs:
     )
     assert fetch(tmp_path) == 1
     assert "local 来源缺失" in capsys.readouterr().err
+
+
+def test_prebuilt_来源逐项校验并解包(tmp_path: Path, capsys) -> None:
+    """GKI 产物按 artifacts 清单下载到缓存、校验 SHA256，并把两份归档展开到约定目录。"""
+    upstream = tmp_path / "repos" / "gki"
+    upstream.mkdir(parents=True)
+    (upstream / "Image").write_bytes(b"image-bytes")
+    (upstream / "vmlinux.symvers").write_bytes(b"0x1\tsym\tvmlinux\tEXPORT_SYMBOL\t\n")
+
+    headers_tar = upstream / "kernel-headers.tar.gz"
+    autoconf = tmp_path / "headers-src" / "kernel-headers" / "include/generated/autoconf.h"
+    autoconf.parent.mkdir(parents=True)
+    autoconf.write_text("#define CONFIG_MODULES 1\n", encoding="utf-8")
+    with tarfile.open(headers_tar, "w:gz") as bundle:
+        bundle.add(
+            tmp_path / "headers-src" / "kernel-headers",
+            arcname="kernel-headers",
+        )
+    dlkm_tar = upstream / "system_dlkm_staging_archive.tar.gz"
+    module = tmp_path / "dlkm-src" / "flatten/lib/modules/demo.ko"
+    module.parent.mkdir(parents=True)
+    module.write_bytes(b"ko")
+    with tarfile.open(dlkm_tar, "w:gz") as bundle:
+        bundle.add(tmp_path / "dlkm-src" / "flatten", arcname="flatten")
+
+    hashes = {
+        name: hashlib.sha256((upstream / name).read_bytes()).hexdigest()
+        for name in (
+            "Image",
+            "vmlinux.symvers",
+            "kernel-headers.tar.gz",
+            "system_dlkm_staging_archive.tar.gz",
+        )
+    }
+    artifacts = "\n".join(f"        {name}: {digest}" for name, digest in hashes.items())
+    recipe(
+        tmp_path,
+        f"""hardware: {{kernel_flavor: gki, libc: bionic}}
+inputs:
+  ingredient:
+    kernel:
+      version: "1.0"
+      source: prebuilt
+      url: file://{upstream}
+      artifacts:
+{artifacts}
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 0
+    target = tmp_path / "ingredient/kernel/1.0"
+    assert (target / "Image").read_bytes() == b"image-bytes"
+    assert (target / "headers/include/generated/autoconf.h").is_file()
+    assert (target / "system_dlkm/flatten/lib/modules/demo.ko").is_file()
+    assert not (target / "kernel-headers.tar.gz").exists()
+
+    assert fetch(tmp_path) == 0
+    assert "prebuilt 就绪" in capsys.readouterr().out
+
+
+def test_prebuilt_哈希不符时终止(tmp_path: Path, capsys) -> None:
+    upstream = tmp_path / "repos" / "gki"
+    upstream.mkdir(parents=True)
+    (upstream / "Image").write_bytes(b"changed")
+    recipe(
+        tmp_path,
+        f"""hardware: {{kernel_flavor: gki, libc: bionic}}
+inputs:
+  ingredient:
+    kernel:
+      version: "1.0"
+      source: prebuilt
+      url: file://{upstream}
+      artifacts:
+        Image: {"0" * 64}
+  pantry: []
+""",
+    )
+    assert fetch(tmp_path) == 1
+    assert "哈希不符" in capsys.readouterr().err
+    assert not (tmp_path / "ingredient/kernel/1.0").exists()
