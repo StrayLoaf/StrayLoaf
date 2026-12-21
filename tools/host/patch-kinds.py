@@ -36,7 +36,6 @@ KINDS = {
     "diag": "开发期观测",
 }
 
-# series 里补丁行的写法：文件名与行尾注释之间至少两个空格，注释里再写 kind
 PATCH_LINE = re.compile(r"^(?P<name>[^\s#]+\.patch)\s+(?P<comment>#.*)$")
 KIND_TAG = re.compile(r"kind:\s*(?P<value>[^\s#]+)")
 
@@ -91,11 +90,10 @@ def parse_series(series: Path) -> tuple[list[tuple[str, list[str]]], list[Proble
 def find_series(root: Path) -> list[Path]:
     """找出仓库里全部内核补丁的 series 文件，按路径排序。
 
-    只取配方的 `patches/` 与 `shared/patches/` 两处。`shared/patches/external/`
-    下放的是其他组件的补丁（U-Boot 一类），层次分类不适用，不参与统计。
+    只取配方的 `patches/series` 一处。`patches/external/` 下放的是其他组件的
+    补丁（U-Boot 一类），层次分类不适用，不参与统计。
     """
     found = list(root.glob("recipe/*/*/patches/series"))
-    found += list(root.glob("recipe/*/*/shared/patches/series"))
     return sorted(path for path in found if path.is_file())
 
 

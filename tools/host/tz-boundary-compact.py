@@ -14,7 +14,7 @@
 
     uv run --with shapely tools/host/tz-boundary-compact.py \
         .tmp/tz1970-2025b/combined-1970.json \
-        recipe/dby-w09/aosp16/shared/apps/timezone/assets/tzdata.bin 0.02
+        recipe/dby-w09/aosp16/service/timezone/src/assets/tzdata.bin 0.02
 
 数据源许可证为 ODbL 1.0（Open Database License），见数据源根目录的 LICENSE 与
 应用目录的 NOTICE。

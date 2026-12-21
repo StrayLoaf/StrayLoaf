@@ -15,11 +15,9 @@ import argparse
 import re
 import sys
 
-# 类只写自己独有的许可，共用许可来自 (common ...) 与 (classcommon 类 共用块)
 COMMON = re.compile(r"^\(common (\w+) \(([^)]*)\)\)", re.MULTILINE)
 CLASS = re.compile(r"^\(class (\w+) \(([^)]*)\)\)", re.MULTILINE)
 CLASSCOMMON = re.compile(r"^\(classcommon (\w+) (\w+)\)", re.MULTILINE)
-# 一条 allow 语句里的「类 + 许可表」；CIL 的语句在本策略里逐行书写
 USED = re.compile(r"\((allow|auditallow|dontaudit|neverallow)\s+[^\n]*?\((\w+) \(([^)]*)\)\)")
 
 
@@ -67,6 +65,16 @@ def main():
     parser.add_argument("--platform", required=True, help="平台策略 plat_sepolicy.cil")
     parser.add_argument("--vendor", required=True, help="vendor 侧策略 vendor_sepolicy.cil")
     parser.add_argument(
+        "--vendor-modules",
+        action="append",
+        default=[],
+        metavar="<dir>",
+        help=(
+            "配方模块根目录（modules/、hal/ 或 service/）；"
+            "按模块名合并 selinux/vendor_sepolicy.cil，可重复，后者覆盖前者"
+        ),
+    )
+    parser.add_argument(
         "--allow-missing",
         action="append",
         default=[],
@@ -87,6 +95,25 @@ def main():
     classes = declared_perms(args.platform)
     with open(args.vendor, encoding="utf-8", errors="replace") as handle:
         lines = handle.readlines()
+    if args.vendor_modules:
+        from pathlib import Path
+
+        chosen: dict[str, Path] = {}
+        for directory in map(Path, args.vendor_modules):
+            if not directory.is_dir():
+                print(f"模块目录不存在: {directory}", file=sys.stderr)
+                return 1
+            for path in directory.glob("*/selinux/vendor_sepolicy.cil"):
+                if path.is_file():
+                    chosen[path.parent.parent.name] = path
+        for name in sorted(chosen):
+            path = chosen[name]
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                fragment = handle.readlines()
+            lines.append(f"; 模块 {name} 伴随材料\n")
+            lines.extend(fragment)
+            if fragment and not fragment[-1].endswith("\n"):
+                lines.append("\n")
     used = used_perms(lines)
     missing = {(cls, perm) for cls, perm in used if cls not in classes or perm not in classes[cls]}
     fatal = sorted(missing - allowed)
