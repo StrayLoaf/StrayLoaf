@@ -1,5 +1,4 @@
 #!/bin/sh
-# StrayLoaf 平板设置命令行入口，供桌面快捷方式与脚本调用。
 set -eu
 
 usage() {

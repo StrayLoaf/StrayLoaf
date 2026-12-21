@@ -1,5 +1,3 @@
-// 平板设置内容主体。独立应用与系统设置的 KCM 共用本文件，
-// 状态读写统一走 loaf-tabletd 的 org.loaf.Tablet1 接口。
 import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigamiaddons.formcard as FormCard
@@ -8,42 +6,28 @@ import org.kde.plasma.workspace.dbus as DBus
 ColumnLayout {
     id: view
 
-    // 后端返回的显示状态，字段见 loaf-tabletd 的 GetState。
     property var state: ({})
-    // 命令执行期间暂停轮询，避免开关被旧状态覆盖。
     property bool busy: false
-    // 程序化设置开关时抑制 onToggled 回环。
     property bool syncing: false
     property string statusText: ""
-    // 组合键绑定，字段见 loaf-tabletd 的 GetKeyBindings。
     property var keyBindings: ({ comboVolumeDown: "", comboVolumeUp: "" })
-    // 程序化设置下拉框时抑制保存回环。
     property bool keySyncing: false
-    // 自定义命令的本地草稿；切回预设后仍保留，方便再次选择。
     property string customVolumeDown: ""
     property string customVolumeUp: ""
-    // 预设命令由 loaf-tabletd 的 GetKeyBindings 返回，首次应答前使用内置值。
     property string screenshotCommand: "spectacle -b -f"
     property string powerMenuCommand: "qdbus6 org.kde.LogoutPrompt /LogoutPrompt org.kde.LogoutPrompt.promptAll"
     readonly property var keyActionLabels: ["无动作", "截屏", "电源菜单", "自定义命令"]
-    // 合盖配置，字段见 loaf-tabletd 的 GetLidSettings。
     property var lidSettings: ({ action: "suspend", delayMinutes: 5 })
-    // 程序化设置下拉框时抑制保存回环。
     property bool lidSyncing: false
     readonly property var lidActionValues: ["suspend", "screen_off", "ignore"]
     readonly property var lidActionLabels: ["熄屏并挂起", "仅熄屏", "不处理"]
     readonly property var lidDelayValues: [0, 1, 2, 5, 10, 15, 30, 60]
     readonly property var lidDelayLabels: ["立即", "1 分钟", "2 分钟", "5 分钟", "10 分钟", "15 分钟", "30 分钟", "60 分钟"]
-    // Wi-Fi 地址策略，字段见 loaf-tabletd 的 GetWifiMac。
     property var wifiMac: ({ mode: "dynamic", address: "", currentAddress: "" })
-    // 程序化设置开关与地址时抑制保存回环。
     property bool wifiSyncing: false
-    // 虚拟键盘联动，字段见 loaf-tabletd 的 GetKeyboardSettings。
     property var keyboardSettings: ({ linkage: true, present: false })
-    // 程序化设置开关时抑制保存回环。
     property bool keyboardSyncing: false
 
-    // 两种宿主都把本组件放进 ColumnLayout，需要撑满可用宽度。
     Layout.fillWidth: true
     spacing: 0
 
@@ -164,13 +148,11 @@ ColumnLayout {
     }
 
     function saveKeyBindings() {
-        // 保存期间控件被禁用会再次触发 editingFinished，忽略重入。
         if (busy) {
             return;
         }
         const downIndex = volumeDownCombo.currentIndex;
         const upIndex = volumeUpCombo.currentIndex;
-        // 选中自定义命令但尚未输入时保留原有绑定，另一侧的修改照常保存。
         const down = downIndex === 3 && !customVolumeDown
             ? (keyBindings.comboVolumeDown || "")
             : keyActionCommand(downIndex, customVolumeDown);
@@ -257,7 +239,6 @@ ColumnLayout {
     }
 
     function toggleWifiMac(enabled) {
-        // 首次启用固定地址时用当前地址作为草稿，用户可直接修改。
         if (enabled && !fixedMacField.text) {
             fixedMacField.text = wifiMac.currentAddress || "";
         }

@@ -15,8 +15,6 @@ import os
 import sys
 from pathlib import Path
 
-# 环境光（lux）到亮度设定的映射。KWin 把设定值线性写入背光的感知亮度
-# 接口，35~150 lux 区间的斜率约 0.12%/lux，远低于学习曲线的量级。
 CURVE = [
     (0, 0.10),
     (1, 0.12),

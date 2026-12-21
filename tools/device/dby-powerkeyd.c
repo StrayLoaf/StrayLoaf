@@ -1,28 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * dby-powerkeyd —— DBY-W09 电源键与音量键手势策略。
- *
- * 短按电源键：屏幕点亮时锁定会话并熄屏，屏幕关闭时点亮屏幕。
- * 按住电源键 2.5 秒：点亮屏幕并弹出 KDE 离开对话框（注销、重启、关机、
- *   睡眠）；继续按住到 7 秒执行强制重启。
- * 电源键与音量键组合：执行平板设置中绑定的命令，默认电源+音量下截屏。
- *
- * systemd-logind 的长按判定固定为 5 秒，短按动作在松手时立即执行，
- * 本机需要更细的手势划分，因此由本进程独占三颗按键的输入设备
- * （EVIOCGRAB），自行计时与分发。
- *
- * 音量键被独占后桌面接收不到音量事件，未命中组合键的按键经 uinput 虚拟
- * 设备转发，KWin 的音量快捷键与 OSD 保持原行为。转发前留出 60 ms 宽限，
- * 覆盖两指同时按下时事件先后到达的情况。
- *
- * 关闭与点亮屏幕交给 KWin：内核 sysfs 的 dpms 属性只读，DPMS 由合成器
- * 通过私有 Wayland 协议控制，kscreen-doctor 是命令行入口。按键被独占后
- * KWin 接收不到电源键事件，唤醒由本进程完成。
- *
- * 组合键与离开对话框通过会话总线调用桌面服务。以会话用户身份执行命令
- * 前切换到该用户，并设置 XDG_RUNTIME_DIR、WAYLAND_DISPLAY、
- * DBUS_SESSION_BUS_ADDRESS 与 XDG_CURRENT_DESKTOP。
- */
 #define _GNU_SOURCE
 
 #include <dirent.h>
@@ -46,46 +22,32 @@
 #include <time.h>
 #include <unistd.h>
 
-/* 驱动的 input 设备名，见 drivers/input/misc/pm8941-pwrkey.c 与设备树 */
 #define POWER_KEY_NAME "pm8941_pwrkey"
 #define VOLUME_UP_KEY_NAME "gpio-keys"
 #define VOLUME_DOWN_KEY_NAME "pm8941_resin"
 
-/* 按住电源键的时长：弹出离开对话框，以及之后的强制重启 */
 #define DIALOG_DELAY_MS 2500
 #define FORCE_REBOOT_MS 7000
-/* 先按住的音量键在此时长内按下电源键，视为组合键 */
 #define COMBO_WINDOW_MS 300
-/* 音量键转发前等待的宽限，用于识别同时按下 */
 #define VOLUME_GRACE_MS 60
 
-/* 设备尚未出现时的重试间隔 */
 #define RETRY_SEC 1
-/* 外部命令的时间上限，避免合成器无响应时子进程长期占用 */
 #define COMMAND_TIMEOUT_MS 5000
-/* 自定义组合键命令的时间上限 */
 #define COMBO_TIMEOUT_MS 30000
-/* 外部命令标准输出的保存上限 */
 #define OUTPUT_MAX 4096
-/* 动作子进程尚未回收时的轮询间隔 */
 #define REAP_INTERVAL_MS 1000
-/* 同时运行的动作子进程上限 */
 #define MAX_CHILDREN 4
-/* 组合键配置路径与单行长度上限 */
 #define CONFIG_PATH "/var/lib/loaf/powerkey.conf"
 #define CONFIG_LINE_MAX 1024
 
-/* 配置文件缺失时的默认截屏命令，与 loaf-tabletd 的 PRESET_KEY_BINDINGS 一致。 */
 #define SCREENSHOT_COMMAND "spectacle -b -f"
 
-/* 图形会话：用户身份、Wayland display 名称与是否为登录界面 */
 struct session {
 	uid_t uid;
 	char wayland[256];
 	bool greeter;
 };
 
-/* 音量键状态：物理按下、等待转发、已转发、被组合键吞掉 */
 struct key {
 	int fd;
 	uint16_t code;
@@ -108,19 +70,15 @@ static struct key volume_down = {
 static struct key *volume_keys[] = { &volume_up, &volume_down };
 static int volume_key_count = sizeof(volume_keys) / sizeof(volume_keys[0]);
 
-/* uinput 虚拟设备，转发未命中组合键的音量事件 */
 static int uinput_fd = -1;
-/* 电源键手势计时器与音量键宽限计时器 */
 static int gesture_tfd = -1;
 static int grace_tfd = -1;
 
-/* 电源键手势状态 */
 static bool power_down;
 static int64_t power_down_ms;
 static bool dialog_shown;
 static bool combo_triggered;
 
-/* 动作子进程：短按动作需要串行，避免连续两次短按互相覆盖 DPMS 状态 */
 static pid_t children[MAX_CHILDREN];
 static bool children_exclusive[MAX_CHILDREN];
 
@@ -162,11 +120,6 @@ static bool device_has_key(int fd, uint16_t code)
 		  (1UL << (code % (8 * sizeof(unsigned long)))));
 }
 
-/*
- * 按设备名与目标键码查找输入设备。设备尚未出现时持续重试。同名设备可能
- * 有多个（gpio-keys 是通用名称），键码不匹配时继续查找其余设备，只在
- * 首次遇到时提示，避免守护进程因无关设备退出后反复重启。
- */
 static int open_input_device(const char *name, uint16_t code)
 {
 	bool warned = false;
@@ -225,10 +178,6 @@ static bool path_is_socket(const char *path)
 static int run_command(char *const argv[], uid_t uid, const char *wayland,
 		       int timeout_ms, char *out, size_t out_len);
 
-/*
- * 读取 loginctl 的单个属性。--value 只输出值；这里仍兼容
- * "Property=value" 形式，并去掉首尾空白。
- */
 static void strip_property_value(char *text)
 {
 	char *start = text;
@@ -284,10 +233,6 @@ static bool session_class(const char *session_id, char *out, size_t len)
 	return out[0] != '\0';
 }
 
-/*
- * 在指定用户的运行时目录中查找 Wayland 套接字，存在多个时选择编号最小的
- * display。
- */
 static bool find_wayland_in_uid(uid_t uid, struct session *s)
 {
 	char base[64];
@@ -326,7 +271,6 @@ static bool find_wayland_in_uid(uid_t uid, struct session *s)
 	return found;
 }
 
-/* logind 查询失败时的回退：扫描全部用户运行时目录，选择最小 display。 */
 static bool find_any_wayland_session(struct session *s)
 {
 	DIR *dir = opendir("/run/user");
@@ -362,11 +306,6 @@ static bool find_any_wayland_session(struct session *s)
 	return found;
 }
 
-/*
- * 读取 seat0 的活动会话对应的用户与 Wayland display。登录界面与用户会话
- * 可能同时存在，按 display 编号最小选择会落到 greeter；活动会话才能
- * 对应屏幕上正在显示的合成器。logind 查询失败时回退为扫描全部运行时目录。
- */
 static bool find_graphical_session(struct session *s)
 {
 	char session_id[64];
@@ -389,10 +328,6 @@ static bool find_graphical_session(struct session *s)
 	return find_any_wayland_session(s);
 }
 
-/*
- * 在截止时间前轮询等待子进程退出。返回 0 表示已回收，1 表示到期仍未
- * 退出，-1 表示 waitpid 出错。轮询间隔 10 ms，避免忙等。
- */
 static int wait_child(pid_t pid, int *status, int64_t deadline)
 {
 	for (;;) {
@@ -411,10 +346,6 @@ static int wait_child(pid_t pid, int *status, int64_t deadline)
 	}
 }
 
-/*
- * 读取用户主目录。logind 的用户记录没有 Home 属性，静态链接下 getpwuid
- * 依赖 NSS 模块，因此调用 getent 读取标准的 passwd 记录。
- */
 static bool find_user_home(uid_t uid, char *out, size_t len)
 {
 	char command[64];
@@ -434,7 +365,6 @@ static bool find_user_home(uid_t uid, char *out, size_t len)
 	}
 	pclose(pipe);
 
-	/* name:passwd:uid:gid:gecos:home:shell */
 	field = line;
 	for (i = 0; i < 5; i++) {
 		field = strchr(field, ':');
@@ -450,11 +380,6 @@ static bool find_user_home(uid_t uid, char *out, size_t len)
 	return true;
 }
 
-/*
- * 以指定身份执行命令并收集标准输出。uid 为 (uid_t)-1 时保持当前身份，
- * 用于以 root 调用 systemctl。返回子进程退出码；启动失败、超时或异常
- * 终止返回 -1。
- */
 static int run_command(char *const argv[], uid_t uid, const char *wayland,
 		       int timeout_ms, char *out, size_t out_len)
 {
@@ -477,10 +402,6 @@ static int run_command(char *const argv[], uid_t uid, const char *wayland,
 	if (uid != (uid_t)-1) {
 		struct stat st;
 
-		/*
-		 * 主组来自 /run/user/<uid> 的属主。静态链接下 getpwuid 依赖
-		 * 目标机的 NSS 模块，版本不一致时会失败。
-		 */
 		snprintf(runtime, sizeof(runtime), "/run/user/%u", (unsigned)uid);
 		if (stat(runtime, &st) < 0) {
 			perror(runtime);
@@ -547,7 +468,6 @@ static int run_command(char *const argv[], uid_t uid, const char *wayland,
 		int64_t remaining;
 		ssize_t n;
 
-		/* 每次 poll 只使用剩余时间，输出持续到达也受总上限约束 */
 		remaining = deadline - now_ms();
 		if (remaining <= 0) {
 			timed_out = true;
@@ -565,7 +485,6 @@ static int run_command(char *const argv[], uid_t uid, const char *wayland,
 			break;
 		}
 
-		/* 输出超过缓冲区时继续读到结尾，多余部分丢弃 */
 		n = space ? read(fds[0], out + used, space)
 			  : read(fds[0], scratch, sizeof(scratch));
 		if (n < 0) {
@@ -582,11 +501,6 @@ static int run_command(char *const argv[], uid_t uid, const char *wayland,
 
 	close(fds[0]);
 
-	/*
-	 * 读取结束后子进程可能仍在运行，例如关闭标准输出后继续工作。
-	 * 等待退出同样受截止时间约束：到期先终止，再给 100 ms 回收
-	 * 窗口，避免事件循环无限阻塞。
-	 */
 	if (!timed_out && wait_child(pid, &status, deadline) == 0)
 		reaped = true;
 
@@ -611,7 +525,6 @@ static int run_command(char *const argv[], uid_t uid, const char *wayland,
 	return WEXITSTATUS(status);
 }
 
-/* 返回 1 表示屏幕点亮，0 表示屏幕关闭，-1 表示无法判定 */
 static int query_dpms(const struct session *s)
 {
 	char out[OUTPUT_MAX];
@@ -626,7 +539,6 @@ static int query_dpms(const struct session *s)
 		return -1;
 	}
 
-	/* 任一输出处于 off 即视为屏幕已关闭 */
 	if (strstr(out, ": off"))
 		return 0;
 	if (strstr(out, ": on"))
@@ -652,7 +564,6 @@ static void lock_sessions(void)
 		fprintf(stderr, "loginctl lock-sessions 失败\n");
 }
 
-/* 回收已结束的动作子进程，避免留下僵尸进程。 */
 static void reap_children(void)
 {
 	int i;
@@ -691,10 +602,6 @@ static bool children_running(void)
 	return false;
 }
 
-/*
- * 短按、弹窗与组合键命令都可能耗时数秒，放到独立子进程执行，
- * 事件循环在此期间继续处理按住计时与新的按键事件。
- */
 static void spawn_action(bool exclusive, void (*action)(void))
 {
 	pid_t pid;
@@ -748,7 +655,6 @@ static void handle_short_press(void)
 		on ? "点亮" : "关闭");
 
 	if (on) {
-		/* 熄屏前锁定会话，与桌面电源设置的行为一致 */
 		lock_sessions();
 		set_dpms(&s, "off");
 	} else {
@@ -756,11 +662,6 @@ static void handle_short_press(void)
 	}
 }
 
-/*
- * 点亮屏幕后调用 KDE 的离开对话框。登录界面没有 ksmserver 的
- * LogoutPrompt 服务，直接执行有序关机；用户会话里调用失败时只记录
- * 日志，避免一次瞬时错误触发关机，用户仍可继续按住到强制重启。
- */
 static void show_power_menu(void)
 {
 	struct session s;
@@ -791,10 +692,6 @@ static void show_power_menu(void)
 			ret);
 }
 
-/*
- * 读取组合键配置。配置文件不存在时使用默认绑定（音量下截屏、音量上
- * 无动作）；文件存在但某一行缺失或为空时，对应组合键不执行动作。
- */
 static void load_combo_commands(char *down, size_t down_len, char *up,
 				size_t up_len)
 {
@@ -844,10 +741,6 @@ static void load_combo_commands(char *down, size_t down_len, char *up,
 	fclose(file);
 }
 
-/*
- * 组合键只在屏幕点亮时执行。命令交由会话用户的 shell 解释执行，
- * 配置由该用户维护，权限与用户自己的终端一致。
- */
 static void run_combo_action(bool is_volume_down)
 {
 	char down[CONFIG_LINE_MAX];
@@ -906,7 +799,6 @@ static void spawn_short_press(void)
 	spawn_action(true, handle_short_press);
 }
 
-/* 向 uinput 虚拟设备写入按键事件，KWin 据此执行音量快捷键与 OSD。 */
 static void emit_key_event(uint16_t code, int value)
 {
 	struct input_event events[2] = {
@@ -943,10 +835,6 @@ static void forward_volume_press(struct key *key)
 	fprintf(stderr, "转发：%s 按下\n", key->label);
 }
 
-/*
- * 音量键事件。先按住的音量键在宽限期内不立即转发，给同时按下的电源键
- * 留出识别组合键的窗口；命中组合键的按键在松手时不转发。
- */
 static void handle_volume_event(struct key *key, int value)
 {
 	if (value == 2)
@@ -988,7 +876,6 @@ static void handle_volume_event(struct key *key, int value)
 			key->forwarding = false;
 			fprintf(stderr, "转发：%s 松开\n", key->label);
 		} else if (key->pending) {
-			/* 宽限期内完成轻按，成对转发 */
 			key->pending = false;
 			emit_key_event(key->code, 1);
 			emit_key_event(key->code, 0);
@@ -997,10 +884,6 @@ static void handle_volume_event(struct key *key, int value)
 	}
 }
 
-/*
- * 电源键事件。按下时检查已按住的音量键；命中组合键则取消弹窗计时，
- * 松手时也不执行短按动作。
- */
 static void handle_power_event(int value)
 {
 	if (value == 2)
@@ -1063,10 +946,6 @@ static void handle_grace_timer(void)
 
 	got = read(grace_tfd, &expirations, sizeof(expirations));
 	if (got != (ssize_t)sizeof(expirations)) {
-		/*
-		 * 同一轮 poll 中命中组合键会先 disarm 计时器，随后这里读到
-		 * EAGAIN；该轮待转发按键已经被组合键取消，直接返回。
-		 */
 		if (got < 0 && errno == EAGAIN)
 			return;
 		fprintf(stderr, "音量键计时器读取失败: %s\n",
@@ -1085,7 +964,6 @@ static void handle_gesture_timer(void)
 
 	got = read(gesture_tfd, &expirations, sizeof(expirations));
 	if (got != (ssize_t)sizeof(expirations)) {
-		/* 松手已经在同一轮 poll 中 disarm 了计时器 */
 		if (got < 0 && errno == EAGAIN)
 			return;
 		fprintf(stderr, "电源键计时器读取失败: %s\n",
@@ -1093,7 +971,6 @@ static void handle_gesture_timer(void)
 		return;
 	}
 
-	/* 松手与计时到点同时发生时以松手为准 */
 	if (!power_down || combo_triggered)
 		return;
 
@@ -1122,7 +999,6 @@ static void handle_key_event(uint16_t code, int value)
 		handle_volume_event(&volume_down, value);
 }
 
-/* 三颗按键分别来自不同设备，同一轮 poll 中按事件时间合并后分发。 */
 struct key_event {
 	struct timeval time;
 	uint16_t code;
@@ -1142,7 +1018,6 @@ static size_t collect_key_events(int fd, uint16_t code, const char *label,
 
 	got = read(fd, events, sizeof(events));
 	if (got <= 0) {
-		/* 设备被移除或读取异常，退出后由 systemd 重新启动 */
 		fprintf(stderr, "%s 读取失败: %s\n", label,
 			got < 0 ? strerror(errno) : "EOF");
 		exit(EXIT_FAILURE);
@@ -1160,11 +1035,6 @@ static size_t collect_key_events(int fd, uint16_t code, const char *label,
 	return n;
 }
 
-/*
- * 按事件时间排序。设备文件按固定顺序读取，若直接按读取顺序处理，
- * 「松开电源键后立刻按下音量键」与「松开音量键后立刻按下电源键」
- * 会在同一轮 poll 中被错误地合并成组合键。
- */
 static int compare_key_events(const void *a, const void *b)
 {
 	const struct key_event *ea = a;
@@ -1243,11 +1113,6 @@ int main(void)
 		return EXIT_FAILURE;
 	}
 
-	/*
-	 * 非阻塞：同一轮 poll 中先处理按键再处理计时器，按键回调可能
-	 * disarm 计时器并清掉到期计数，此时读取应当立即以 EAGAIN 返回，
-	 * 避免阻塞。
-	 */
 	gesture_tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	grace_tfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	if (gesture_tfd < 0 || grace_tfd < 0) {
@@ -1268,10 +1133,6 @@ int main(void)
 		size_t i;
 		int ret;
 
-		/*
-		 * 动作子进程尚未回收时使用有限超时，让空闲状态下的 poll
-		 * 保持无限等待。
-		 */
 		ret = poll(pfd, 5, children_running() ? REAP_INTERVAL_MS : -1);
 		if (ret < 0) {
 			if (errno == EINTR)
@@ -1282,7 +1143,6 @@ int main(void)
 
 		reap_children();
 
-		/* 设备被移除时 poll 可能只报 POLLHUP/POLLERR，读取后退出，由 systemd 重新启动 */
 		if (pfd[0].revents & (POLLIN | POLLERR | POLLHUP))
 			event_count += collect_key_events(volume_up.fd, KEY_VOLUMEUP,
 							  volume_up.label,
@@ -1300,14 +1160,12 @@ int main(void)
 							  events + event_count,
 							  KEY_EVENT_BATCH - event_count);
 
-		/* 按事件时间分发，处理顺序不影响组合键的判定 */
 		if (event_count > 1)
 			qsort(events, event_count, sizeof(events[0]),
 			      compare_key_events);
 		for (i = 0; i < event_count; i++)
 			handle_key_event(events[i].code, events[i].value);
 
-		/* 计时器在按键之后处理，松手因此优先于到点动作 */
 		if (pfd[3].revents & POLLIN)
 			handle_gesture_timer();
 		if (pfd[4].revents & POLLIN)

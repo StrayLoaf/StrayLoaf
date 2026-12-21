@@ -1,10 +1,3 @@
-/*
- * KWin 效果：按环境光色温调整屏幕白点。
- *
- * 数据来自会话 D-Bus 服务 org.loaf.AmbientLight（loaf-alsd），效果本身不
- * 直接访问传感器。色温变化按 120 ms 步进平滑过渡，配置项位于 kwinrc
- * 的 [Effect-ambientcolor] 组。
- */
 
 #pragma once
 
@@ -69,10 +62,9 @@ private:
     double m_currentCct = 0.0;
     bool m_valid = false;
 
-    // 配置：强度百分比，以及参与校正的环境色温范围（K）。
     int m_strength = 100;
     int m_minCct = 3000;
     int m_maxCct = 6500;
 };
 
-} // namespace KWin
+}

@@ -1,7 +1,4 @@
 #!/bin/bash
-# 重建 power-profiles-daemon 的 qcom 驱动版本。
-# pacman 在 power-profiles-daemon 包更新后通过 PostTransaction hook 调用；
-# 手动执行同样有效。编译失败时保留 /usr/local 下已有的二进制，服务继续运行。
 set -euo pipefail
 
 pkg_name=power-profiles-daemon
@@ -14,7 +11,6 @@ state_dir=/var/lib/loaf
 state="$state_dir/ppd-qcom.state"
 log=/var/log/loaf-ppd-rebuild.log
 
-# 保留原始 stderr，脚本输出写入日志，关键提示同时返回给 pacman。
 exec 3>&2
 exec >>"$log" 2>&1
 
@@ -26,7 +22,6 @@ notify() {
 	echo "$*" >&3
 }
 
-# 图形会话内同时发送桌面通知；没有活动会话时只保留 pacman 输出与日志。
 desktop_notice() {
 	local message=$1 runtime uid user
 	for runtime in /run/user/*; do
@@ -54,7 +49,6 @@ write_state() {
 }
 
 fail() {
-	# 状态目录可能尚未创建，失败路径本身不能再触发 ERR。
 	trap - ERR
 	log_line "错误：$*"
 	mkdir -p "$state_dir" 2>/dev/null || true
@@ -77,14 +71,12 @@ source_version=$(sed -n "s/^[[:space:]]*version:[[:space:]]*'\([^']*\)'.*/\1/p" 
 	"$src_dir/meson.build" | head -n1)
 [ -n "$source_version" ] || fail "无法读取 $src_dir/meson.build 的版本"
 
-# 包版本变化意味着系统库可能一起更新，强制重新编译与链接，避免复用旧对象。
 previous_version=$(sed -n 's/^package_version=//p' "$state" 2>/dev/null | head -n1)
 if [ "${previous_version:-}" != "$package_version" ]; then
 	log_line "包版本由 ${previous_version:-无} 变为 $package_version，重新编译"
 	find "$src_dir/src" -type f \( -name '*.c' -o -name '*.h' \) -exec touch {} +
 fi
 
-# 已有的 build 目录复用配置；包更新带来的头文件与库变化由 ninja 重新链接。
 if [ -d "$build_dir" ]; then
 	meson setup --reconfigure "$build_dir" "$src_dir" \
 		--prefix=/usr --libexecdir=/usr/libexec -Dtests=false
@@ -94,7 +86,6 @@ else
 fi
 ninja -C "$build_dir"
 
-# 安装前保留上一份可用二进制，供编译异常时手动回退。
 if [ -x "$dest" ]; then
 	install -m755 "$dest" "$prev"
 fi

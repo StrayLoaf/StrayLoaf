@@ -1,4 +1,3 @@
-// 平板设置的独立窗口入口。页面内容与系统设置 KCM 共用 TabletSettingsView。
 import QtQuick
 import org.kde.kirigami as Kirigami
 import org.kde.kirigamiaddons.formcard as FormCard

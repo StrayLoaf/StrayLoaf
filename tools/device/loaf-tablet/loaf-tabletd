@@ -37,8 +37,6 @@ SERVICE_NAME = "org.loaf.Tablet"
 OBJECT_PATH = "/org/loaf/Tablet"
 INTERFACE_NAME = "org.loaf.Tablet1"
 KEYBINDINGS_PATH = "/var/lib/loaf/powerkey.conf"
-# 平板设置中的预设动作。GetKeyBindings 一并返回，前端按此识别预设，
-# 避免命令文本在多处各自维护后失去对应关系。
 PRESET_KEY_BINDINGS = {
     "screenshot": "spectacle -b -f",
     "powerMenu": (
@@ -46,7 +44,6 @@ PRESET_KEY_BINDINGS = {
         "org.kde.LogoutPrompt.promptAll"
     ),
 }
-# 配置文件缺失时的默认绑定，与 dby-powerkeyd 的内置默认值一致。
 DEFAULT_KEY_BINDINGS = {
     "comboVolumeDown": PRESET_KEY_BINDINGS["screenshot"],
     "comboVolumeUp": "",
@@ -95,26 +92,19 @@ INTROSPECTION_XML = """
 </node>
 """
 
-# 合盖处理由 root 的 loaf-lid 服务读取该文件执行，本服务只负责读写。
 LID_SETTINGS_PATH = "/var/lib/loaf/lid.conf"
-# 当前屏幕旋转，供音频等需要跟随显示方向的服务读取。
 ORIENTATION_PATH = "/var/lib/loaf/display-orientation"
 ORIENTATION_POLL_SECONDS = 2
 LID_ACTIONS = ("suspend", "screen_off", "ignore")
 DEFAULT_LID_SETTINGS = {"action": "suspend", "delayMinutes": 5}
 MAX_LID_DELAY_MINUTES = 60
 
-# Wi-Fi 地址策略，由 root 的 loaf-wifi-mac 服务在文件变化时应用。
 WIFI_MAC_PATH = "/var/lib/loaf/wifi-mac.conf"
 WIFI_INTERFACE = "wlan0"
 WIFI_MAC_MODES = ("dynamic", "fixed")
 DEFAULT_WIFI_MAC = {"mode": "dynamic", "address": ""}
 MAC_ADDRESS_RE = re.compile(r"^[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5}$")
 
-# 虚拟键盘联动。KWin 的 InputMethod::VirtualKeyboardVisibility 只有三档：
-# Never 关闭自动弹出，NonMouseInput 在触摸或数位板聚焦输入框时弹出，
-# AnyInput 始终弹出。KWin 6.8 判定是否弹出时不看平板模式，因此本服务
-# 按物理键盘是否存在直接写 mode。
 KEYBOARD_SETTINGS_PATH = "/var/lib/loaf/keyboard.conf"
 DEFAULT_KEYBOARD_SETTINGS = {"linkage": True}
 VIRTUAL_KEYBOARD_SERVICE = "org.kde.KWin"
@@ -124,38 +114,30 @@ VIRTUAL_KEYBOARD_MODE_NEVER = 0
 VIRTUAL_KEYBOARD_MODE_TOUCH = 1
 KEYBOARD_POLL_SECONDS = 2
 KEYBOARD_UEVENT_DELAY_MS = 300
-# mt5727 的 sysfs 状态文件，hall_keyboard 为磁吸键盘霍尔。
 HALL_STATUS_PATH = (
     "/sys/devices/platform/soc@0/9c0000.geniqup/98c000.i2c/i2c-3/3-002b/tx_status"
 )
 HALL_KEYBOARD_RE = re.compile(r"^hall_keyboard:\s*([01])$", re.MULTILINE)
-# 物理键盘所在的 udev 总线。uinput 自建设备（如 StrayLoaf Volume Keys）没有
-# ID_BUS，蓝牙数位笔有 ID_BUS 但没有 ID_INPUT_KEYBOARD，两者都不会命中。
 PHYSICAL_KEYBOARD_BUSES = ("usb", "bluetooth")
 
-# KScreen 的 Rotation 枚举，见 kscreen/output.h。
 ROTATION_NAMES = {
     1: "normal",
     2: "left",
     4: "inverted",
     8: "right",
 }
-# kscreen-doctor 的旋转取值与 KScreen 枚举名称不同。
 ROTATION_ACTIONS = {
     "normal": "none",
     "left": "left",
     "inverted": "inverted",
     "right": "right",
 }
-# iio-sensor-proxy 的方向名称对应显示需要旋转到的方位。横屏与竖屏已实测，
-# 其余方向沿用同一命名对应关系。
 SENSOR_ROTATIONS = {
     "normal": "normal",
     "left-up": "left",
     "right-up": "right",
     "bottom-up": "inverted",
 }
-# KScreen AutoRotatePolicy 枚举，1 在 KScreen 配置中写作 inTabletMode。
 POLICY_NAMES = {
     "never": "never",
     "inTabletMode": "automatic",
@@ -173,7 +155,6 @@ class TabletError(RuntimeError):
 def run_kscreen(arguments):
     """执行 kscreen-doctor 并返回标准输出，失败时抛出异常。"""
     environment = dict(os.environ)
-    # 输出解析依赖英文字段名；C.UTF-8 同时满足 Qt 对 UTF-8 locale 的要求。
     environment["LC_ALL"] = "C.UTF-8"
     environment["LANG"] = "C.UTF-8"
     try:
@@ -274,7 +255,6 @@ def set_auto_rotate(enabled):
     run_kscreen([f"output.{output}.autoRotatePolicy.{policy}"])
     if not enabled:
         return
-    # 策略切换后 KWin 才会认领加速度计，稍等属性刷新。
     time.sleep(0.4)
     try:
         orientation = read_sensor_orientation()
@@ -649,8 +629,6 @@ def set_virtual_keyboard_mode(mode):
     )
 
 
-# 最近一次写入的模式与联动开关。mode 只记录本服务写过的值，避免重复写入
-# 触发 KWin 反复保存配置；linkage 用于在关闭联动时把模式交还一次。
 KEYBOARD_STATE = {"mode": None, "linkage": None, "pending": 0}
 
 
@@ -676,7 +654,6 @@ def sync_virtual_keyboard():
     elif KEYBOARD_STATE["linkage"] and (
         KEYBOARD_STATE["mode"] == VIRTUAL_KEYBOARD_MODE_NEVER
     ):
-        # 关闭联动时把虚拟键盘交还给 Plasma 自带的设置。
         desired = VIRTUAL_KEYBOARD_MODE_TOUCH
     else:
         desired = None

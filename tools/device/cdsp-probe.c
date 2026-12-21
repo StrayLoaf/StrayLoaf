@@ -1,25 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/*
- * cdsp-probe：验证 CDSP（计算 DSP）的 FastRPC 基础通路。
- *
- * 设备节点与 ioctl 采用主线 fastrpc 驱动的 UAPI（ACK 6.18 的
- * include/uapi/misc/fastrpc.h），不要与原厂 4.19 adsprpc 驱动的旧节点名
- * /dev/cdsprpc-smd 混用。程序依次做三件事：
- *   1. 打开 /dev/fastrpc-cdsp（CDSP 同时有 -secure 节点，基础调用走非安全节点）；
- *   2. FASTRPC_IOCTL_INIT_ATTACH 让内核向 CDSP 发送根 PD 的 attach 调用；
- *   3. 连续读取 DSP capabilities（FASTRPC_IOCTL_GET_DSP_INFO），非零项打印出来。
- *
- * 退出码 0 表示打开、attach 与 capabilities 调用全部成功；1 表示其中一步失败；
- * 2 表示命令行参数有误。
- *
- * 构建：
- *   aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static tools/device/cdsp-probe.c \
- *     -o cdsp-probe
- *
- * 用法：
- *   cdsp-probe
- *   cdsp-probe --device /dev/fastrpc-cdsp --attrs 32
- */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -30,7 +9,6 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-/* 内核 fastrpc.c 的 FASTRPC_MAX_DSP_ATTRIBUTES，超过它 ioctl 返回 -EOVERFLOW */
 #define MAX_DSP_ATTRS 256
 
 static void usage(const char *program)

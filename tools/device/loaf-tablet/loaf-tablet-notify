@@ -22,12 +22,10 @@ ICON_NAME = "bluetooth-active"
 TX_STATUS_PATH = (
     "/sys/devices/platform/soc@0/9c0000.geniqup/98c000.i2c/i2c-3/3-002b/tx_status"
 )
-# BlueZ 对象路径中的设备地址与显示名称。
 DEVICE_NAMES = {
     "dev_F4_87_C5_69_6B_BF": "键盘",
     "dev_70_61_EE_E6_9A_43": "触控笔",
 }
-# tx_status 中的霍尔字段与显示名称。
 HALL_FIELDS = {
     "hall_keyboard": "键盘",
     "hall_pen": "触控笔",
@@ -143,7 +141,6 @@ def main():
 
     system = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
     notifier = Notifier(system)
-    # GLib 的 object_path 参数是精确匹配，订阅全部路径后在回调中按设备过滤。
     system.signal_subscribe(
         "org.bluez",
         "org.freedesktop.DBus.Properties",

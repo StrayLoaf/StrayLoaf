@@ -44,11 +44,8 @@ MAX_DELAY_MINUTES = 60
 EV_SW = 5
 SW_LID = 0
 
-# input_event 在 64 位平台上是两个 long、两个 u16 与一个 s32，共 24 字节。
 INPUT_EVENT = struct.Struct("llHHi")
 
-# 已经由本服务关闭屏幕。开盖时只有该值为真才恢复，避免把用户手动
-# 关闭的屏幕重新点亮。
 lid_handled = False
 suspend_source = 0
 lid_fd = -1
@@ -274,7 +271,6 @@ def session_classes():
     classes = set()
     for line in result.stdout.splitlines():
         fields = line.split()
-        # SESSION UID USER SEAT LEADER CLASS ...
         if len(fields) >= 6 and fields[3] != "-":
             classes.add(fields[5])
     return classes
@@ -338,7 +334,6 @@ def main():
     logger.info("已订阅 logind 的唤醒通知")
 
     ensure_lid_device()
-    # 设备尚未创建、暂时被占用或读取失败时周期性重新打开。
     GLib.timeout_add_seconds(5, ensure_lid_device)
 
     GLib.MainLoop().run()

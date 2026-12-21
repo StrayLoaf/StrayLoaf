@@ -1,6 +1,4 @@
 #!/bin/bash
-# 在设备上编译并安装 KWin 环境色温效果。
-# 用法：sudo ./install.sh
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd)

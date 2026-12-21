@@ -1,21 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/*
- * airoha-download：把 AG3335 的引导程序、固件与配置经 SE0 串口下发给芯片。
- *
- * 芯片的 flash 里只有 bootloader，没有可启动的固件时，通电后串口只出现引导日志，
- * 末行 System halt!，等待主机接管。下发通道的时序按 Quectel 的 AG3335 升级文档：
- * 握手、关看门狗、送 DA（slave_da_UART.bin）、跳转 DA、与 DA 同步、按 4 KiB 分块写
- * 三段镜像，最后断开让芯片复位。所有多字节字段按大端发送，逐条命令都校验芯片回显。
- *
- * 芯片侧文件与烧写地址（原厂 vendor 分区 /vendor/bin/airoha/ 下）：
- *   ag3335_bootloader.bin  0x08003000
- *   gnss_demo.bin          0x08013000
- *   gnss_config.bin        0x083ff000
- * 分区表 0x08000000 保持原样：只有 --format 才整片擦除，之后需要另写 partition_table.bin。
- *
- * 构建（静态链接，adb 推送到设备上以 root 运行）：
- *   aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static airoha-download.c -o airoha-download
- */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -30,12 +13,10 @@
 #include <time.h>
 #include <unistd.h>
 
-/* 与内核驱动、原厂 anld 相同的命令字；数值按协议原样传递，与 _IOC 编码无关 */
 #define AIROHA_GPS_POWER_CTRL 0xc0ad
 #define AIROHA_GPS_HOST_WAKEUP_CTRL 0xc0ae
 #define AIROHA_GPS_GET_DCXO_TYPE 0xc0af
 
-/* 芯片侧地址，取自 DA 的 flash 报告与升级文档 */
 #define DA_ADDRESS 0x04204000u
 #define BOOTLOADER_ADDRESS 0x08003000u
 #define FIRMWARE_ADDRESS 0x08013000u
@@ -43,7 +24,6 @@
 #define FORMAT_BEGIN 0x08000000u
 #define FORMAT_LENGTH 0x00400000u
 
-/* 每包 4 KiB：DA 的写 flash 命令只接受这个粒度 */
 #define PACKET_SIZE 4096
 
 static int tty_fd = -1;
@@ -94,7 +74,6 @@ static void write_all(const void *buf, size_t len)
 	dump("tx", buf, len > 64 ? 64 : len);
 }
 
-/* 读满 len 个字节，超时返回 false */
 static bool read_exact(void *buf, size_t len, int timeout_ms)
 {
 	unsigned char *p = buf;
@@ -187,7 +166,6 @@ static void send_be32(uint32_t v)
 	write_all(b, 4);
 }
 
-/* 命令字节与 4 字节字段都要回显，不一致即终止 */
 static void echo_u8(unsigned char b, const char *what)
 {
 	unsigned char want = b;
@@ -269,10 +247,6 @@ static void open_tty(const char *path, int baud)
 	tcflush(tty_fd, TCIOFLUSH);
 }
 
-/*
- * 通电后芯片等待 150 ms 内的 0xA0；错过窗口时它停在 System halt!，仍会应答重复的
- * 0xA0，所以一直发到 0x5F 为止。随后 0A→F5、50→AF、05→FA 确认进入下载模式。
- */
 static void handshake(void)
 {
 	unsigned char want, got = 0;
@@ -289,7 +263,6 @@ static void handshake(void)
 		exit(1);
 	}
 
-	/* 握手的三步是请求/应答，应答字节与请求不同 */
 	want = 0xf5;
 	send_u8(0x0a);
 	if (!expect(&want, 1, 2000, "握手 0x0a"))
@@ -304,7 +277,6 @@ static void handshake(void)
 		exit(1);
 }
 
-/* 关看门狗：整片擦除与写镜像耗时较长，保留看门狗会让芯片中途自行复位 */
 static void disable_wdt(void)
 {
 	printf("== 关看门狗\n");
@@ -316,7 +288,6 @@ static void disable_wdt(void)
 	check_status("设置看门狗");
 }
 
-/* DA 的校验和：按 16 位字异或，尾部奇数字节单独异或 */
 static uint16_t da_checksum(const unsigned char *buf, size_t len)
 {
 	uint16_t sum = 0;
@@ -376,7 +347,6 @@ struct flash_info {
 	uint32_t size;
 };
 
-/* 按字节读到空闲，首字节最多等 2 秒，后续字节间隔超过 200 ms 视为结束 */
 static size_t read_report(unsigned char *buf, size_t cap)
 {
 	size_t got = 0;
@@ -386,10 +356,6 @@ static size_t read_report(unsigned char *buf, size_t cap)
 	return got;
 }
 
-/*
- * 与 DA 同步并读取 flash 报告。同步序列末字节的 5A 让 DA 准备切到下载波特率，
- * 主机等待 100 ms 后换速，再以 0xC0 探测 DA 的同步应答。
- */
 
 static void sync_da(struct flash_info *info)
 {
@@ -411,7 +377,6 @@ static void sync_da(struct flash_info *info)
 	send_u8(0xc0);
 	if (!expect(&want, 1, 2000, "同步 0xc0"))
 		exit(1);
-	/* 以下字节序列按原厂 anld 的 syncWithDA 状态机 */
 	send_u8(0x0c);
 	send_u8(0x00);
 	want = 0x5a;
@@ -428,10 +393,6 @@ static void sync_da(struct flash_info *info)
 	if (!expect(&want, 1, 2000, "同步 0x5a 第一帧"))
 		exit(1);
 	send_u8(0x5a);
-	/*
-	 * 最后这个 5A 让 DA 切换波特率；原厂先等 100 ms 再改主机 tty，
-	 * 随后用 0xC0 探测 DA 在新速率上的同步应答。
-	 */
 	usleep(100000);
 	set_baud(download_baud);
 	for (int i = 0; i < 20; i++) {
@@ -472,7 +433,6 @@ static void sync_da(struct flash_info *info)
 		info->base = get_be32(b + 10);
 		info->size = get_be32(b + 14);
 	} else {
-		/* DA 读 flash ID 失败时只回三个 ID 与 0xCAC */
 		info->base = 0;
 		info->size = 0;
 		fprintf(stderr, "警告: DA 未识别 flash，报告只有 10 字节\n");
@@ -483,7 +443,6 @@ static void sync_da(struct flash_info *info)
 	send_u8(0x5a);
 }
 
-/* 整片擦除：DA 逐段回 00000BCD 加一个进度字节，主机每收到一段回 0x5A */
 static void format_flash(uint32_t begin, uint32_t length)
 {
 	unsigned char want = 0x5a, done = 0xff, head[4];
@@ -531,10 +490,6 @@ static uint32_t packet_sum(const unsigned char *buf, size_t len)
 	return sum;
 }
 
-/*
- * 写一段镜像：B2 + 地址 + 4 KiB 对齐的总长 + 包长，逐包 4 KiB 加 4 字节校验和。
- * 末包不足 4 KiB 时补零、最后一字节补 0xFF，与原厂工具一致。
- */
 static void send_image(uint32_t address, const unsigned char *data, size_t len,
 		       bool bootloader)
 {
@@ -589,7 +544,6 @@ static void send_image(uint32_t address, const unsigned char *data, size_t len,
 	free(image);
 }
 
-/* 断开：写看门狗秒数后 DA 让芯片复位，复位后从新写的镜像启动 */
 static void disconnect(unsigned seconds)
 {
 	unsigned char want = 0x5a;
@@ -698,7 +652,6 @@ int main(int argc, char **argv)
 		power_fd = open(power_dev, O_RDWR);
 		if (power_fd < 0)
 			die(power_dev);
-		/* 先断电再上电，保证芯片从复位状态开始等待 0xA0 */
 		if (ioctl(power_fd, AIROHA_GPS_POWER_CTRL, 0) < 0)
 			die("断电");
 		usleep(100000);

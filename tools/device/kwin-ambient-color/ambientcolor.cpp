@@ -1,10 +1,3 @@
-/*
- * KWin 效果：按环境光色温调整屏幕白点。
- *
- * 白点适配在 CIE XYZ 空间用 Bradford 方法计算：把显示器的 D65 白点
- * 适配到环境光对应的黑体色温，再转换回线性 sRGB。强度按百分比与单位
- * 变换混合，环境色温限制在 MinimumCct..MaximumCct 之间。
- */
 
 #include "ambientcolor.h"
 
@@ -27,7 +20,6 @@ Q_LOGGING_CATEGORY(KWIN_AMBIENT_COLOR, "kwin_effect_ambientcolor", QtInfoMsg)
 
 static void ensureResources()
 {
-    // AUTORCC 以 qrc 文件名生成初始化函数，文件为 resources.qrc。
     Q_INIT_RESOURCE(resources);
 }
 
@@ -86,7 +78,6 @@ QMatrix3x3 toQMatrix3x3(const Mat3 &matrix)
     return result;
 }
 
-// CIE 1931 黑体轨迹近似，1667 至 25000 K 有效。
 void cctToChromaticity(double cct, double &x, double &y)
 {
     if (cct <= 4000.0) {
@@ -165,7 +156,7 @@ QVariant unwrapVariant(const QVariant &value)
     return value;
 }
 
-} // namespace
+}
 
 AmbientColorEffect::AmbientColorEffect()
     : OffscreenEffect()
@@ -197,7 +188,6 @@ AmbientColorEffect::AmbientColorEffect()
                                           this,
                                           SLOT(slotPropertiesChanged(QString, QVariantMap, QStringList)));
 
-    // 服务可能先于效果启动，构造完成后再查询一次，避免阻塞 KWin 启动。
     QTimer::singleShot(0, this, &AmbientColorEffect::querySensor);
 }
 
@@ -300,7 +290,6 @@ void AmbientColorEffect::querySensor()
         QStringLiteral("Get"));
     request << QStringLiteral("org.loaf.AmbientLight1") << QStringLiteral("Cct");
 
-    // 异步调用：服务存在但无响应时不阻塞合成器的主循环。
     auto *watcher = new QDBusPendingCallWatcher(
         QDBusConnection::sessionBus().asyncCall(request, 500), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this,
@@ -448,4 +437,4 @@ KWIN_EFFECT_FACTORY_SUPPORTED_ENABLED(AmbientColorEffect,
                                       return AmbientColorEffect::supported();,
                                       return false;)
 
-} // namespace KWin
+}

@@ -7,8 +7,6 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
 
-# 不使用 find_package(KWin)：Arch 的 KWin 配置会连带查找 Vulkan 头文件，
-# 而构建本插件只需要头文件与 libkwin.so。
 find_package(Qt6 REQUIRED COMPONENTS Core Gui DBus Quick)
 
 add_library(ambientcolor MODULE
@@ -17,7 +15,6 @@ add_library(ambientcolor MODULE
     resources.qrc
 )
 
-# KWin 按 metadata.json 中的 Id 查找效果，文件名保持与 Id 一致便于排查。
 set_target_properties(ambientcolor PROPERTIES PREFIX "")
 
 target_include_directories(ambientcolor PRIVATE

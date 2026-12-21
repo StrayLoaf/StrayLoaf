@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * vibra-test：通过 evdev 播放一次 FF_RUMBLE，验证 gpio-vibrator 马达。
- * 用法：vibra-test <event 设备> [毫秒]
- */
 
 #include <fcntl.h>
 #include <linux/input.h>
@@ -38,7 +34,6 @@ int main(int argc, char **argv)
 		char *end;
 		long value = strtol(argv[2], &end, 10);
 
-		/* ff_replay.length 为 16 位，超出范围会被截断成无意义的时长 */
 		if (*end || value < 0 || value > 65535) {
 			fprintf(stderr, "毫秒数必须在 0..65535 之间\n");
 			return 2;

@@ -33,10 +33,6 @@ static unsigned int mode_vrefresh(const drmModeModeInfo *mode)
 	return (unsigned int)(((uint64_t)mode->clock * 1000 + den / 2) / den);
 }
 
-/*
- * 找到第一个已连接且带 encoder 的连接器，并通过 encoder 取得 CRTC。
- * 返回的连接器由调用方释放。
- */
 static drmModeConnector *find_connector(int fd, drmModeRes *res, uint32_t *crtc_id)
 {
 	int i;
@@ -63,7 +59,6 @@ static drmModeConnector *find_connector(int fd, drmModeRes *res, uint32_t *crtc_
 	return NULL;
 }
 
-/* 连续等待若干次 vblank，用单调时钟换算刷新率 */
 static int measure_vblank(int fd, uint32_t crtc_id, int frames)
 {
 	drm_wait_vblank_t wait = { 0 };
@@ -81,7 +76,6 @@ static int measure_vblank(int fd, uint32_t crtc_id, int frames)
 
 	start = now_ns();
 	for (i = 0; i < frames; i++) {
-		/* 内核会原地改写 request，每轮重新设置为相对等待 */
 		wait.request.type = (enum drm_vblank_seq_type)DRM_VBLANK_RELATIVE;
 		wait.request.sequence = 1;
 		if (ioctl(fd, DRM_IOCTL_WAIT_VBLANK, &wait)) {
@@ -97,7 +91,6 @@ static int measure_vblank(int fd, uint32_t crtc_id, int frames)
 	return 0;
 }
 
-/* 用 CRTC 序号在给定时间窗内测量刷新率 */
 static int measure_sequence(int fd, uint32_t crtc_id, double seconds)
 {
 	uint64_t seq0 = 0, seq1 = 0, ns0 = 0, ns1 = 0;
@@ -161,7 +154,6 @@ static uint32_t create_fb(int fd, uint32_t width, uint32_t height)
 	ptr = mmap(NULL, create.size, PROT_READ | PROT_WRITE, MAP_SHARED,
 		   fd, map.offset);
 	if (ptr != MAP_FAILED) {
-		/* 灰色底便于目视确认新帧缓冲已经上屏 */
 		memset(ptr, 0x40, create.size);
 		munmap(ptr, create.size);
 	}
@@ -202,7 +194,6 @@ static int switch_mode(int fd, drmModeRes *res, unsigned int want_hz, int hold)
 		goto out;
 	}
 
-	/* 保存当前 CRTC 状态，测量结束后恢复 */
 	old = drmModeGetCrtc(fd, crtc_id);
 	if (!old) {
 		fprintf(stderr, "drmModeGetCrtc: %s\n", strerror(errno));
@@ -230,7 +221,6 @@ static int switch_mode(int fd, drmModeRes *res, unsigned int want_hz, int hold)
 	sleep((unsigned int)hold);
 
 restore:
-	/* 恢复失败时保留当前状态并明确报告，避免误以为已经还原 */
 	if (old->mode_valid) {
 		if (drmModeSetCrtc(fd, crtc_id, old->buffer_id, (uint32_t)old->x,
 				   (uint32_t)old->y, &conn->connector_id, 1,
@@ -312,7 +302,6 @@ int main(int argc, char **argv)
 			}
 		}
 
-		/* 合成器运行时无法取得 master，提示后继续尝试 */
 		if (drmSetMaster(fd))
 			fprintf(stderr, "drmSetMaster: %s（继续尝试）\n",
 				strerror(errno));

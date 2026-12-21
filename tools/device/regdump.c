@@ -1,17 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * 通过 /dev/mem 读写 32 位 MMIO 寄存器。
- *
- * 用法：
- *   regdump dump <物理地址> <字节数>   按 16 字节一行读取
- *   regdump poke <物理地址> [值]       写入（带值）或读取单个寄存器
- *
- * 仅用于硬件调试。访问目标区域需要内核放开限制，例如在命令行加入
- * iomem=relaxed，或关闭 CONFIG_STRICT_DEVMEM。
- *
- * 构建（静态链接，供 SD 根文件系统使用）：
- *   aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static regdump.c -o regdump
- */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -43,10 +30,6 @@ static unsigned long parse_ul(const char *text, const char *label)
 	return value;
 }
 
-/*
- * 映射覆盖 [phys, phys + length) 的页区域。mmap 的偏移必须是页对齐的，
- * 因此从所在页起始地址映射，并返回页内偏移供调用方使用。
- */
 static volatile unsigned char *map_region(unsigned long phys, size_t length,
 					  int writable, size_t *inner,
 					  size_t *mapped)

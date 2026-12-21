@@ -1,10 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * 创建虚拟鼠标并周期发送成对的相对位移，重置合成器的空闲计时。
- *
- * 首版以 KEY_WAKEUP 唤醒，在 POWERDEVIL 下无法重置空闲计时，屏幕仍在
- * 约 1 分钟后关闭。相对位移成对发送，指针净位移为零。
- */
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
@@ -14,7 +8,6 @@
 #include <unistd.h>
 
 static volatile sig_atomic_t running = 1;
-/* uinput 写入失败后退出，由调用方决定是否重新启动 */
 static int failed;
 
 static void stop(int sig)

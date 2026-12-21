@@ -1,6 +1,4 @@
 #!/bin/bash
-# 安装 power-profiles-daemon 的 qcom 驱动版本、systemd drop-in 与 pacman hook。
-# 在设备上以 root 执行；重复执行结果相同。
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
@@ -14,8 +12,6 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 
-# 源码树只在首次部署时初始化。已有源码树时保留，方便按包版本手动同步；
-# 驱动文件随后按项目仓库版本补齐，避免旧源码树覆盖新版本。
 if [ ! -f "$src_dir/meson.build" ]; then
 	if [ ! -f /root/ppd-src/meson.build ]; then
 		echo "缺少源码树，请先准备 $src_dir 或 /root/ppd-src" >&2
@@ -26,7 +22,6 @@ if [ ! -f "$src_dir/meson.build" ]; then
 	chown -R root:root "$src_dir"
 fi
 
-# 驱动与注册补丁以项目仓库为准，覆盖设备源码树中的旧版本。
 if [ -f "$script_dir/ppd-driver-qcom.c" ]; then
 	install -m644 "$script_dir/ppd-driver-qcom.c" "$src_dir/src/ppd-driver-qcom.c"
 	install -m644 "$script_dir/ppd-driver-qcom.h" "$src_dir/src/ppd-driver-qcom.h"
@@ -39,7 +34,6 @@ fi
 
 install -Dm755 "$script_dir/rebuild.sh" "$dest_dir/ppd-qcom-rebuild.sh"
 
-# 首次编译在安装 hook 之前完成，避免 pacman 重装发行包时重复触发。
 PPD_SRC_DIR="$src_dir" PPD_SKIP_RESTART=1 "$dest_dir/ppd-qcom-rebuild.sh"
 
 if ! strings "$dest" | grep 'PpdDriverQcom' >/dev/null; then
@@ -47,7 +41,6 @@ if ! strings "$dest" | grep 'PpdDriverQcom' >/dev/null; then
 	exit 1
 fi
 
-# 把 /usr/lib 下的守护进程恢复成发行包原件，后续由 drop-in 指向 /usr/local。
 if ! pacman -Qkkk "$pkg_name" >/dev/null 2>&1; then
 	echo "恢复发行包中的 /usr/lib/power-profiles-daemon"
 	pacman -S --noconfirm "$pkg_name"
@@ -61,7 +54,6 @@ install -Dm644 "$script_dir/50-ppd-qcom.hook" \
 systemctl daemon-reload
 systemctl restart power-profiles-daemon.service
 
-# 服务通过 D-Bus 激活后才会出现在 powerprofilesctl 的输出里。
 for _ in {1..10}; do
 	if powerprofilesctl list 2>/dev/null | grep 'CpuDriver:.*qcom' >/dev/null; then
 		break

@@ -1,11 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * 通过 uinput 注入 KEY_WAKEUP，唤醒 DPMS 关闭的显示会话。
- *
- * 面板关闭后触摸 IC 同时掉电，无法用触摸唤醒；电源键由 logind 按
- * HandlePowerKey 处理，策略不固定。合成器对任意输入设备的事件都会
- * 退出 DPMS，因此用虚拟键盘发送一个无副作用的唤醒键。
- */
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/uinput.h>

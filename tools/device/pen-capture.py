@@ -24,14 +24,12 @@ import subprocess
 import sys
 import time
 
-# 蓝牙 HID 总线号为 0005，设备为 HUAWEI M-Pencil 3。
 PEN_BUS = "0005"
 PEN_VID = "000012D1"
 PEN_PID = "000010A5"
 
 HIDRAW_ROOT = "/sys/class/hidraw"
 
-# 阶段名称到操作提示的映射，桌面通知直接使用这些提示文字。
 PHASE_TEXT = {
     "away": "把笔放在桌上，离屏幕远一些",
     "hover": "笔尖离屏幕 5~10 mm 缓慢平移",
@@ -141,7 +139,6 @@ def notify(title, body):
     if session is None:
         return
     user, uid = session
-    # runuser 会重置部分环境变量，D-Bus 地址在 env 里显式传入。
     with contextlib.suppress(OSError):
         subprocess.Popen(
             [
@@ -186,19 +183,13 @@ def main():
         parser.error("--duration 必须大于 0")
 
     phases = parse_phases(args.phases)
-    # 阶段名称允许使用中文，输出文件按 UTF-8 编码；报文与时间戳均为 ASCII，
-    # 离线分析脚本按行切分，不受编码影响。
-    # 输出文件在 finally 中关闭，便于同一段收尾逻辑处理标准输出
     out = sys.stdout if args.out == "-" else open(args.out, "w", encoding="utf-8")  # noqa: SIM115
 
     start = time.monotonic()
     deadline = start + args.duration
-    # 没有阶段日程时把整段采集当作一个阶段，输出格式保持一致。
     if not phases:
         phases = [("capture", args.duration)]
     phase_index = 0
-    # 阶段计时基准。按报文锚定时，笔没有上报的阶段标记不会提前推进，
-    # 用户可以从容开始动作，采集整体仍受 duration 硬上限约束。
     if args.anchor == "start":
         anchor = start + args.lead_in
         next_phase_at = anchor
@@ -225,7 +216,6 @@ def main():
                 break
 
             if anchor is not None and phase_index >= len(phases):
-                # 最后一个阶段的时间用完后结束采集，避免无人值守时一直运行。
                 if args.stop_after_phases and now >= next_phase_at:
                     emit(f"DONE {now:.6f} {now - start:.3f}")
                     if args.notify:
@@ -242,13 +232,11 @@ def main():
             if fd is None:
                 node = open_pen_node(args.node)
                 if node is None:
-                    # 笔未连接或正在重连，静默等待，阶段标记照常推进。
                     time.sleep(0.05)
                     continue
                 try:
                     fd = os.open(node, os.O_RDONLY | os.O_NONBLOCK)
                     opens += 1
-                    # 同一行里的两个时间来自同一时刻
                     opened_at = time.monotonic()
                     emit(f"OPEN {node} {opened_at:.6f} {opened_at - start:.3f}")
                 except OSError:
@@ -267,7 +255,6 @@ def main():
             except BlockingIOError:
                 continue
             except OSError:
-                # 笔断开时节点失效，关闭后重新查找。两个时间取自同一时刻。
                 closed_at = time.monotonic()
                 emit(f"CLOSE {closed_at:.6f} {closed_at - start:.3f}")
                 os.close(fd)

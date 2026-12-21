@@ -1,13 +1,3 @@
-/*
- * loaf-alsd: 把 SDSP 环境光传感器的照度与色温通过会话 D-Bus 提供给桌面。
- *
- * DBY-W09 的 TCS3408 由 SDSP 固件驱动，ambient_light 报文的第一项是
- * lux，第二项是 CCT。上游 libssc 只暴露 lux，本服务使用带 CCT 补丁的
- * libssc，把两个值以 org.loaf.AmbientLight1 属性发布给 KWin 效果。
- *
- * 传感器依赖 hexagonrpcd 与 SDSP 固件，启动顺序不固定，因此连接失败时
- * 按固定间隔重试；D-Bus 名称与属性在传感器就绪前保持 Valid=false。
- */
 
 #include <gio/gio.h>
 #include <glib-unix.h>
@@ -20,11 +10,8 @@
 #define OBJECT_PATH "/org/loaf/AmbientLight"
 #define INTERFACE_NAME "org.loaf.AmbientLight1"
 
-/* 传感器未就绪时每 5 秒重试一次。 */
 #define SENSOR_RETRY_SECONDS 5
-/* 测量值到达频率为 10 Hz，D-Bus 属性按 1 Hz 节流，避免反复唤醒合成器。 */
 #define PROPERTY_UPDATE_INTERVAL_US (1 * G_TIME_SPAN_SECOND)
-/* 色温变化超过该值时不等待节流周期，立即发布。 */
 #define CCT_UPDATE_THRESHOLD 50.0
 
 static const gchar introspection_xml[] =
@@ -74,7 +61,6 @@ static Daemon app;
 
 static void maybe_emit_properties_changed (Daemon *d, gboolean force);
 
-/*****************************************************************************/
 
 static GVariant *
 property_value (Daemon *d, const gchar *name)
@@ -137,7 +123,6 @@ maybe_emit_properties_changed (Daemon *d, gboolean force)
 	}
 }
 
-/*****************************************************************************/
 
 static void
 sensor_measurement (SSCSensorLight *sensor, gfloat intensity, gpointer user_data)
@@ -164,7 +149,6 @@ sensor_cct_measurement (SSCSensorLight *sensor, gfloat cct, gpointer user_data)
 	maybe_emit_properties_changed (d, significant);
 }
 
-/*****************************************************************************/
 
 static void
 sensor_disconnect (Daemon *d)
@@ -200,10 +184,6 @@ sensor_schedule_retry (Daemon *d)
 		d->sensor_retry_id = g_timeout_add_seconds (SENSOR_RETRY_SECONDS, sensor_retry, d);
 }
 
-/*
- * 使用异步接口连接传感器。同步接口在 SSC 服务缺失时会自旋等待约 100 秒，
- * 期间主循环无法处理 D-Bus 请求；异步接口让属性服务始终保持响应。
- */
 static void
 sensor_open_ready (SSCSensorLight *sensor, GAsyncResult *result, gpointer user_data)
 {
@@ -262,7 +242,6 @@ sensor_connect_idle (gpointer user_data)
 	return G_SOURCE_REMOVE;
 }
 
-/*****************************************************************************/
 
 static void
 handle_properties_method (GDBusConnection *connection, const gchar *sender,
@@ -351,12 +330,7 @@ handle_sensor_method (GDBusConnection *connection, const gchar *sender,
 					       "Unknown method %s", method_name);
 }
 
-/*****************************************************************************/
 
-/*
- * 名称被其他实例占用或连接断开时退出，让 systemd 决定是否重新启动，
- * 避免两个进程同时向同一个对象路径发布属性。
- */
 static void
 on_name_lost (GDBusConnection *connection, const gchar *name, gpointer user_data)
 {
@@ -438,7 +412,6 @@ main (void)
 						      G_BUS_NAME_OWNER_FLAGS_NONE,
 						      NULL, on_name_lost, NULL, NULL);
 
-	/* 先完成名称注册，再在空闲回调里启动异步传感器连接。 */
 	g_idle_add (sensor_connect_idle, &app);
 
 	terminate_id = g_unix_signal_add (SIGTERM, on_terminate, &app);
