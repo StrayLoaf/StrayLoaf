@@ -1,4 +1,3 @@
-// DBY-W09 SD 根文件系统启动 FIT：只含内核与设备树，根在 microSD
 /dts-v1/;
 
 / {
@@ -17,10 +16,6 @@
 			entry = <0x0 0x91000000>;
 		};
 
-		/*
-		 * 内核解压后约 44 MiB（0x91000000 至 0x93C00000），
-		 * 设备树必须落在其上方，否则会被解压覆盖。
-		 */
 		fdt {
 			description = "DBY-W09 DTB";
 			data = /incbin/("dby-w09.dtb");
@@ -36,7 +31,6 @@
 		conf {
 			kernel = "kernel";
 			fdt = "fdt";
-			/* bootargs 由 U-Boot 环境变量传入，此处不生效 */
 		};
 	};
 };

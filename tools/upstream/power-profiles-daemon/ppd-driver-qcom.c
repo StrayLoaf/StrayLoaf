@@ -138,10 +138,6 @@ pick_capped_frequency (guint64 max_freq,
 
   target = max_freq * percent / 100;
 
-  /*
-   * 选择不超过目标的最大有效档位。频率表通常升序，但不能依赖顺序；
-   * 没有档位落在目标以下时回退到最小档位。
-   */
   for (i = 0; i < freqs->len; i++) {
     guint64 freq = g_array_index (freqs, guint64, i);
 
@@ -169,7 +165,6 @@ write_frequency (const char     *policy,
   g_autofree char *value = NULL;
 
   path = policy_path (policy, attribute);
-  /* sysfs 只接受十进制数字，不能带 locale 的千位分隔符。 */
   value = g_strdup_printf ("%" G_GUINT64_FORMAT, freq);
   return write_file_string (path, value, error);
 }
@@ -206,7 +201,6 @@ apply_policy (const char   *policy,
   {
     g_autofree char *current_path = policy_path (policy, "scaling_max_freq");
 
-    /* current_max 决定两条限制的写入顺序，读取失败时不能继续 */
     if (!read_uint64 (current_path, &current_max))
       return FALSE;
   }
@@ -233,10 +227,6 @@ apply_policy (const char   *policy,
   if (!write_file_string (governor_path, governor, error))
     return FALSE;
 
-  /*
-   * 内核要求 scaling_min_freq <= scaling_max_freq。提高下限时先写上限，
-   * 其余情况先写下限，避免中间状态越过另一端的限制。
-   */
   if (target_min >= current_max) {
     if (!write_frequency (policy, "scaling_max_freq", target_max, error))
       return FALSE;
@@ -272,7 +262,6 @@ apply_gpu_profile (PpdProfile profile,
   if (freqs->len == 0)
     return FALSE;
 
-  /* devfreq 的 min_freq/max_freq 会被当前档位限制，硬件范围取自可用频率表。 */
   hw_min = hw_max = g_array_index (freqs, guint64, 0);
   for (i = 1; i < freqs->len; i++) {
     guint64 freq = g_array_index (freqs, guint64, i);

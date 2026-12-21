@@ -2,8 +2,10 @@
 set -eu
 
 script_dir=$(unset CDPATH; cd -- "$(dirname -- "$0")" && pwd)
-SRC=${SRC:?指定 BlueZ 源码目录}
-SYS=${SYS:?指定交叉编译 sysroot}
+repo_root=$(unset CDPATH; cd -- "$script_dir/../../.." && pwd)
+workspace_dir=$(dirname -- "$repo_root")
+SRC=${SRC:-$workspace_dir/StrayLoaf/src/bluez-5.87}
+SYS=${SYS:-$workspace_dir/StrayLoaf/toolchains/arm64-sysroot}
 patch_file="$script_dir/0001-hog-ccc-read-failure.patch"
 
 if [ ! -d "$SRC" ]; then
@@ -15,7 +17,6 @@ if [ ! -d "$SYS" ]; then
 	exit 1
 fi
 
-# 补丁以反向预演判断是否已应用，重复运行脚本时跳过，首次运行时应用。
 if ! patch -p1 -d "$SRC" -R --dry-run -s < "$patch_file" >/dev/null 2>&1; then
 	patch -p1 -d "$SRC" < "$patch_file"
 fi
