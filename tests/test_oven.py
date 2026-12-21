@@ -76,8 +76,6 @@ def fetch(root: Path) -> int:
     return main(["-r", str(root), "--color", "never", "fetch", "testdev/mainline"])
 
 
-# 命令步骤引用仓库内的 marker.txt：只改它而不重新执行 fetch，pantry 里的旧产物照旧，
-# prepare 按旧内容记录输入，察觉不到差别，靠步骤指纹才能挡住
 PANTRY_RECIPE = """schema: 1
 device: testdev
 system: mainline
@@ -117,7 +115,6 @@ def make_pantry(root: Path, recorded: bool) -> None:
     if recorded:
         assert fetch(root) == 0
     else:
-        # 这一份产物来自加入步骤指纹之前的那一轮 fetch，盘上没有记录
         write(root, "pantry/testdev/copy.bin", "board\none\n")
 
 
@@ -136,15 +133,12 @@ def test_prepare_应用补丁并写阶段_crumb(tmp_path: Path, capsys) -> None:
     crumb = stage_crumb(tmp_path)
     assert crumb["stage"] == "prepare"
     assert crumb["status"] == "ok"
-    # 指纹按原料分开记，下游 mix 只看各自那一条
     assert crumb["output"]["units"]["kernel"]
     assert any(item["path"].startswith("patch/") for item in crumb["inputs"])
     assert any(item["path"] == "ingredient/kernel/1.0" for item in crumb["inputs"])
-    # 度量总是写进 crumb，终端上默认不展示
     assert set(crumb["metrics"]) >= {"cpu_self_s", "cpu_children_s", "rchar", "wchar"}
     assert crumb["metrics"]["out_bytes"] >= 0
     assert crumb["metrics"]["samples"] >= 1
-    # 明细落在 profile/：时序、命令与按进程名归并的用量
     stage = tmp_path / "out/oven/testdev/mainline/prepare"
     assert crumb["profile"]["samples"] == "profile/samples.ndjson"
     for name in ("samples.ndjson", "commands.ndjson", "processes.json"):
@@ -178,7 +172,6 @@ def test_调试模式打印阶段度量(tmp_path: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert "阶段度量" in out
     assert "CPU" in out
-    # 明细的位置随表给出，分析瓶颈时按路径取时间曲线与命令清单
     assert "明细" in out
     assert "prepare/profile" in out
 
@@ -194,8 +187,21 @@ def test_复用时不重做(tmp_path: Path, capsys) -> None:
     assert bake(tmp_path, "--resume") == 0
     assert "复用" in capsys.readouterr().out
     assert stage_crumb(tmp_path) == before
-    # 复用路径不重写明细，上一轮的采样曲线与 crumb 对得上
     assert samples.read_text(encoding="utf-8") == recorded
+
+
+def test_配方卡注释变化后复用(tmp_path: Path, capsys) -> None:
+    """YAML 配方卡的注释从内容指纹排除，值改动仍触发 prepare 重做。"""
+    make_tree(tmp_path, PATCH)
+    assert bake(tmp_path) == 0
+    first = stage_crumb(tmp_path)
+    capsys.readouterr()
+
+    recipe = tmp_path / "recipe/testdev/mainline/recipe.yaml"
+    recipe.write_text(recipe.read_text(encoding="utf-8") + "# 仅修改注释\n", encoding="utf-8")
+    assert bake(tmp_path, "--resume") == 0
+    assert "复用" in capsys.readouterr().out
+    assert stage_crumb(tmp_path)["inputs_digest"] == first["inputs_digest"]
 
 
 def test_补丁变化时重做(tmp_path: Path) -> None:
@@ -218,7 +224,6 @@ def test_原料缺失时终止并留痕(tmp_path: Path, capsys) -> None:
     assert "原料缺失" in capsys.readouterr().err
     crumb = stage_crumb(tmp_path)
     assert crumb["status"] == "failed"
-    # 终止的现场同样留明细：没有写入字节、只剩采样，据此判定卡在等待上
     assert crumb["profile"]["samples"] == "profile/samples.ndjson"
     stage = tmp_path / "out/oven/testdev/mainline/prepare"
     assert (stage / "profile/samples.ndjson").is_file()
@@ -259,7 +264,6 @@ def test_pantry_引用输入变化时提示先执行_fetch(tmp_path: Path, capsy
     assert bake(tmp_path) == 1
     assert "引用输入已变，先执行 gloves fetch" in capsys.readouterr().err
 
-    # 按提示重生成之后照常开烤
     assert fetch(tmp_path) == 0
     assert (tmp_path / "pantry/testdev/copy.bin").read_text(encoding="utf-8") == "board\ntwo\n"
     assert bake(tmp_path) == 0
@@ -311,8 +315,8 @@ def test_可复现时间戳与_uuid_稳定(tmp_path: Path, monkeypatch) -> None:
     first = crumb_mod.stable_uuid("demo/mainline/rootfs/fs")
     assert first == crumb_mod.stable_uuid("demo/mainline/rootfs/fs")
     assert first != crumb_mod.stable_uuid("demo/mainline/fit/fs")
-    assert first[14] == "5"  # RFC 4122 的 version 5 形态
-    assert first[19] in "89ab"  # variant 位
+    assert first[14] == "5"
+    assert first[19] in "89ab"
 
 
 def test_内核构建环境固定(tmp_path: Path, monkeypatch) -> None:
@@ -323,10 +327,8 @@ def test_内核构建环境固定(tmp_path: Path, monkeypatch) -> None:
     assert env["KBUILD_BUILD_TIMESTAMP"] == "2023-11-14 22:13:20 UTC"
     assert env["KBUILD_BUILD_VERSION"] == crumb_mod.KERNEL_BUILD_VERSION
     assert env["KBUILD_BUILD_USER"] == crumb_mod.KERNEL_BUILD_USER
-    # 构建者写成设备名，标识目标设备，与构建机名字无关
     assert env["KBUILD_BUILD_HOST"] == "dby-w09"
     assert env["SOURCE_DATE_EPOCH"] == "1700000000"
-    # 配方声明的变量由调用方叠加，这一层不会覆盖
     assert env["ARCH"] == "arm64"
 
     monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
@@ -352,7 +354,6 @@ def test_源码指纹跟着实现变化(tmp_path: Path, monkeypatch) -> None:
     main.write_text("VALUE = 2\n", encoding="utf-8")
     assert crumb_mod.source_digest() != first
 
-    # 字节码不进指纹：换解释器或缓存路径不会让复用无故失效
     before = crumb_mod.source_digest()
     (root / "__pycache__" / "cli.pyc").write_bytes(b"different")
     assert crumb_mod.source_digest() == before
@@ -386,7 +387,6 @@ def test_local_源码改动后重新展开(tmp_path: Path, capsys) -> None:
 
     expanded = tmp_path / "out/oven/testdev/mainline/prepare/src/hal/1.0/main.c"
     assert expanded.read_text(encoding="utf-8") == "a\n"
-    # 只有配方目录那一份，ingredient 下不再出现副本
     assert not (tmp_path / "ingredient/hal/1.0").exists()
     assert any(item["path"] == "local/hal" for item in first["inputs"])
     capsys.readouterr()

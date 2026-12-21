@@ -75,7 +75,6 @@ def make_tree(root: Path) -> None:
     write(root, "recipe/demo/gki/bootconfig-debug", "verifiedbootstate=orange\n")
     write(root, "recipe/demo/gki/recipe.yaml", RECIPE)
     write(root, "pantry/demo/vendor.img", b"VENDORBYTES")
-    # 带 AVB footer 的镜像：先按分区尺寸补零附加 footer，再由切片声明 erase_footer 去掉
     signed = write(root, "pantry/demo/signed.img", bytes(range(256)) * (SIGNED_BYTES // 256))
     subprocess.run(
         [
@@ -125,7 +124,6 @@ def test_槽位展开与头部字段(tmp_path: Path, capsys) -> None:
         "vendor",
         "vendor_stripped",
     }
-    # 两槽的内容相同，只有名字不同
     assert items["boot_a"]["sha256"] == items["boot_b"]["sha256"]
 
     loaf = only_loaf(tmp_path)
@@ -134,7 +132,6 @@ def test_槽位展开与头部字段(tmp_path: Path, capsys) -> None:
             "unpack_bootimg",
             "--boot_img",
             str(loaf / "boot_a" / "payload.img"),
-            # 显式指定 --out，输出落在用例目录内
             "--out",
             str(tmp_path / "unpacked"),
         ],
@@ -163,7 +160,6 @@ def test_erase_footer_去掉尾部签名(tmp_path: Path, capsys) -> None:
     loaf = only_loaf(tmp_path)
     payload = loaf / "vendor_stripped" / "payload.img"
     assert payload.stat().st_size == SIGNED_BYTES
-    # 去 footer 之后不再是 AVB 镜像，info_image 应当拒绝
     refused = subprocess.run(
         ["avbtool", "info_image", "--image", str(payload)],
         capture_output=True,
@@ -186,12 +182,9 @@ def test_vendor_boot_的_dtb_串与_bootconfig(tmp_path: Path, capsys) -> None:
         text=True,
         check=True,
     )
-    # dtb 按声明顺序拼成一串，bootconfig 两个文件顺序拼接、注释原样保留
     assert (out / "dtb").read_bytes() == b"DTBBYTES" + b"OVERLAYB"
     bootconfig = (out / "bootconfig").read_text(encoding="utf-8")
-    assert bootconfig.startswith("# 注释行忽略")
-    assert "a=1" in bootconfig and "verifiedbootstate=orange" in bootconfig
-    # 头部自身也读回来核对：版本与 vendor cmdline 落在 vendor_boot 段
+    assert bootconfig == "a=1\nverifiedbootstate=orange\n"
     info = subprocess.run(
         [
             "unpack_bootimg",
