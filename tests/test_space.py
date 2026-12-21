@@ -81,9 +81,7 @@ def test_无_reflink_时展开与基础各计一份(tmp_path: Path, monkeypatch)
     plan = space.estimate(layout, recipe, STAGES)
 
     assert plan.expand == 3000
-    # 编译树连同复制过来的源码：源码 1000 × 2.5
     assert plan.build == 2500
-    # rootfs 基础再克隆一份到 mix/rootfs
     assert plan.baseline == 2000
     assert plan.payload == 8 * GIB
     assert plan.pack == 8 * GIB + 4 * GIB
@@ -98,7 +96,6 @@ def test_reflink_时只计对象文件与新增数据(tmp_path: Path, monkeypatc
 
     assert plan.expand == 0
     assert plan.baseline == 0
-    # 源码部分与 prepare 产物共享，只有对象文件是新数据
     assert plan.build == 1500
     assert plan.pack == 4 * GIB
 
@@ -174,7 +171,7 @@ def test_空间不足时终止并列出分项(tmp_path: Path, monkeypatch) -> No
         space.preflight(layout, recipe, STAGES, Ui(color="never"))
     except GlovesError as exc:
         text = str(exc)
-    else:  # pragma: no cover - 空间足够时用例失败，提示落在断言里
+    else:
         raise AssertionError("空间不足时应当终止")
 
     assert "磁盘空间不足" in text

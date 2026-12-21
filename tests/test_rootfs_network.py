@@ -60,7 +60,6 @@ def test_从官方仓库装包(tmp_path: Path, capsys) -> None:
     assert all(versions.values())
     assert (mix / "rootfs/usr/lib/libz.so").exists()
     assert (mix / "rootfs/usr/bin/sudo").exists()
-    # 签名链完整：本地数据库里有包记录
     local = {entry.name for entry in (mix / "pacman/db/local").iterdir()}
     assert any(name.startswith("zlib-") for name in local)
     assert any(name.startswith("sudo-") for name in local)

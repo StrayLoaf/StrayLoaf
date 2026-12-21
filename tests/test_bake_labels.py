@@ -102,7 +102,6 @@ def test_标签写入与卷标(tmp_path: Path, capsys) -> None:
     assert payload.stat().st_size == 16 * 1024 * 1024
     assert "u:object_r:vendor_configs_file:s0" in ea_get(payload, "etc/a.conf")
     assert "u:object_r:hal_demo_exec:s0" in ea_get(payload, "bin/tool")
-    # 路径未列进标签表时按通用规则归为 vendor_file
     assert "u:object_r:vendor_file:s0" in ea_get(payload, "bin")
 
     info = subprocess.run(

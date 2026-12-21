@@ -43,7 +43,6 @@ def write(root: Path, relative: str, content: bytes | str) -> Path:
 
 def make_tree(root: Path, *, extra: str = "") -> None:
     write(root, "ingredient/kernel/k1/Image", b"KERNEL")
-    # 占位内容即可：mkdtboimg 只按文件字节数与声明顺序写表项
     write(root, "recipe/demo/gki/overlay-a.dtb", bytes(range(256)) * 8)
     write(root, "recipe/demo/gki/overlay-b.dtb", bytes(range(256)) * 4)
     write(root, "recipe/demo/gki/recipe.yaml", RECIPE.replace("{extra}", extra))
@@ -103,5 +102,4 @@ def test_payload_哈希与字节数进_crumb(tmp_path: Path, capsys) -> None:
     crumb = json.loads((loaf / "crumb.json").read_text(encoding="utf-8"))
     item = next(entry for entry in crumb["payloads"] if entry["slice"] == "dtbo")
     assert item["bytes"] == payload(tmp_path).stat().st_size
-    # 产出的字节数落在这条 crumb 里，重算的哈希与之一致
     assert item["sha256"] == hashlib.sha256(payload(tmp_path).read_bytes()).hexdigest()

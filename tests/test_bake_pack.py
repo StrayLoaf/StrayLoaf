@@ -179,7 +179,6 @@ def test_全流程产出_loaf(tmp_path: Path, capsys) -> None:
 def test_crumb_记录_tarball_来源(tmp_path: Path) -> None:
     """tarball 原料把 url 与 sha256 写进 crumb，拿到 loaf 即可追溯源码来源。"""
     make_tree(tmp_path)
-    # 全为数字的 sha256 会被 YAML 当成整数，故用一个带字母的真实哈希
     digest = hashlib.sha256(b"tool-1.0").hexdigest()
     text = (tmp_path / "recipe/demo/mainline/recipe.yaml").read_text(encoding="utf-8")
     text = text.replace(
@@ -230,7 +229,6 @@ def test_同一份输入重做_bake_得到相同_loaf_id(tmp_path: Path) -> None
     shutil.rmtree(tmp_path / "out/oven/demo/mainline/bake")
     shutil.rmtree(first)
 
-    # mkimage 的 timestamp 精度到秒：隔开一秒，未固定的时间才会体现到字节上
     time.sleep(1.05)
     assert bake(tmp_path, "--resume") == 0
     second = loaf_dir(tmp_path)

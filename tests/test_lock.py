@@ -67,7 +67,6 @@ def test_构建锁写入持有者(tmp_path: Path) -> None:
 
 def test_重复加设备锁时终止(tmp_path: Path) -> None:
     layout = make_layout(tmp_path)
-    # 同一进程两次加设备锁：第二次进入时抛出，pytest.raises 捕获
     with (
         device_lock(layout),
         pytest.raises(LockError, match="设备锁被占用"),

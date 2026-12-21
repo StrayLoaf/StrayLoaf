@@ -99,7 +99,6 @@ def test_替换写进源码树(tmp_path: Path) -> None:
     apply(tree, load(tmp_path), {"bd-address": ADDRESS}, Ui(color="never"))
     assert target.read_text(encoding="utf-8") == f"local-bd-address = {ADDRESS};\n"
 
-    # 已替换过的文件再执行一次不改变内容
     apply(tree, load(tmp_path), {"bd-address": ADDRESS}, Ui(color="never"))
     assert target.read_text(encoding="utf-8") == f"local-bd-address = {ADDRESS};\n"
 

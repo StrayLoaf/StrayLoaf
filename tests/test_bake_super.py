@@ -126,16 +126,13 @@ def test_成员尺寸已指定时按声明拼镜像(tmp_path: Path, capsys) -> N
 
     loaf = only_loaf(tmp_path)
     payload = loaf / "super" / "payload.img"
-    # 8 MiB + 4 MiB 成员、128 KiB 元数据，向上舍入到 1 MiB
     assert payload.stat().st_size == 13 * MIB
 
     info = lpdump(payload)
     assert "Name: system_a" in info
     assert "Name: vendor_a" in info
-    # 8 MiB 与 4 MiB 换成扇区：16384 与 8192
     assert "0 .. 16383 linear super" in info
     assert "0 .. 8191 linear super" in info
-    # main 组的上限为成员合计，不加元数据
     assert "Maximum size: 12582912 bytes" in info
 
 
@@ -187,7 +184,6 @@ def test_成员_erase_footer_按去尾部后的尺寸推算(tmp_path: Path, caps
 
     staged = tmp_path / "out/oven/demo/gki/bake/super/system_a.img"
     assert staged.stat().st_size == SIGNED_BYTES
-    # 来源镜像保持原样，crumb 里的 image_bytes 记录去 footer 后的尺寸
     assert (tmp_path / "ingredient/system/gsi-test/system.img").stat().st_size == (SIGNED_PARTITION)
     members = {m["partition"]: m for m in bake_crumb(tmp_path)["super"]["members"]}
     assert members["system_a"]["image_bytes"] == SIGNED_BYTES

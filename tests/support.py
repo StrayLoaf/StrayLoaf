@@ -39,7 +39,7 @@ def sandbox_ready() -> tuple[bool, str]:
         return False, "缺少 " + "、".join(lacking)
     try:
         sandbox.mapping()
-    except Exception as exc:  # noqa: BLE001 - 缺少 subuid 时把原因带进跳过理由
+    except Exception as exc:  # noqa: BLE001
         return False, str(exc)
     return True, ""
 

@@ -35,9 +35,7 @@ def test_峰值内存取整棵进程树() -> None:
         ["bash", "-c", f"{sys.executable} -c 'a=bytearray(120<<20)'"], stdin_text=None
     )
     assert result.ok
-    # 120 MiB 的字节串加上解释器自身，留一成余量
     assert result.rss_peak_bytes >= 100 * MIB
-    # CPU 时间按秒记录，子树里运行过解释器便不会为零
     assert result.cpu_s > 0
 
 
@@ -90,7 +88,6 @@ def test_命令结算记在当前阶段(tmp_path: Path) -> None:
             failure="编译失败",
             label="kernel zImage",
         )
-    # 阶段之外的命令不进任何度量，这里只核对阶段之内记录的一条
     command.execute(["true"])
 
     assert len(gauge.commands) == 1

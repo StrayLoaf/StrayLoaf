@@ -36,7 +36,6 @@ def test_非终端按里程碑输出(capsys) -> None:
     assert "ingredient/kernel" in out
     assert "100%" in out
     assert "用时" in out
-    # 里程碑输出避开每 5% 一行的密度，最多 11 行加终态
     assert len(out.strip().splitlines()) <= 12
 
 
@@ -52,7 +51,6 @@ def test_缺少总量时按时间输出(capsys) -> None:
     ui = Ui(color="never")
     progress = Progress(ui, "git", total=None)
     progress.update(1234)
-    # 首次 update 即触发 0 号里程碑
     assert "git" in capsys.readouterr().out
     progress.update(5678)
     progress.finish(done=5678)
@@ -83,9 +81,9 @@ def test_http_经_aria2(tmp_path: Path, capsys) -> None:
     serve_dir.mkdir()
     (serve_dir / "pkg.bin").write_bytes(b"y" * (3 << 20))
 
-    handler = lambda *args, **kwargs: http.server.SimpleHTTPRequestHandler(  # noqa: E731
-        *args, directory=str(serve_dir), **kwargs
-    )
+    def handler(*args, **kwargs):
+        return http.server.SimpleHTTPRequestHandler(*args, directory=str(serve_dir), **kwargs)
+
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

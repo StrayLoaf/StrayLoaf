@@ -18,17 +18,14 @@ ROOT = Path(__file__).parents[1]
 TOOL = ROOT / "tools/host/qcom/xbl-fv.py"
 XBL = ROOT / "dump/loaf/xbl.img"
 
-# EFI GUID 的字节序：前三段小端，后两段按书写顺序
 SMEM = bytes.fromhex("d0c7e5f439d2cb47aacd7f66ef763238")
 SPMI = bytes.fromhex("6b305ffa7df4c44aa47d882f8204ec30")
 UFS_DEPEX = b"\x02" + SMEM + b"\x02" + SPMI + b"\x03\x08"
 
-# SdccDxe 的依赖表达式：Clock 与 Timer 两个架构协议都要在位，SimpleInit 靠这个驱动读 SD 卡
 CLOCK = bytes.fromhex("e6fa1a245f886c4fa7eac28eab79c3e5")
 TIMER = bytes.fromhex("b3ccba26426fd411bce70080c73c8881")
 SDCC_DEPEX = b"\x02" + CLOCK + b"\x02" + TIMER + b"\x03\x08"
 
-# 六个驱动的 FFS GUID，取自 edk2-msm 的 dxe.fdf.inc 与 dby-w09.fdf.inc
 KNOWN_GUIDS = {
     "ButtonsDxe": "5BD181DB-0487-4F1A-AE73-820E165611B3",
     "ChargerExDxe": "2E3042F3-2BB9-463F-8866-56D75B7C4AB0",
@@ -38,16 +35,11 @@ KNOWN_GUIDS = {
     "XhciPciEmulation": "BEB12BEE-F6E1-11E1-9FB8-6C626DE4AEB1",
 }
 
-# UsbInitDxe 的依赖表达式只有 USB_CONFIG：它要在 UsbConfigDxe 装好协议之后
-# 才能把核心配置成设备模式
 USB_CONFIG = bytes.fromhex("3fb022e750b2ce428ebd5bd51812d037")
 USB_INIT_DEPEX = b"\x02" + USB_CONFIG + b"\x08"
 
-# ChargerExDxe 的依赖表达式是 TRUE，任何时刻都可以派发；它提供 UsbConfigDxe
-# 在入口处查询的 gChargerExProtocolGuid
 CHARGER_EX_DEPEX = b"\x06\x08"
 
-# 运行时按 UI 名查找的配置档：名字与字节数，取自厂商 DXE 固件卷
 CONFIGS = {
     "SecParti.cfg": 4308,
     "uefipil.cfg": 5545,
@@ -99,7 +91,6 @@ def test_提取的驱动与_FDF_清单一致(tmp_path: Path) -> None:
     for name in folders:
         assert (out / name / f"{name}.efi").is_file(), name
 
-    # XhciDxe 没有依赖表达式，其余 31 个都有，与两份 FDF 的 SECTION 写法一致
     depex = sorted(path.stem for path in out.glob("*/*.depex"))
     assert len(depex) == 31
     assert "XhciDxe" not in depex
@@ -121,7 +112,6 @@ def test_提取的驱动与_FDF_清单一致(tmp_path: Path) -> None:
     assert len(uefiplat) == 8153
     assert uefiplat.startswith(b"[Config]\nVersion = 3\n")
 
-    # 配置档按 UI 名与厂商 GUID 核对，落盘文件名就是 UI 名
     assert sorted(path.name for path in config.iterdir()) == sorted(CONFIGS)
     for name, size in CONFIGS.items():
         assert (config / name).stat().st_size == size, name

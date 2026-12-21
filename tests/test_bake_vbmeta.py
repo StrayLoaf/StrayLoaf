@@ -97,7 +97,6 @@ def test_vbmeta_收录描述并写_flags_与属性(tmp_path: Path, capsys) -> No
     text = info(payload)
     assert "Flags:                    2" in text
     assert "Prop: strayloaf_loaf_id -> 'demo'" in text
-    # chain 按槽位对称解析：vbmeta_a 只收 boot_a 的描述，盐与摘要逐字对上
     boot = info(loaf(tmp_path) / "boot_a" / "payload.img")
     match = re.search(r"Salt:\s+(\w+)", boot)
     assert match is not None
@@ -130,7 +129,6 @@ def test_footer_记录进_bake_crumb(tmp_path: Path, capsys) -> None:
 
 
 def test_链条里没有描述时终止(tmp_path: Path, capsys) -> None:
-    # 被链接的切片没声明 avb：avbtool 拒绝收录，错误信息带在终止原因里
     recipe = RECIPE.replace("    avb: {size: 1M}\n", "")
     make_tree(tmp_path, recipe=recipe)
     assert bake(tmp_path) == 1

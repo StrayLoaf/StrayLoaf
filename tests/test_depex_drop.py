@@ -19,14 +19,12 @@ TOOL = ROOT / "tools/host/qcom/depex-drop.py"
 EXTRACT = ROOT / "tools/host/qcom/xbl-fv.py"
 XBL = ROOT / "dump/loaf/xbl.img"
 
-# 合成表达式里使用的协议 GUID
 GUID_A = "11111111-2222-3333-4444-555555555555"
 GUID_B = "66666666-7777-8888-9999-aaaaaaaaaaaa"
 GUID_C = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
 SMBB = "76b95dad-1e66-4d98-9ce7-b294d9596895"
 CHARGER_EX = "6edc8a6d-2663-43cd-90ff-4621ffd10df5"
 
-# 操作码
 PUSH = b"\x02"
 AND = b"\x03"
 END = b"\x08"
@@ -92,7 +90,6 @@ def test_表达式里没有该_GUID_时终止(tmp_path: Path) -> None:
 
     assert result.returncode != 0
     assert "没有这些 GUID" in result.stderr
-    # 失败时保留原文件，构建可以对着原件复核
     assert depex.read_bytes() == payload
 
 
@@ -191,8 +188,6 @@ def extracted(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(XBL),
             "--out-dir",
             str(out),
-            # 配置档的输出位置一并给全：工具的三个缺省值都相对当前目录，漏一项就会
-            # 在 pytest 的工作目录里建出 Platform/，而那棵树不属于仓库
             "--config-dir",
             str(out / "configs"),
             "--meta-dir",
@@ -240,6 +235,5 @@ def test_厂商_UsbConfigDxe_追加充电器协议(extracted: Path) -> None:
     operands = [item for item in after if isinstance(item, uuid.UUID)]
     previous = [item for item in before if isinstance(item, uuid.UUID)]
     assert operands == previous + [uuid.UUID(CHARGER_EX)]
-    # 追加项接在原表达式的 AND 链之后，原字节（除末尾 END）保持不变
     assert after_text == original[:-1] + push(CHARGER_EX) + AND + END
     assert len(after_text) == 5 * 17 + 4 + 1

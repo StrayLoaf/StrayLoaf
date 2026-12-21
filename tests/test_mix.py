@@ -21,7 +21,6 @@ from gloves.ui import Ui
 from oven import mix
 
 MAKEFILE = "hello: hello.c\n\t$(CC) -o hello hello.c\n"
-# 先编译对象再链接：ccache 只缓存单独的编译调用，这条形式才能看出命中
 TWO_STEP_MAKEFILE = (
     "hello: hello.o\n\t$(CC) -o hello hello.o\nhello.o: hello.c\n\t$(CC) -c -o hello.o hello.c\n"
 )
@@ -66,7 +65,6 @@ slices:
 """
 
 
-# 只把构建环境写进产物的 Makefile：用于核对 mix 传给 make 的 KBUILD_BUILD_* 变量
 STAMP_MAKEFILE = (
     "stamp.txt:\n"
     "\t@printf '%s %s %s@%s\\n' \"$(KBUILD_BUILD_TIMESTAMP)\" "
@@ -159,7 +157,6 @@ def test_mix_编译并收集产物(tmp_path: Path, capsys) -> None:
     units = json.loads(
         (tmp_path / "out/oven/testdev/mainline/mix/units.json").read_text(encoding="utf-8")
     )
-    # 单元用时总是写入 units.json：一次烘烤的耗时集中在少数单元上
     assert units["tool"]["elapsed_s"] >= 0
     assert "编译 ingredient/tool/1.0" in capsys.readouterr().out
 
@@ -207,12 +204,40 @@ def test_引用的文件内容变化时重做(tmp_path: Path, capsys) -> None:
     assert (artifacts / "marker.txt").read_text(encoding="utf-8") == "changed\n"
 
 
+def test_片段注释变化后单元继续复用(tmp_path: Path, capsys) -> None:
+    """Kconfig 片段的注释与空行从内容指纹排除，有效内容改动仍触发单元重编。"""
+    make_tree(tmp_path)
+    recipe = tmp_path / "recipe/testdev/mainline/recipe.yaml"
+    recipe.write_text(
+        RECIPE.replace(
+            "          - from: marker.txt\n            to: marker.txt\n",
+            "          - from: marker.txt\n            to: marker.txt\n"
+            "          - from: board.fragment\n            to: board.fragment\n",
+        ),
+        encoding="utf-8",
+    )
+    fragment = write(tmp_path, "recipe/testdev/mainline/board.fragment", "# 说明\nCONFIG_DEMO=y\n")
+    assert bake(tmp_path) == 0
+    first = mix_crumb(tmp_path)
+    capsys.readouterr()
+
+    fragment.write_text("\nCONFIG_DEMO=y\n# 换成另一段说明\n", encoding="utf-8")
+    assert bake(tmp_path, "--resume") == 0
+    out = capsys.readouterr().out
+    assert "未变化，复用" in out
+    assert mix_crumb(tmp_path)["inputs_digest"] == first["inputs_digest"]
+
+    fragment.write_text("# 内容改动\nCONFIG_DEMO=n\n", encoding="utf-8")
+    assert bake(tmp_path, "--resume") == 0
+    assert "复用 ingredient/tool" not in capsys.readouterr().out
+    assert mix_crumb(tmp_path)["inputs_digest"] != first["inputs_digest"]
+
+
 def test_编译失败时终止并留痕(tmp_path: Path, capsys) -> None:
     make_tree(tmp_path, source="int main(void) { return missing_symbol; }\n")
     assert bake(tmp_path) == 1
     err = capsys.readouterr().err
     assert "编译失败" in err
-    # 失败提示带回来日志尾部，源文件里的缺失符号会出现在里面
     assert "missing_symbol" in err
     crumb = mix_crumb(tmp_path)
     assert crumb["status"] == "failed"
@@ -233,7 +258,6 @@ def test_交叉编译器缺失时终止(tmp_path: Path, capsys) -> None:
     )
     assert bake(tmp_path) == 1
     err = capsys.readouterr().err
-    # 交叉编译器属于宿主依赖，开烤前的依赖核对提前终止，不再等到 mix 阶段
     assert "宿主依赖缺失" in err
     assert "not-a-real-toolchain-gcc" in err
 
@@ -280,7 +304,6 @@ def add_unit(root: Path, name: str, makefile: str) -> None:
 def test_单元失败后_resume_跳过已完成的单元(tmp_path: Path, capsys) -> None:
     """一个单元失败时，前面做完的单元保持原样（内核一次完整编译要十几分钟）。"""
     make_tree(tmp_path)
-    # 第二次编译成功：首个单元成功一次后写入标记，模拟「失败原因已解决」
     add_unit(
         tmp_path,
         "extra",
@@ -341,7 +364,6 @@ def test_编译缓存按单元共用一份(tmp_path: Path) -> None:
     bin_dir = layout.cache / "ccache-bin"
     assert got["PATH"].split(os.pathsep)[0] == str(bin_dir)
     assert got["CCACHE_DIR"] == str(layout.cache / "ccache")
-    # 上限与压缩写进缓存目录的配置，避免环境变量每轮重复注入
     conf = (layout.cache / "ccache/ccache.conf").read_text(encoding="utf-8")
     assert "max_size = 20G" in conf
     assert "compression = true" in conf
@@ -352,7 +374,6 @@ def test_编译缓存按单元共用一份(tmp_path: Path) -> None:
         assert link.is_symlink()
         assert link.resolve() == ccache.resolve()
 
-    # 重复调用不改链接，不重复往 PATH 里加目录，也不覆盖使用者改过的配置
     (layout.cache / "ccache/ccache.conf").write_text("max_size = 1G\n", encoding="utf-8")
     again = mix._ccache_env(layout, "aarch64-linux-gnu-", env, Ui("never"))
     assert again["PATH"] == got["PATH"]
@@ -370,10 +391,8 @@ def test_声明编译缓存但宿主没有_ccache_时终止(tmp_path: Path) -> N
 def test_配方声明后才用编译缓存(tmp_path: Path, capsys) -> None:
     """build.cache 缺省关闭；开启时 crumb 里写入开关、目录与命中数。"""
     require("cp", "make", "cc", "ccache")
-    # ccache 只缓存单独的编译调用，一步到位的「编译并链接」会原地退回真编译器
     make_tree(tmp_path, makefile=TWO_STEP_MAKEFILE)
     assert bake(tmp_path) == 0
-    # 摘要缓存落在 cache/，编译缓存则只按配方里的 build.cache 铺开
     assert not (tmp_path / "cache/ccache").exists()
     assert "cache" not in mix_crumb(tmp_path)
     capsys.readouterr()
@@ -381,7 +400,6 @@ def test_配方声明后才用编译缓存(tmp_path: Path, capsys) -> None:
     text = (tmp_path / "recipe/testdev/mainline/recipe.yaml").read_text(encoding="utf-8")
     text = text.replace("        targets: [hello]", "        cache: true\n        targets: [hello]")
     write(tmp_path, "recipe/testdev/mainline/recipe.yaml", text)
-    # 构建树还在，源码不变时 make 无事可做；改一行源码让这一轮真的编译一次
     write(
         tmp_path,
         "ingredient/tool/1.0/hello.c",
@@ -395,12 +413,10 @@ def test_配方声明后才用编译缓存(tmp_path: Path, capsys) -> None:
     assert crumb["cache"]["misses"] >= 1
     assert "编译缓存 命中" in capsys.readouterr().out
 
-    # 构建树重建后的同一次编译应当直接命中旧结果
     shutil.rmtree(tmp_path / "out/oven/testdev/mainline/mix/build/tool")
     assert bake(tmp_path) == 0
     assert mix_crumb(tmp_path)["cache"]["hits"] >= 1
 
-    # 应急开关：声明照旧，本轮不注入 ccache，理由写进 crumb
     assert bake(tmp_path, "--no-cache") == 0
     assert mix_crumb(tmp_path)["cache"]["skipped"] == "--no-cache"
 
@@ -466,7 +482,6 @@ def test_复用构建树时覆盖只读文件(tmp_path: Path) -> None:
     assert (target / "objects/pack.pack").read_bytes() == b"pack"
 
 
-# 构建脚本后端的最小样本：脚本自己在源码树里产出 outputs，内容带上收到的参数与注入的环境
 SCRIPT = """#!/bin/bash
 set -euo pipefail
 out=$1
@@ -519,7 +534,6 @@ def test_脚本后端执行并收集产物(tmp_path: Path) -> None:
     artifact = tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool/result.txt"
     text = artifact.read_text(encoding="utf-8")
     assert "args=result.txt marker" in text
-    # 与 make 单元同一套环境：SOURCE_DATE_EPOCH 由 crumb 注入
     assert "epoch=0" in text
 
     log = tmp_path / "out/oven/testdev/mainline/mix/log/tool.log"
@@ -541,7 +555,6 @@ def test_脚本看得见调用方的环境(tmp_path: Path, monkeypatch) -> None:
         encoding="utf-8"
     )
     assert "probe=seen" in text
-    # mix 自己定下的值仍然生效：未声明时构建时刻为 0
     assert "epoch=0" in text
 
 
@@ -609,3 +622,52 @@ def test_构建单元互相引用时终止() -> None:
     }
     with pytest.raises(RecipeError, match="互相引用"):
         mix._ordered(units)
+
+
+def test_profile_环境覆盖构建身份(tmp_path: Path) -> None:
+    """profile 的 env 覆盖 crumb.kernel_env 的默认构建者与主机。"""
+    require("cp", "make", "cc")
+    write(tmp_path, "ingredient/tool/1.0/Makefile", STAMP_MAKEFILE)
+    text = STAMP_RECIPE + (
+        "profiles:\n"
+        "  dev: {env: {KBUILD_BUILD_USER: CoWave-Fall, KBUILD_BUILD_HOST: StrayLoaf}}\n"
+        "  release: {env: {KBUILD_BUILD_USER: DBY-W09, KBUILD_BUILD_HOST: StrayLoaf}}\n"
+    )
+    write(tmp_path, "recipe/testdev/mainline/recipe.yaml", text)
+    assert bake(tmp_path, "--profile", "release") == 0
+    stamp = tmp_path / "out/oven/testdev/mainline/mix/artifacts/tool/stamp.txt"
+    assert stamp.read_text(encoding="utf-8").strip().endswith("DBY-W09@StrayLoaf")
+
+
+def test_profile_环境与构建记录写入_crumb(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    os.chmod(tmp_path / "pantry/testdev", 0o700)
+    keys = tmp_path / "pantry/testdev/keys/cowave-fall"
+    keys.mkdir(parents=True)
+    os.chmod(keys, 0o700)
+    key = keys / "kernel-signing.pem"
+    key.write_text("key body\n", encoding="utf-8")
+    os.chmod(key, 0o600)
+    (keys / "kernel-signing.x509").write_text("cert body\n", encoding="utf-8")
+    text = (tmp_path / "recipe/testdev/mainline/recipe.yaml").read_text(encoding="utf-8")
+    text = text.replace(
+        "        targets: [hello]\n",
+        "        signing_key: pantry:keys/cowave-fall/kernel-signing.pem\n"
+        "        targets: [hello]\n",
+    )
+    text += (
+        "profiles:\n"
+        "  dev: {env: {KBUILD_BUILD_USER: CoWave-Fall, KBUILD_BUILD_HOST: StrayLoaf}}\n"
+        "  release: {env: {KBUILD_BUILD_USER: DBY-W09, KBUILD_BUILD_HOST: StrayLoaf}}\n"
+    )
+    write(tmp_path, "recipe/testdev/mainline/recipe.yaml", text)
+    assert bake(tmp_path, "--profile", "release") == 0
+    crumb = mix_crumb(tmp_path)
+    assert crumb["build"]["profile"] == "release"
+    assert crumb["build"]["identity"] == "DBY-W09@StrayLoaf"
+    assert crumb["build"]["signing_key"]["certificate_sha256"]
+
+    before = crumb["inputs_digest"]
+    (keys / "kernel-signing.x509").write_text("changed cert\n", encoding="utf-8")
+    assert bake(tmp_path, "--profile", "release", "--resume") == 0
+    assert mix_crumb(tmp_path)["inputs_digest"] != before

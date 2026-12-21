@@ -41,7 +41,6 @@ def test_chown_落到宿主_subid(tmp_path: Path) -> None:
     stat = os.stat(target)
     assert stat.st_uid == ids.subuid.start + 976
     assert stat.st_gid == ids.subgid.start + 976
-    # 沙箱内查回的属主仍是 977，镜像打包依赖这一点
     seen = sandbox.run(["/usr/bin/stat", "-c", "%u:%g", str(target)], mounts=False)
     assert seen.strip() == "977:977"
 
@@ -51,7 +50,6 @@ def test_挂载模式提供_proc(tmp_path: Path) -> None:
     root.mkdir()
     output = sandbox.run(["/usr/bin/ls", str(root / "proc")], rootfs=root, mounts=True)
     assert "self" in output.split()
-    # 命名空间退出后应当已经卸载
     assert list((root / "proc").iterdir()) == []
 
 

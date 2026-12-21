@@ -118,7 +118,6 @@ def test_ext4_附加_hashtree_footer_并按印章签名(tmp_path: Path, capsys) 
     assert bake(tmp_path) == 0, capsys.readouterr().err
 
     payload = only_loaf(tmp_path) / "vendor" / "payload.img"
-    # 分区尺寸来自 hardware.partitions，镜像按它补齐并追加 hashtree
     assert payload.stat().st_size == 32 * 1024 * 1024
     text = info(payload)
     assert "Hashtree descriptor:" in text
@@ -156,12 +155,11 @@ def test_crumb_签名可复现且能验签(tmp_path: Path, capsys) -> None:
     make_key(tmp_path)
     assert bake(tmp_path) == 0, capsys.readouterr().err
     first = json.loads((only_loaf(tmp_path) / "crumb.json").read_text("utf-8"))["stamp"]
-    assert len(first["signature"]) == 512  # RSA-2048 的 SHA-256 签名，十六进制后 512 字符
+    assert len(first["signature"]) == 512
 
     shutil.rmtree(tmp_path / "out")
     assert bake(tmp_path) == 0, capsys.readouterr().err
     second = json.loads((only_loaf(tmp_path) / "crumb.json").read_text("utf-8"))["stamp"]
-    # built_at 不参与签名范围，同一组输入重做得到同一个签名
     assert second["signature"] == first["signature"]
 
     assert main(["-r", str(tmp_path), "--color", "never", "verify", "demo-gki"]) == 0

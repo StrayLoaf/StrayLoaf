@@ -133,9 +133,7 @@ def test_属主不可读的文件交给沙箱读取(tmp_path: Path) -> None:
     path.chmod(0o111)
     expected = hashlib.sha256(b"#!/bin/sh\ntrue\n").hexdigest()
     assert hash_file(path) == expected
-    # 内容模式走同一套沙箱兜底，沙箱里的 xxh128sum 与库内的实现同值
     assert content_digest(path) == xxhash.xxh3_128(b"#!/bin/sh\ntrue\n").hexdigest()
-    # 改写内容（先恢复写权限，再收回权限）后指纹变化
     before = tree_digest(tmp_path, content=True)
     path.chmod(0o600)
     path.write_text("#!/bin/sh\nfalse\n", encoding="utf-8")
@@ -154,7 +152,6 @@ def test_缓存按路径_字节数与_mtime_命中(tmp_path: Path) -> None:
     path.write_text("world\n", encoding="utf-8")
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert tree_digest(tree, content=True) == first
-    # 关掉缓存就按字节重新算：缓存省的是读取，它认的是路径、字节数与 mtime 三项
     assert tree_digest(tree, content=True, cache=False) != first
 
 

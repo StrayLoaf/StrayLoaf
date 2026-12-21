@@ -83,7 +83,6 @@ def test_headers_and_mirror(generated: dict[str, bytes]) -> None:
     check_header(generated["phead"], table)
     check_header(generated["bhead"], generated["backup"][0 : count * size])
     assert primary[2 * SECTOR : 2 * SECTOR + count * size] == generated["backup"][0 : count * size]
-    # 保护性 MBR 与主表头之间的那块引导代码原样保留
     assert primary[510:512] == b"\x55\xaa"
     assert primary[:SECTOR] == generated["base"][:SECTOR]
 
@@ -114,7 +113,6 @@ def test_tail_chain_is_contiguous(generated: dict[str, bytes]) -> None:
         assert last >= first
         cursor = last + 1
     assert bounds(new["userdata"])[1] == last_usable
-    # super 及其之前的分区字节保持原样
     old = entries(generated["base"], generated["base"][SECTOR : 2 * SECTOR])
     moved = {"staging", "recovery_vbmeta", "recovery", "recovery_ramdisk"}
     moved |= {"recovery_vendor", "ramdisk", "userdata"}

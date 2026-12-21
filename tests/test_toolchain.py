@@ -80,7 +80,6 @@ def test_切片格式决定打包工具(tmp_path: Path) -> None:
     stages = ("prepare", "mix", "bake", "pack")
 
     loose = names(recipe, stages)
-    # 尚未选定格式时按声明的候选准备，交互阶段选到哪一种都不会缺件
     assert {"mkfs.ext4", "mkfs.f2fs", "sload.f2fs"} <= loose
 
     pinned = names(recipe, stages, pinned={"filesystem": "ext4"})

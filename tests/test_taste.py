@@ -23,7 +23,6 @@ taste:
     - {name: vendor, run: "mount | grep ' /vendor '", expect_contains: "/vendor"}
 """
 
-# 同一检查项写成块映射，用于构造「两项期望」一类非法声明
 BOOT_CHECK_BLOCK = """    - name: boot-complete
       run: getprop sys.boot_completed
       expect: '1'
@@ -52,7 +51,6 @@ def test_adb_通道展开检查项(tmp_path: Path) -> None:
     assert plan.tools == ("adb",)
     assert [check["name"] for check in plan.checks] == ["boot-complete", "vendor"]
     assert plan.checks[0]["timeout"] == 120
-    # 未声明超时的检查用缺省值
     assert plan.checks[1]["timeout"] == taste_mod.DEFAULT_TIMEOUT
 
 

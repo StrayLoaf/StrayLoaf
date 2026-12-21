@@ -35,7 +35,6 @@ def resolve(overrides: dict[str, str] | None = None, saved: dict | None = None) 
 def test_预置项覆盖默认值() -> None:
     answers = resolve({"desktop": "plasma", "filesystem": "f2fs", "create_user": "false"})
     assert answers == {"desktop": "plasma", "filesystem": "f2fs", "create_user": False}
-    # create_user 为假时 user_name 不出现
     assert "user_name" not in answers
 
 

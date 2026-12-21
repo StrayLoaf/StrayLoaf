@@ -80,18 +80,14 @@ def write(root: Path, relative: str, content: bytes | str) -> Path:
 
 def make_tree(root: Path) -> None:
     write(root, "ingredient/kernel/android17-6.18/Image", b"KERNELBYTES")
-    # pantry 里的参考 HAL
     write(root, "pantry/demo/vendor-part/bin/hw/foo", "#!/system/bin/sh\n")
     write(root, "pantry/demo/vendor-part/etc/init/foo.rc", "service foo /vendor/bin/hw/foo\n")
     write(root, "pantry/demo/vendor-part/lib64/libbar.so", b"BAR")
     write(root, "pantry/demo/extra.prop", "ro.vendor.demo=1\n")
-    # 配方声明为 material 的外部目录，可以是同一轮构建的产物
     write(root, "extra-mat/note.txt", "built\n")
-    # 配方目录里的本仓产物与固件
     write(root, "recipe/demo/gki/hal-local/lib64/libbar.so", b"LOCAL-BAR")
     write(root, "recipe/demo/gki/firmware/a.bin", b"AAA")
     write(root, "recipe/demo/gki/firmware/sub/b.bin", b"BBB")
-    # 第二个根：同名文件以先出现的根为准，只在它里有的文件并进来
     write(root, "recipe/demo/gki/firmware-extra/a.bin", b"OTHER")
     write(root, "recipe/demo/gki/firmware-extra/sub/c.bin", b"CCC")
     write(root, "recipe/demo/gki/sensor-config/sns_a.json", "{}\n")
@@ -143,7 +139,6 @@ def test_铺树与标签映射(tmp_path: Path, capsys) -> None:
     assert (tree / "etc" / "persist").is_symlink()
     assert str((tree / "etc" / "persist").readlink()) == "/mnt/vendor/persist"
     assert (tree / "etc" / "note.txt").read_text(encoding="utf-8") == "built\n"
-    # 两个根的目录按并集合并，同名文件用第一个根
     assert (tree / "firmware" / "a.bin").read_bytes() == b"AAA"
     assert (tree / "firmware" / "sub" / "c.bin").read_bytes() == b"CCC"
 
@@ -166,7 +161,6 @@ def test_镜像内容与标签(tmp_path: Path, capsys) -> None:
         tmp_path, "ea_get /firmware/sub/b.bin security.selinux"
     )
     assert "ro.vendor.demo=1" in debugfs(tmp_path, "cat /build.prop")
-    # globs 只挑匹配的那一份，同目录的其它文件不进树
     assert "{}" in debugfs(tmp_path, "cat /etc/sensors/config/sns_a.json")
     assert (payload(tmp_path).stat().st_size // 1048576) >= 32
 
@@ -216,7 +210,6 @@ def test_vendor_段可缺省(tmp_path: Path, capsys) -> None:
     start = text.index("vendor:\n")
     end = text.index("slices:\n")
     path.write_text(text[:start] + text[end:], encoding="utf-8")
-    # 没有 vendor 段时 mix 正常完成，记录里也不出现 vendor 键
     argv = ["-r", str(tmp_path), "--color", "never", "bake", "demo/gki"]
     assert main([*argv, "--stage", "mix"]) == 0
     assert "vendor" not in mix_crumb(tmp_path)
@@ -266,7 +259,6 @@ def test_本阶段产出的根不计入输入(tmp_path: Path) -> None:
     entries = vendor.inputs(layout, recipe, Ui())
     labels = {entry["path"] for entry in entries}
     assert "vendor/root/halx" not in labels
-    # 清单与 vendor 段文本照旧计入：本阶段的产物不影响外部来源的判定
     assert "vendor/list/halx.list" in labels
 
 

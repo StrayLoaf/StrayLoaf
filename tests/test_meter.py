@@ -24,7 +24,6 @@ def test_实占增量只计本轮新写下的字节(tmp_path: Path) -> None:
     metrics = gauge.stop()
 
     assert metrics["out_bytes"] >= 4 * MIB
-    # 同一个进程的写入按逻辑字节当场记录，采样线程负责其余字段
     assert metrics["wchar"] >= 4 * MIB
     assert metrics["cpu_self_s"] >= 0
 
@@ -39,7 +38,6 @@ def test_同一进程的第二个阶段不重复计数(tmp_path: Path) -> None:
 
     second = meter.Meter([watched])
     metrics = second.stop()
-    # 计数器在进程内累积，gloves 自己跨阶段存活，第二个阶段只算它自己那一段
     assert metrics["wchar"] < MIB
     assert metrics["out_bytes"] == 0
 
@@ -80,7 +78,6 @@ def test_复用阶段不计入合计(capsys) -> None:
     assert "复用" in out
     assert "01:30" in out
     assert "2.0 核" in out
-    # 合计只含本轮执行过的阶段，复用阶段上一轮的用时不算进来
     assert "01:42" not in out
 
 
@@ -136,18 +133,15 @@ def test_时序与进程明细写进_profile(tmp_path: Path) -> None:
         .splitlines()
     ]
     assert len(lines) >= 2
-    # 时刻只往前走，采样数记在 metrics 里，与文件行数对得上
     assert lines[0]["t"] <= lines[-1]["t"]
     assert metrics["samples"] == len(lines)
     assert {"procs", "rss", "cpu", "rchar", "wchar"} <= set(lines[-1])
-    # 每行是相对上一次采样的增量，子进程的写入落在各段之和里
     assert sum(line["wchar"] for line in lines) >= 4 * MIB
 
     summary = json.loads((watched / "profile" / "processes.json").read_text(encoding="utf-8"))
     assert summary["stage"] == "mix"
     assert summary["samples"] == len(lines)
     names = {row["name"] for row in summary["processes"]}
-    # 按进程名归并，解释器的名字（python3 或 python）在表里
     assert any(name.startswith("python") for name in names)
     assert metrics["top"] == summary["processes"][: meter.TOP_PROCESSES]
 
@@ -157,7 +151,6 @@ def test_压力读数写进度量与采样(tmp_path: Path) -> None:
     metrics = gauge.stop()
     gauge.write_profile(tmp_path, stage="mix")
 
-    # 内核没有 CONFIG_PSI 时两项都为空，有则逐项给出秒数
     pressure = metrics["pressure"]
     assert all(value >= 0 for value in pressure.values())
     sample = json.loads(

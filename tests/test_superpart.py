@@ -28,7 +28,6 @@ PRINTGPT = (
     "Flags 0x0, UUID x, Type 0x3, Active False\n"
 )
 
-# 局部写用例把 super 放在偏移 0：假 EDL 的内存镜像只覆盖元数据区，按 LBA 0 读写
 PRINTGPT_AT_ZERO = PRINTGPT.replace("Offset 0x0000000100000000", "Offset 0x0000000000000000")
 
 LPDUMP = """Slot 0:
@@ -57,7 +56,6 @@ def test_分区表解析带_lun(tmp_path: Path) -> None:
 
 
 def test_同一分区出现在多个_lun_时终止() -> None:
-    # 两份 LUN 都列出 super，写入位置因此无法确定
     text = (
         PRINTGPT
         + "Parsing Lun 4:\n\nGPT Table:\n------------\n"
@@ -87,7 +85,6 @@ def test_写入位置换算() -> None:
     entry = superpart.GptEntry("super", 0, offset=0x100000000, length=0x400000000)
     extents = [superpart.Extent(first=0, last=4095, start=10240)]
     plan = superpart.plan("vendor", 2 * MIB, entry, extents)
-    # 10240 个 512 字节扇区 = 1280 个 4096 字节扇区
     assert plan.write_lba == 0x100000000 // 4096 + 1280
     assert plan.sectors == 512
     assert plan.capacity == 2 * MIB

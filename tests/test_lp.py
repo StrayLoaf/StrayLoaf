@@ -18,9 +18,7 @@ def test_hashtree_开销按_1_128_加_64K() -> None:
 
 
 def test_缺省余量选百分比与_128M_中较大者() -> None:
-    # 小镜像上百分比远小于 128 MiB，用固定值
     assert lp.margin_bytes(MIB, None) == 128 * MIB
-    # 大镜像上 10% 更大，按百分比算；4 GiB 时约为 413 MiB
     base = 4 * GIB + lp.hashtree_bytes(4 * GIB)
     assert lp.margin_bytes(base, None) == 432858726
 
@@ -28,7 +26,6 @@ def test_缺省余量选百分比与_128M_中较大者() -> None:
 def test_成员尺寸按_4K_舍入() -> None:
     member = lp.derive_member("system_a", "main", MIB)
     assert member.size % lp.BLOCK == 0
-    # 1 MiB 镜像：73728 字节 hashtree，默认余量 128 MiB
     assert member.size == 135340032
 
 
@@ -53,7 +50,6 @@ def test_super_含两个元数据槽并按_1M_舍入() -> None:
     )
     assert layout.groups == {"main": 24 * MIB}
     assert layout.metadata == 2 * lp.METADATA_SLOT
-    # 24 MiB 成员加 128 KiB 元数据，向上舍入到 1 MiB
     assert layout.size == 25 * MIB
 
 
@@ -85,7 +81,6 @@ def test_超出容量上限报出差值() -> None:
     layout = lp.derive([{"partition": "system_a", "image_bytes": MIB, "size": "16M"}])
     lp.check_capacity(layout, "32M", "demo/gki")
     with pytest.raises(RecipeError, match="超出 9437184 字节"):
-        # 17 MiB 的布局放进 8 MiB 容量，差 9 MiB
         lp.check_capacity(layout, 8 * MIB, "demo/gki")
 
 

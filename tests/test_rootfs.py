@@ -102,7 +102,6 @@ def passwords(root: Path, content: str = f"root:{HASH}\nstray:{HASH}\n") -> Path
 
 
 def bake(root: Path, *extra: str, password_file: Path | None = None) -> int:
-    # 这些是开烤前依赖核对的全部项：rootfs 装包、沙箱、ext4 与 f2fs 打包工具
     require(
         "cp",
         "pacman",
@@ -143,16 +142,12 @@ def test_组装根文件系统(tmp_path: Path, capsys) -> None:
 
     mix = tmp_path / "out/oven/demo/mainline/mix"
     root = mix / "rootfs"
-    # 基础根文件系统
     assert (root / "etc/passwd").is_file()
-    # 覆盖
     assert (root / "etc/motd").read_text(encoding="utf-8") == "hello from overlay\n"
-    # 单元启用
     link = root / "etc/systemd/system/multi-user.target.wants/demo.service"
     assert link.is_symlink()
     assert os.readlink(link) == "/usr/lib/systemd/system/demo.service"
     assert (root / "usr/lib/systemd/system/demo.service").is_file()
-    # 账户与密码
     shadow = (root / "etc/shadow").read_text(encoding="utf-8")
     assert f"root:{HASH}:" in shadow
     assert f"stray:{HASH}:" in shadow
@@ -160,7 +155,6 @@ def test_组装根文件系统(tmp_path: Path, capsys) -> None:
     rule = root / "etc/sudoers.d/00_stray"
     assert rule.read_text(encoding="utf-8") == "stray ALL=(ALL:ALL) ALL\n"
     assert rule.stat().st_mode & 0o777 == 0o440
-    # 交互结果与 crumb
     answers = json.loads((mix / "answers.json").read_text(encoding="utf-8"))
     assert answers == {
         "create_user": True,
@@ -216,7 +210,6 @@ def test_复用时不重新询问(tmp_path: Path, capsys) -> None:
     make_tree(tmp_path)
     assert bake(tmp_path, "--stage", "mix", *ANSWERS, password_file=passwords(tmp_path)) == 0
     capsys.readouterr()
-    # 第二次不再提供答案与密码文件，靠 answers.json 复用
     assert bake(tmp_path, "--stage", "mix", "--resume") == 0
     assert "mix: 输入与工具链未变化，复用" in capsys.readouterr().out
 
