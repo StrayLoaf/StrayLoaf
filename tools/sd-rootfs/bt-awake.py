@@ -12,7 +12,6 @@ import time
 import gi
 
 gi.require_version("Gio", "2.0")
-# require_version 先于导入执行，导入语句因此不能上移到模块顶部
 from gi.repository import Gio, GLib  # noqa: E402
 
 HID_UUID = "00001812-0000-1000-8000-00805f9b34fb"
@@ -78,13 +77,11 @@ def main():
         try:
             connected = hid_connected(bus)
         except Exception:  # noqa: BLE001
-            # BlueZ 重启期间 GetManagedObjects 可能失败，下一轮重试
             connected = None
 
         if connected is not None:
             want = AWAKE_DELAY if connected else DEFAULT_DELAY
             current = read_delay()
-            # 控制器重新绑定后 debugfs 值会回到默认，按实际值判断
             if current is not None and current != want and write_delay(want):
                 print("hold awake" if connected else "allow sleep", flush=True)
         time.sleep(1.0)

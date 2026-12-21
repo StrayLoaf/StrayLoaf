@@ -35,46 +35,22 @@ AMPE_CHECK_SEC = 0.5
 AMPE_MASK = 0x0008
 CARD_NAME = "DBYW09"
 
-# 用户空间 PCM 由 ALSA plug 的 duplicate 策略把立体声复制成
-# [左, 右, 左, 右] 四个槽位（自定义 ttable 与独立 route 插件在本机
-# q6 PCM 上写出静音）。索引 0 至 3 对应 0x34 至 0x37，按设备竖屏
-# 坐标固定为左上、左下、右上、右下。
-#
-# 槽位按内容坐标分配：以用户看到的内容上方为前、内容左方为左，四个
-# PCM 声道 FL、FR、RL、RR 依次占 0 至 3。屏幕旋转改变内容上方在设备
-# 上的指向，映射表因此随朝向切换。right 已按实机听感校准，其余三项
-# 由同一几何关系推导，尚待逐一验证。
 ORIENTATION_PATH = "/var/lib/loaf/display-orientation"
 SLOT_MAPS = {
-    # 横屏（已实测）：内容上方指向设备右侧，左前 = 右上
     "right": {0: 2, 1: 3, 2: 0, 3: 1},
-    # 横屏翻转 180 度：内容上方指向设备左侧，左前 = 左下
     "left": {0: 1, 1: 0, 2: 3, 3: 2},
-    # 竖屏：内容上方指向设备上方，左前 = 左上
     "normal": {0: 0, 1: 2, 2: 1, 3: 3},
-    # 竖屏翻转 180 度：内容上方指向设备下方，左前 = 右下
     "inverted": {0: 3, 1: 1, 2: 2, 3: 0},
 }
 
-# 0x26 的两个槽位字段（TFA9874_BF_TDMSPKS 位于低 3 位、TFA9874_BF_TDMDCS
-# 位于 bit4 至 bit6）。芯片把扬声器与 DCDC 两个 sink 的槽位编进同一个
-# 查找表，两者占用同一个槽时报出 TDMLUTER（0x11 bit8）并停止扬声器输出，
-# 因此改写扬声器槽位时需要同时给出一个不同的 DCDC 槽位。原厂 XML 对
-# 槽位为 3 的那颗取 2、其余三颗取 3。
 TDM_SLOT_MASK = 0x0077
 
-# 0x53 至 0xc4 一带的模拟与校准寄存器受 KEY1 保护：未解锁时读回 0，
-# 写入被芯片丢弃。XML 把解锁行写成固定值 0x005a，直接写入无法解锁，
-# 芯片要求 KEY1 = 读回 0xfb ^ 0x5a（NXP 驱动 tfa9874_specific() 的做法）。
-# 0x0f 写入 0x5a6b 之后 0xa0 与 0xa1 才可写，KEY2 取固定值 0x5a。
 KEY1_REG = 0xA0
 KEY1_SOURCE_REG = 0xFB
 KEY1_XOR = 0x005A
 KEY2_REG = 0xA1
 KEY2_VALUE = 0x005A
 
-# 这几位按芯片状态给出回读值，与写入值不同属于正常：0x00 的 PWDN 在
-# 无时钟时保持置位，0x10 是读清除的锁存状态，0x44 是读清除的告警位。
 WRITE_VERIFY_SKIP = {0x00, 0x10, 0x44}
 
 
@@ -110,7 +86,6 @@ class I2CRdwrData(ctypes.Structure):
 
 class Bus:
     def __init__(self, bus=I2C_BUS):
-        # 句柄随对象存活到进程结束，不适用 with
         self.fd = open(f"/dev/i2c-{bus}", "r+b", buffering=0)  # noqa: SIM115
 
     def _xfer(self, msgs):
@@ -159,14 +134,11 @@ def parse_scene(path, scene):
 def apply_scene(bus, addr, rows):
     mismatched = []
     for reg, mask, val, delay in rows:
-        # mask 为 0 的行只带延时，跳过寄存器写入
         if mask == 0:
             if delay:
                 time.sleep(delay / 1000.0)
             continue
         if reg == KEY1_REG:
-            # KEY1 与芯片的 0xfb 相关，不能照抄 XML 的固定值；随后补写
-            # KEY2，两个密钥都解开后受保护寄存器才接受读写。
             bus.write16(addr, KEY1_REG, bus.read16(addr, KEY1_SOURCE_REG) ^ KEY1_XOR)
             bus.write16(addr, KEY2_REG, KEY2_VALUE)
         else:
@@ -217,7 +189,6 @@ class SmartPA:
             self.initialized = True
         for idx in range(AMP_COUNT):
             self._apply(idx, "POWER_ON_L")
-        # 2 号的 POWER_ON_L 场景本身会写入 0x26，槽位修正放在它之后执行
         self.apply_orientation(read_orientation())
         self.powered = True
         log(f"功放已上电（屏幕朝向 {self.orientation}）")

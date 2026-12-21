@@ -22,13 +22,10 @@ LED_ROOT = "/sys/class/leds/multicolor:status"
 BATTERY_ROOT = "/sys/class/power_supply/battery"
 USB_ROOT = "/sys/class/power_supply/usb"
 
-# 两路 LED 的最大强度均为 511。红灯取约四分之一、绿灯取约一半，
-# 兼顾夜间可见与功耗，取值参照原厂默认亮度比例。
 RED_INTENSITY = 128
 GREEN_INTENSITY = 256
 
 POLL_SECONDS = 2
-# 启动时等待 LED 与电源设备枚举，类设备由内核异步注册。
 STARTUP_TIMEOUT_SECONDS = 30
 
 logger = logging.getLogger("loaf-charge-led")
@@ -94,7 +91,6 @@ def main():
         ]
     )
 
-    # 通知灯的多色绑定可能被其他触发器占用，先解除再写强度。
     write_attribute(f"{LED_ROOT}/trigger", "none")
     max_brightness = read_attribute(f"{LED_ROOT}/max_brightness")
     write_attribute(f"{LED_ROOT}/brightness", max_brightness)

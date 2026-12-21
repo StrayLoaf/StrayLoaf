@@ -11,10 +11,8 @@ import time
 import gi
 
 gi.require_version("Gio", "2.0")
-# require_version 先于导入执行，导入语句因此不能上移到模块顶部
 from gi.repository import Gio  # noqa: E402
 
-# 笔的公共地址固定，BlueZ 导出的厂商服务与特征序号在该固件上保持不变。
 CHAR_PATH = "/org/bluez/hci0/dev_70_61_EE_E6_9A_43/service0028/char002b"
 
 

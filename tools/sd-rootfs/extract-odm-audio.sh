@@ -1,11 +1,8 @@
 #!/bin/bash
-# 从 super 分区的 odm 逻辑分区提取设备自带的音频配置到 /etc/loaf-smartpa。
-# 只在安装期运行一次；配置属于设备数据，不进入仓库。
 set -euo pipefail
 
 SRC=${1:-/dev/disk/by-partlabel/super}
 DEST=/etc/loaf-smartpa
-# odm 镜像约 646 MiB，超出 /tmp（tmpfs）的容量，改用磁盘上的临时目录
 TMP=$(mktemp -d /var/tmp/odm-audio.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
 
