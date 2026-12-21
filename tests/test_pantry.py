@@ -77,10 +77,10 @@ def make_bootimg(root: Path, name: str, contents: dict[str, str]) -> Path:
     page = 2048
     header = bytearray(page)
     header[0:8] = b"ANDROID!"
-    struct.pack_into("<I", header, 8, 0)  # kernel_size
-    struct.pack_into("<I", header, 16, len(ramdisk))  # ramdisk_size
-    struct.pack_into("<I", header, 36, page)  # page_size
-    struct.pack_into("<I", header, 40, 0)  # header_version
+    struct.pack_into("<I", header, 8, 0)
+    struct.pack_into("<I", header, 16, len(ramdisk))
+    struct.pack_into("<I", header, 36, page)
+    struct.pack_into("<I", header, 40, 0)
     image = root / "pantry/demo" / name
     image.parent.mkdir(parents=True, exist_ok=True)
     image.write_bytes(bytes(header) + ramdisk)
@@ -179,7 +179,6 @@ def test_carve_从文件切出片段(tmp_path: Path) -> None:
     image.write_bytes(payload)
     length = len("固件本体".encode())
     digest = hashlib.sha256("固件本体".encode()).hexdigest()
-    # offset 相对标记起点，跳过 7 字节标记后解出固件本体
     recipe(
         tmp_path,
         f"""    - id: thp.bin
@@ -198,7 +197,6 @@ def test_carve_标记跨块时仍能命中(tmp_path: Path) -> None:
     image = tmp_path / "pantry/demo/images/huge.img"
     image.parent.mkdir(parents=True)
     marker = b"THP_BIN"
-    # 标记从第一个搜索块的倒数第 3 字节开始，后半截落在下一块
     filler = b"\x00" * ((1 << 20) - 3)
     image.write_bytes(filler + marker + b"cross-block-data" + b"\x00" * 4096)
     recipe(
@@ -376,7 +374,6 @@ def grow_symbol(library: Path, name: str, extra: int) -> None:
                 continue
             for index, symbol in enumerate(section.iter_symbols()):
                 if symbol.name == name:
-                    # ELF64 符号项：st_size 位于项内偏移 16
                     offset = section.header.sh_offset + index * section.header.sh_entsize + 16
                     located = (offset, symbol["st_size"] + extra)
                     break
@@ -524,7 +521,6 @@ def test_bootimg_不带成员时产出整份_ramdisk(tmp_path: Path) -> None:
     )
     assert fetch(tmp_path) == 0
     data = (tmp_path / "pantry/demo/recovery-ramdisk").read_bytes()
-    # 产物是 gzip 的 cpio newc：magic 与归档头逐字节对应
     assert gzip.decompress(data).startswith(b"070701")
 
 
@@ -620,7 +616,7 @@ with open(source, "rb") as first, open(extra, "rb") as second, open(target, "wb"
     assert fetch(tmp_path) == 0
     target = tmp_path / "pantry/demo/made.bin"
     assert target.read_text(encoding="utf-8") == "template\none\n"
-    assert (tmp_path / "pantry/demo/.state/made.bin.json").is_file()
+    assert (tmp_path / "pantry/demo/.state/mainline/made.bin.json").is_file()
 
     capsys.readouterr()
     assert fetch(tmp_path) == 0
@@ -629,6 +625,61 @@ with open(source, "rb") as first, open(extra, "rb") as second, open(target, "wb"
     write(tmp_path, "tools/extra.txt", "two\n")
     assert fetch(tmp_path) == 0
     assert target.read_text(encoding="utf-8") == "template\ntwo\n"
+
+
+def test_command_的_aux_按条目_target_定位(tmp_path: Path) -> None:
+    require("python3")
+    write(tmp_path, "mats/template.bin", "template\n")
+    write(
+        tmp_path,
+        "tools/copy.py",
+        """import sys
+
+source, target = sys.argv[1:3]
+with open(source, "rb") as first, open(target, "wb") as out:
+    out.write(first.read())
+""",
+    )
+    recipe(
+        tmp_path,
+        """    - id: template.bin
+      from: file:template.bin
+      target: config/template.bin
+    - id: made.bin
+      from: file:template.bin
+      steps:
+        - op: command
+          run: [python3, tools/copy.py]
+          args: ["{aux:template.bin}", "{out}"]
+      target: config/made.bin
+""",
+        material="  material:\n    files: mats\n",
+    )
+    assert fetch(tmp_path) == 0
+    assert (tmp_path / "pantry/demo/config/made.bin").read_text(encoding="utf-8") == ("template\n")
+
+
+def test_状态记录按系统分目录(tmp_path: Path) -> None:
+    require("cp")
+    write(tmp_path, "mats/one.bin", "one\n")
+    recipe(
+        tmp_path,
+        """    - id: one.bin
+      from: file:one.bin
+""",
+        material="  material:\n    files: mats\n",
+    )
+    assert fetch(tmp_path) == 0
+    write(
+        tmp_path,
+        "recipe/demo/other/recipe.yaml",
+        (tmp_path / "recipe/demo/mainline/recipe.yaml")
+        .read_text(encoding="utf-8")
+        .replace("system: mainline", "system: other"),
+    )
+    assert main(["-r", str(tmp_path), "--color", "never", "fetch", "demo/other"]) == 0
+    assert (tmp_path / "pantry/demo/.state/mainline/one.bin.json").is_file()
+    assert (tmp_path / "pantry/demo/.state/other/one.bin.json").is_file()
 
 
 def test_command_引用条目改动后重建下游(tmp_path: Path) -> None:

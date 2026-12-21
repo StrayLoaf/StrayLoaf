@@ -12,9 +12,14 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
 from support import require
 
 from gloves.cli import main
+from gloves.errors import RecipeError
+from gloves.layout import Layout
+from gloves.recipe import load_recipe
+from oven import depend
 
 SEED_RECIPE = """schema: 1
 device: demo
@@ -37,11 +42,10 @@ slices:
   - name: boot
     format: android-boot
     header_version: 2
-    kernel: Image
-    dtb: board.dtb
+    kernel: "@artifacts@/kernel/Image"
+    dtb: "@artifacts@/kernel/board.dtb"
 """
 
-# 脚本只写固定字节：内核拿到之后能逐字节核对，模块树给出三项，其中一项不进本配方的名单
 SEED_SCRIPT = """#!/bin/bash
 set -euo pipefail
 head -c 4096 /dev/zero | tr '\\0' 'K' > Image
@@ -105,7 +109,6 @@ slices:
     avb: {algorithm: NONE, rollback_index: 0}
 """
 
-# 引用放在 depends 之外：bake 应当在展开标记处终止
 UNDECLARED_RECIPE = RECOVERY_RECIPE.replace("depends: [demo/seed]\n", "")
 
 MODULES_LIST = "# 只写 b：闭包按 modules.dep 带上 a，unused 不出现\nb\n"
@@ -193,7 +196,6 @@ def test_另一条配方编的内核被原样取用(tmp_path: Path, capsys) -> N
 
     assert bake(tmp_path, "demo/recovery") == 0, capsys.readouterr().err
     payload = loaf_payload(tmp_path, "demo/recovery")
-    # 分区 8 MiB，footer 落在分区末尾，payload 因此整片填满
     assert payload.stat().st_size == 8 * 1024 * 1024
 
     out = tmp_path / ".tmp/unpack"
@@ -211,13 +213,11 @@ def test_另一条配方编的内核被原样取用(tmp_path: Path, capsys) -> N
     ):
         assert expected in args, f"头部缺少 {expected}: {args}"
 
-    # 内核段是 gzip，解开的字节是另一条配方编出来的那份镜像
     assert gzip.decompress((out / "kernel").read_bytes()) == b"K" * 4096
     assert (out / "dtb").read_bytes() == b"DTB-BY-BUILD"
 
     names = cpio_names(out / "ramdisk", tmp_path / ".tmp/listing")
     joined = "\n".join(names)
-    # 底座的两项在，模块只收闭包里的 a 与 b，固件按配方落位
     assert "fstab.qcom" in joined
     assert "system/bin/tool" in joined
     assert "lib/modules/6.18.0-demo/a.ko" in joined
@@ -225,12 +225,10 @@ def test_另一条配方编的内核被原样取用(tmp_path: Path, capsys) -> N
     assert "unused.ko" not in joined
     assert "lib/firmware/demo/fw.bin" in joined
 
-    # 合成出的 ramdisk 根：底座的内容与权限位、本配方的名单都落在这里
     ramdisk = tmp_path / "out/oven/demo/recovery/bake/ramdisk"
     assert (ramdisk / "fstab.qcom").read_text(encoding="utf-8").startswith("system /system")
     assert (ramdisk / "system/bin/tool").stat().st_mode & 0o777 == 0o755
     modules = ramdisk / "lib/modules/6.18.0-demo"
-    # 名单只有 b，闭包把 a 排在它前面；seed 自己那份 modules.load 由本配方的名单覆盖
     assert (modules / "modules.load").read_text(encoding="utf-8").split() == ["a.ko", "b.ko"]
     assert (modules / "modules.load.recovery").read_text(encoding="utf-8").split() == [
         "a.ko",
@@ -249,3 +247,138 @@ def test_跨配方引用须写进_depends(tmp_path: Path, capsys) -> None:
     assert bake(tmp_path, "demo/seed", "mix") == 0, capsys.readouterr().err
     assert bake(tmp_path, "demo/recovery", "bake") != 0
     assert "depends" in capsys.readouterr().err
+
+
+def test_依赖配方自动烘烤并按_crumb_复用(tmp_path: Path, capsys) -> None:
+    make_tree(tmp_path)
+    assert bake(tmp_path, "demo/recovery") == 0, capsys.readouterr().err
+    seed = tmp_path / "out/oven/demo/seed"
+    stages = ("prepare", "mix", "bake", "pack")
+    before = {
+        stage: (
+            (seed / stage / "crumb.json").stat().st_ino,
+            (seed / stage / "crumb.json").stat().st_mtime_ns,
+            (seed / stage / "crumb.json").read_bytes(),
+        )
+        for stage in stages
+    }
+    capsys.readouterr()
+
+    assert bake(tmp_path, "demo/recovery") == 0, capsys.readouterr().err
+    out = capsys.readouterr().out
+    assert "依赖 demo/seed" in out
+    assert "复用" in out
+    for stage in stages:
+        path = seed / stage / "crumb.json"
+        assert (
+            path.stat().st_ino,
+            path.stat().st_mtime_ns,
+            path.read_bytes(),
+        ) == before[stage]
+
+
+def test_依赖配方输入变化后重新烘烤(tmp_path: Path, capsys) -> None:
+    make_tree(tmp_path)
+    assert bake(tmp_path, "demo/recovery") == 0, capsys.readouterr().err
+    seed = tmp_path / "out/oven/demo/seed"
+    prepare = seed / "prepare" / "crumb.json"
+    first = json.loads(prepare.read_text(encoding="utf-8"))
+    capsys.readouterr()
+
+    write(tmp_path, "ingredient/kernel/extra.txt", "extra\n")
+    assert bake(tmp_path, "demo/recovery") == 0, capsys.readouterr().err
+    second = json.loads(prepare.read_text(encoding="utf-8"))
+    assert second["inputs_digest"] != first["inputs_digest"]
+
+
+def test_无_slices_的依赖配方止于_mix(tmp_path: Path, capsys) -> None:
+    write(
+        tmp_path,
+        "recipe/demo/base/recipe.yaml",
+        """schema: 1
+device: demo
+system: base
+stages: [prepare, mix]
+hardware: {kernel_flavor: gki, libc: bionic}
+inputs:
+  ingredient:
+    kernel:
+      version: k1
+      source: local
+      path: ingredient/kernel
+      build:
+        script: build.sh
+        outputs:
+          - {from: Image, to: Image}
+  pantry: []
+""",
+    )
+    write(tmp_path, "recipe/demo/base/build.sh", "#!/bin/bash\nprintf 'BASE' > Image\n")
+    write(tmp_path, "ingredient/kernel/.keep", "")
+    write(
+        tmp_path,
+        "recipe/demo/leaf/recipe.yaml",
+        """schema: 1
+device: demo
+system: leaf
+depends: [demo/base]
+hardware: {kernel_flavor: gki, libc: bionic}
+inputs:
+  ingredient:
+    stamp:
+      version: "1"
+      source: local
+      path: recipe/demo/leaf/stamp
+      build:
+        script: build.sh
+        outputs:
+          - {from: stamp.txt, to: stamp.txt}
+  pantry: []
+slices:
+  - name: blob
+    format: image
+    source: "@artifacts:demo/base@/kernel/Image"
+""",
+    )
+    write(tmp_path, "recipe/demo/leaf/stamp/.keep", "")
+    write(tmp_path, "recipe/demo/leaf/build.sh", "#!/bin/bash\nprintf 'STAMP' > stamp.txt\n")
+
+    assert bake(tmp_path, "demo/leaf", "mix") == 0, capsys.readouterr().err
+    base = tmp_path / "out/oven/demo/base"
+    assert (base / "mix/artifacts/kernel/Image").read_bytes() == b"BASE"
+    assert (base / "prepare/crumb.json").is_file()
+    assert not (base / "bake").exists()
+    assert not (base / "pack").exists()
+    capsys.readouterr()
+
+    assert bake(tmp_path, "demo/base") == 0, capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "跳过 bake、pack" in err
+    assert (base / "mix/crumb.json").is_file()
+    assert not (base / "bake").exists()
+    assert not (base / "pack").exists()
+
+
+def test_依赖形成环时终止(tmp_path: Path) -> None:
+    for system, other in (("a", "b"), ("b", "a")):
+        write(
+            tmp_path,
+            f"recipe/demo/{system}/recipe.yaml",
+            f"""schema: 1
+device: demo
+system: {system}
+depends: [demo/{other}]
+hardware: {{kernel_flavor: gki, libc: bionic}}
+inputs:
+  ingredient: {{}}
+  pantry: []
+slices:
+  - name: blob
+    format: image
+    source: "@artifacts:demo/{other}@/kernel/Image"
+""",
+        )
+    layout = Layout.discover(str(tmp_path))
+    recipe = load_recipe(layout, "demo/a")
+    with pytest.raises(RecipeError, match="依赖形成环"):
+        depend.resolve(layout, recipe)
