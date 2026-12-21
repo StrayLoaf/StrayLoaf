@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT=${ROOT:?指定仓库根目录}
+ROOT=${STRAYLOAF_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
 DEVICE="${DEVICE:-root@10.0.0.2}"
 SWAPFILE="${SWAPFILE:-/swapfile}"
 SWAPSIZE="${SWAPSIZE:-4G}"
 HELPER="$ROOT/.tmp/build-sleep/resume-offset"
 HELPER_NAME=loaf-resume-offset
 
-# 调用方负责持有 run/system-hold.lock，脚本不重复检查。
 mkdir -p "$(dirname "$HELPER")"
-# 静态链接，避免主机交叉工具链的 glibc 版本高于设备时无法运行。
 aarch64-linux-gnu-gcc -O2 -Wall -Wextra -static -o "$HELPER" "$ROOT/tools/device/resume-offset.c"
 
 echo "== 准备 swapfile $SWAPFILE（$SWAPSIZE）"

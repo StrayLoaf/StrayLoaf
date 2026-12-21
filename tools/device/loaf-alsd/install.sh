@@ -2,7 +2,7 @@
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "$0")" && pwd)
-user=${1:?指定桌面用户名}
+user=${1:-${SUDO_USER:-$(id -un)}}
 uid=$(id -u "$user")
 group=$(id -gn "$user")
 home=$(getent passwd "$user" | cut -d: -f6)
@@ -35,7 +35,6 @@ cc -O2 -Wall -Wextra \
 install -Dm755 "$build_dir/loaf-alsd" /usr/local/libexec/loaf-alsd
 install -Dm644 "$script_dir/loaf-alsd.service" /etc/systemd/user/loaf-alsd.service
 
-# 直接写入 graphical-session.target 的依赖链接，用户未登录时也能完成启用。
 wants_dir="$home/.config/systemd/user/graphical-session.target.wants"
 install -d -o "$user" -g "$group" "$wants_dir"
 ln -sfn /etc/systemd/user/loaf-alsd.service "$wants_dir/loaf-alsd.service"
