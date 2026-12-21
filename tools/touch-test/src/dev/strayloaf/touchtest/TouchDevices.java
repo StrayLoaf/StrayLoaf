@@ -9,7 +9,6 @@ import android.view.MotionEvent;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 枚举触摸类输入设备，并汇总应用层能读到的各轴范围。 */
 final class TouchDevices {
 
     static final class Info {

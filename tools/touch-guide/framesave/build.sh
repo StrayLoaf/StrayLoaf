@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# 把 framesave 编译为 arm64-v8a 可执行文件，输出 out/。依赖 SDK 的 NDK。
 set -euo pipefail
 
 cd "$(dirname "$0")"

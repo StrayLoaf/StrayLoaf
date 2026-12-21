@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# 手工打包触摸采样引导 APK：aapt2 -> javac -> d8 -> zipalign -> apksigner。
-# 不依赖 Gradle 与 AndroidX，只需要 SDK 的 build-tools 与 platform。
 set -euo pipefail
 
 cd "$(dirname "$0")"

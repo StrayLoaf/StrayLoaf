@@ -21,12 +21,6 @@ import android.widget.Toast;
 
 import java.io.File;
 
-/**
- * 触摸测试工具入口。
- *
- * 事件统一在 dispatchTouchEvent 里交给 TouchView 观察，因此按钮、面板与空白区域
- * 上的触摸都会被记录和统计；按钮仍然按正常流程分发，不影响点击。
- */
 public final class MainActivity extends Activity {
 
     private TouchView touchView;
@@ -74,14 +68,9 @@ public final class MainActivity extends Activity {
         root.addView(bar, barParams);
 
         setContentView(root);
-        // decorView 在 setContentView 之后才存在，getInsetsController 依赖它
         enterImmersive();
     }
 
-    /**
-     * 返回 true 让窗口持续接收 MOVE/UP；否则没有任何 View 消费 DOWN 时，
-     * 后续事件可能不再投递到 Activity。
-     */
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
         if (touchView != null) {

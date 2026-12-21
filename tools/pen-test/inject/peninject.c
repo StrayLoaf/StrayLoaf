@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/*
- * peninject：用 /dev/uinput 建立虚拟单点手写笔，注入悬停、压力与橡皮序列。
- * 用于验证手写笔测试应用的 MotionEvent 采集链路；数据为预先写定的固定值，
- * 不代表物理笔的噪声水平。
- */
 #define _GNU_SOURCE
 
 #include <errno.h>
@@ -127,14 +122,12 @@ int main(int argc, char **argv) {
 
     step_ms(attach_ms);
 
-    /* 悬停进入与移动：BTN_TOUCH 为 0，只有 BTN_TOOL_PEN 与坐标 */
     pen_state(10000, 6000, 0, true, false, false);
     for (int i = 1; i <= 12; i++) {
         step_ms(8);
         pen_state(10000 + i * 8, 6000 + i * 4, 0, true, false, false);
     }
 
-    /* 笔尖接触：压力递增，附加固定 ±8 原始单位的坐标扰动 */
     for (int i = 0; i < 30; i++) {
         step_ms(8);
         int jx = (i % 2 == 0) ? -8 : 8;
@@ -149,7 +142,6 @@ int main(int argc, char **argv) {
     pen_state(10000, 6000, 0, false, false, false);
     step_ms(80);
 
-    /* 橡皮：BTN_TOOL_RUBBER 置位并接触 */
     for (int i = 0; i < 10; i++) {
         step_ms(8);
         pen_state(12000 + i * 16, 9000 + i * 8, 1500, true, true, true);

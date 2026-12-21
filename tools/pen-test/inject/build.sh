@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# 编译 peninject 为 arm64-v8a 可执行文件，用于写入虚拟手写笔事件。
 set -euo pipefail
 
 cd "$(dirname "$0")"

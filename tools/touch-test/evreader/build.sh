@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# 把 evreader（以及自测用的 evinject）编译为 arm64-v8a 可执行文件，输出 out/。
-# 依赖 Android SDK 的 NDK，不依赖 Gradle 与 CMake。
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -21,7 +19,6 @@ if [[ -n "$NDK_VERSION" ]]; then
 	NDK="$SDK/ndk/$NDK_VERSION"
 	CLANG="$(find_clang "$NDK")"
 else
-	# 本机常有只创建了目录而未安装工具链的 NDK 版本，逐个尝试直到找到可用的一项
 	for candidate in $(find -L "$SDK/ndk" -maxdepth 1 -mindepth 1 -type d | sort -Vr); do
 		CLANG="$(find_clang "$candidate")"
 		if [[ -n "$CLANG" ]]; then

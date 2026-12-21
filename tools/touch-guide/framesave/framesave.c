@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0
-/*
- * 把触摸驱动的原始帧按驱动给出的帧率存成文件。
- *
- * 驱动从 6.18 线新增两个只读属性：frame_seq（自增序号）与 last_frame
- * （最近一帧原始数据）。本程序按毫秒级轮询序号，序号变化后读一帧，读前
- * 读后各取一次序号，两次不同说明中断线程在读的过程中改写了缓冲区，丢弃
- * 这次结果。记录格式为小端：u64 单调时钟微秒、u32 长度、随后是帧内容。
- *
- * 用法：framesave -i <spi 设备目录> -d <秒数> -o <文件>
- */
 #define _POSIX_C_SOURCE 200809L
 
 #include <errno.h>
@@ -128,7 +118,6 @@ int main(int argc, char **argv)
 			break;
 		}
 		if (read_seq(seq_path, &after) || after != before) {
-			/* 读取期间又被改写，这一帧不完整 */
 			continue;
 		}
 		prev = before;

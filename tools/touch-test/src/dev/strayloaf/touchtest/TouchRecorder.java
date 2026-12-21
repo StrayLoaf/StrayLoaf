@@ -15,12 +15,6 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * 触摸样本的 CSV 记录器。
- *
- * 每帧每个手指写一行，历史样本的坐标不重复展开（历史时间戳以相对偏移记录在
- * hist_dt_us 列），这样既能还原完整样本时间序列，又不会让文件体积随报告率翻倍。
- */
 final class TouchRecorder {
 
     private static final String COLUMNS =
@@ -82,13 +76,6 @@ final class TouchRecorder {
         }
     }
 
-    /**
-     * 写入一帧。
-     *
-     * @param times    该帧全部样本时间戳（微秒）
-     * @param frameDt  与上一帧的时间差（微秒）
-     * @param locX/locY 视图在屏幕中的偏移，用于旧版本推算 raw 坐标
-     */
     void onEvent(MotionEvent ev, long recvUs, long[] times, long frameDt,
                  int locX, int locY) {
         if (writer == null) {
@@ -101,7 +88,6 @@ final class TouchRecorder {
         int source = ev.getSource();
         int samples = historySize + 1;
 
-        // 帧内样本间隔，只写一次
         hist.setLength(0);
         for (int i = 1; i < times.length; i++) {
             if (i > 1) {
@@ -111,7 +97,6 @@ final class TouchRecorder {
         }
 
         try {
-            // 历史样本与当前样本都展开成行，坐标直接反映输入层送来的时间序列
             for (int s = 0; s < samples; s++) {
                 boolean current = s == historySize;
                 long sampleUs = times[s];
@@ -218,7 +203,6 @@ final class TouchRecorder {
             try {
                 writer.flush();
             } catch (IOException ignored) {
-                // 关闭阶段不再抛出，文件内容已尽力写出
             }
             closeQuietly();
             writer = null;
@@ -230,7 +214,6 @@ final class TouchRecorder {
             try {
                 writer.close();
             } catch (IOException ignored) {
-                // 句柄关闭失败不影响后续会话
             }
         }
     }

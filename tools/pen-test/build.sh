@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# 打包手写笔测试 APK：aapt2 -> javac -> d8 -> zipalign -> apksigner。
-# 不依赖 Gradle 与 AndroidX。优先用 AOSP 的 API 36 公共 SDK，
-# 缺失时退回 Android SDK 中版本最高的 platform。
 set -euo pipefail
 
 cd "$(dirname "$0")"

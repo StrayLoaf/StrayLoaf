@@ -1,15 +1,3 @@
-/*
- * evreader：直接读 evdev 触摸设备，输出驱动原始样本流。
- *
- * 相对于应用侧 MotionEvent 的差别有三处，这也是本工具存在的理由：
- *   1. 时间戳来自内核 struct input_event（CLOCK_REALTIME，微秒），不做毫秒量化；
- *   2. 坐标、压力、接触椭圆保持驱动上报的整数单位，不经过 InputReader 的量程换算；
- *   3. 读到的是完整样本流，InputReader 丢弃或未投递给应用的样本同样在文件里。
- *
- * 输出为 CSV，每行对应一个 SYN_REPORT 里处于按下或本帧有更新的 slot。
- * 同时写出 realtime 与 monotonic 两套时钟，便于和应用侧的
- * MotionEvent.getEventTime()（CLOCK_MONOTONIC）按样本配对，算输入链路延迟。
- */
 #define _GNU_SOURCE
 
 #include <dirent.h>
@@ -27,7 +15,6 @@
 #include <time.h>
 #include <unistd.h>
 
-/* ABS_MT_SLOT 的上报上限是 10 个 slot，留出余量给别的驱动 */
 #define MAX_SLOTS 64
 #define DEV_DIR "/dev/input"
 
@@ -44,9 +31,7 @@ static long long now_us(clockid_t clk) {
     return (long long)ts.tv_sec * 1000000LL + (long long)ts.tv_nsec / 1000;
 }
 
-/* ---------------------------------------------------------------- 事件名称 */
 
-/* 只列本工具会碰到的类型，未知的一律返回 NULL 由调用方打印数值 */
 static const char *ev_type_name(int type) {
     switch (type) {
     case EV_SYN:
@@ -148,7 +133,6 @@ static const char *code_name(int type, int code) {
     return NULL;
 }
 
-/* ---------------------------------------------------------------- 设备发现 */
 
 #define ABS_BITS_WORDS ((ABS_MAX / (8 * sizeof(unsigned long))) + 1)
 
@@ -177,7 +161,6 @@ static int compare_index(const void *a, const void *b) {
     return x->index - y->index;
 }
 
-/* 扫描 /dev/input/event*，match 为 NULL 时列出全部设备 */
 static int scan_devices(struct device *out, int max, const char *match) {
     DIR *dir = opendir(DEV_DIR);
     if (dir == NULL) {
@@ -215,7 +198,6 @@ static int scan_devices(struct device *out, int max, const char *match) {
     return count;
 }
 
-/* 按名字子串等待设备出现（虚拟设备与热插拔都需要等待），wait_secs 为 0 时只试一次 */
 static int open_by_match(const char *match, int wait_secs, char *path, size_t path_len,
                          char *name, size_t name_len) {
     long long deadline = now_us(CLOCK_MONOTONIC) + (long long)wait_secs * 1000000LL;
@@ -280,24 +262,23 @@ static int list_devices(void) {
     return 0;
 }
 
-/* ---------------------------------------------------------------- 状态跟踪 */
 
 typedef struct {
     bool down;
-    bool fresh; /* 本帧有更新 */
+    bool fresh;
     int tracking_id;
     int x, y, pressure, touch_major, touch_minor, orientation;
 } slot_t;
 
 typedef struct {
     FILE *out;
-    bool mt; /* 协议 B：由 ABS_MT_TRACKING_ID 决定按下，否则用 BTN_TOUCH */
+    bool mt;
     slot_t slot[MAX_SLOTS];
     int cur_slot;
     int btn_touch;
-    int tool; /* 1 手指、2 笔、3 橡皮，与 MotionEvent 的 tool type 取值一致 */
+    int tool;
     long long prev_t;
-    long long mono_offset; /* realtime - monotonic，用于把 evdev 时间换算到 MONOTONIC */
+    long long mono_offset;
     unsigned long long rows;
     unsigned long long reports;
 } reader_t;
@@ -333,7 +314,6 @@ static void write_header(reader_t *r, int fd, const unsigned long *abs_bits, con
                                ABS_MT_POSITION_Y, ABS_MT_PRESSURE, ABS_MT_TOUCH_MAJOR,
                                ABS_MT_TOUCH_MINOR, ABS_MT_ORIENTATION};
     for (size_t i = 0; i < sizeof axes / sizeof axes[0]; i++) {
-        /* 未声明的轴 EVIOCGABS 会给出清零的范围，写进表头反而误导 */
         if (has_axis(abs_bits, axes[i])) {
             write_axis_range(r->out, fd, axes[i]);
         }
@@ -358,7 +338,6 @@ static void emit_report(reader_t *r, long long t_us, long long mono_us) {
         return;
     }
 
-    /* 从 evdev 时间换成 MONOTONIC 后与读取时刻相减，即内核上报到用户态读到的延迟 */
     long long ev_mono = t_us - r->mono_offset;
     long long lat = mono_us - ev_mono;
     long long dt = r->prev_t != 0 ? t_us - r->prev_t : 0;
@@ -385,7 +364,6 @@ static void handle_abs(reader_t *r, const struct input_event *ev) {
         r->cur_slot = ev->value < 0 ? 0 : (ev->value >= MAX_SLOTS ? MAX_SLOTS - 1 : ev->value);
         return;
     case ABS_MT_TRACKING_ID:
-        /* 负值表示该 slot 抬起，保留最后坐标便于看出释放位置 */
         s->tracking_id = ev->value;
         s->down = ev->value >= 0;
         s->fresh = true;
@@ -408,11 +386,9 @@ static void handle_abs(reader_t *r, const struct input_event *ev) {
     case ABS_MT_ORIENTATION:
         s->orientation = ev->value;
         break;
-    /* 笔与触摸共用的轴，按同一个 slot 记账 */
     case ABS_PRESSURE:
         s->pressure = ev->value;
         break;
-    /* 这些轴不进 CSV，收到时也算作本帧有更新，但不需要刷新标记 */
     case ABS_TILT_X:
     case ABS_TILT_Y:
     case ABS_MT_WIDTH_MAJOR:
@@ -495,7 +471,6 @@ static void handle_event(reader_t *r, const struct input_event *ev, bool raw) {
     }
 }
 
-/* ---------------------------------------------------------------- 打印辅助 */
 
 int main(int argc, char **argv) {
     const char *match = NULL;
@@ -580,7 +555,6 @@ int main(int argc, char **argv) {
     memset(&r, 0, sizeof r);
     r.mt = has_mt;
     r.tool = 1;
-    /* 未收到 ABS_MT_TRACKING_ID 之前按“无触点”对待，避免与真实的 id 0 混淆 */
     for (int i = 0; i < MAX_SLOTS; i++) {
         r.slot[i].tracking_id = -1;
     }
@@ -611,7 +585,6 @@ int main(int argc, char **argv) {
     int status = 0;
 
     while (!g_stop) {
-        /* 事件稠密时 poll 不超时，截止判定放在循环顶部才不会漏 */
         if (deadline != 0 && now_us(CLOCK_MONOTONIC) >= deadline) {
             break;
         }
@@ -629,7 +602,6 @@ int main(int argc, char **argv) {
             continue;
         }
         if ((pfd.revents & POLLIN) == 0) {
-            /* 设备被移除时 poll 会报 POLLERR/POLLHUP，正常收尾 */
             break;
         }
 

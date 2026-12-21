@@ -4,15 +4,19 @@
 import csv
 import sys
 
-# fmt: off
-# 期望表用定长元组，顺序与 COLUMNS 一致。所有字段参与逐项核对，
-# 包括沿用上一帧的坐标，slot 状态跟踪出错时会被立刻发现。
 COLUMNS = (
-    "slot", "tracking_id", "x", "y", "pressure",
-    "touch_major", "touch_minor", "orientation", "btn_touch", "fresh",
+    "slot",
+    "tracking_id",
+    "x",
+    "y",
+    "pressure",
+    "touch_major",
+    "touch_minor",
+    "orientation",
+    "btn_touch",
+    "fresh",
 )
-
-# 每项为一帧：(pointers, 该帧的行)
+# fmt: off
 EXPECTED = [
     (1, [(0, 100, 1000, 2000, 77, 300, 200, 500, 1, 1)]),
     (1, [(0, 100, 1010, 2030, 80, 300, 200, 500, 1, 1)]),
@@ -83,16 +87,13 @@ def check(path):
                     )
             if got["pointers"] != pointers:
                 errors.append(f"{label} 的 pointers 为 {got['pointers']}，预期 {pointers}")
-            # 注入只发送 BTN_TOUCH，没有笔与橡皮按键，tool 列应始终为手指
             if got["tool"] != 1:
                 errors.append(f"{label} slot {got['slot']} 的 tool 为 {got['tool']}，预期 1")
-        # 注入按 4 ms 步进，调度抖动留 3 ms 余量
         if prev_t is not None:
             dt = group[0]["t_us"] - prev_t
             if not 2000 <= dt <= 12000:
                 errors.append(f"{label} 与上一帧间隔 {dt} us，超出 2000..12000")
         prev_t = group[0]["t_us"]
-        # 内核上报到读取的延迟应在几十微秒量级
         lat = group[0]["lat_us"]
         if not -5000 <= lat <= 20000:
             errors.append(f"{label} 的 lat_us 为 {lat}，偏离合理范围")

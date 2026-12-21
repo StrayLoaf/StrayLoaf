@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 触摸测试工具：无系统权限依赖，安装即用。 -->
+
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.strayloaf.touchtest">
 

@@ -4,20 +4,10 @@ import android.os.SystemClock;
 
 import java.util.ArrayDeque;
 
-/**
- * 采样率与间隔统计。
- *
- * 数据来源是 MotionEvent 的事件时间与历史样本时间戳（毫秒，量化到 1 ms）。
- * 一帧 onTouchEvent 可能合并多个硬件样本，历史时间戳给出帧内样本的先后关系，
- * 因此真实回报率以「样本」为单位统计，而不是以 onTouchEvent 调用次数为单位。
- */
 final class RateStats {
 
-    /** 滚动窗口长度，用于计算当前 Hz。 */
     private static final long WINDOW_US = 1_000_000L;
-    /** 超过该间隔视为两次独立的触摸会话，不再参与间隔统计。 */
     private static final long GAP_US = 150_000L;
-    /** 窗口内最多保留的样本数，防止异常输入撑爆内存。 */
     private static final int MAX_WINDOW = 4096;
 
     private final ArrayDeque<Long> sampleWindow = new ArrayDeque<>();
@@ -38,12 +28,6 @@ final class RateStats {
     private double mergeEma = 1.0;
     private int lastHistorySize;
 
-    /**
-     * 处理一帧触摸事件。
-     *
-     * @param times     该帧带有的全部样本时间戳（微秒），历史样本在前、当前样本最后
-     * @param pointers  该帧的指针数量
-     */
     void onFrame(long[] times, int pointers) {
         if (times == null || times.length == 0) {
             return;
@@ -58,7 +42,6 @@ final class RateStats {
         }
         mergeEma = mergeEma * 0.95 + n * 0.05;
 
-        // 帧间隔：ACTION_DOWN 之前的空档不参与
         if (lastFrameUs >= 0) {
             long dt = last - lastFrameUs;
             if (dt > 0 && dt < GAP_US) {
@@ -67,7 +50,6 @@ final class RateStats {
         }
         lastFrameUs = last;
 
-        // 样本间隔：帧内相邻样本与跨帧相邻样本一起统计
         long prev = lastSampleUs;
         for (int i = 0; i < n; i++) {
             long t = times[i];
@@ -100,7 +82,6 @@ final class RateStats {
         }
     }
 
-    /** 清掉 1 秒窗口之外的样本，保证 Hz 在触摸停止后能衰减。 */
     void prune(long nowUs) {
         pruneQueue(sampleWindow, nowUs);
         pruneQueue(frameWindow, nowUs);

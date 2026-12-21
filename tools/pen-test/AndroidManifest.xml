@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-    手写笔轨迹与压力采集应用。所有事件来自标准 MotionEvent，记录覆盖
-    触摸与悬停两类动作，供 host 脚本量化坐标噪声与压力曲线。
--->
+
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.strayloaf.pentest"
     android:versionCode="1"

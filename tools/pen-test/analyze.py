@@ -31,9 +31,7 @@ ACTION_HOVER_ENTER = 9
 ACTION_HOVER_EXIT = 10
 HOVER_ACTIONS = {ACTION_HOVER_MOVE, ACTION_HOVER_ENTER, ACTION_HOVER_EXIT}
 
-# 驱动坐标整数映射到屏幕像素的步长为 0.125 px；InputConsumer 重采样插值坐标会偏离该网格
 GRID_PX = 0.125
-# 分析脚本统一用 2 表示笔、3 表示橡皮；MotionEvent 的 ERASER 为 4，evreader 的橡皮为 3
 APP_TOOL_MAP = {2: 2, 4: 3}
 
 
@@ -480,7 +478,7 @@ def segment_contact(frames: list[Frame]) -> list[list[Point]]:
                 strokes.append(active)
                 active = []
             continue
-        if action == 0:  # ACTION_DOWN
+        if action == 0:
             if active:
                 strokes.append(active)
             active = []
@@ -913,7 +911,6 @@ def main() -> int:
 
     report_samples(app, contact, hover)
 
-    # evreader 的量程来自驱动；应用压力按比例换算到同一满量程
     print_motion_table("应用接触笔画", stats_contact, args.max_strokes, pressure_max)
     print_motion_table("应用悬停轨迹", stats_hover, args.max_strokes, pressure_max)
 

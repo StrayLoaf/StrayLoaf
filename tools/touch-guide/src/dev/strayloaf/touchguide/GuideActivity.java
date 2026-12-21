@@ -31,13 +31,6 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 
-/**
- * 静止触摸采样引导。
- *
- * 人类无法靠目测控制落点与时长，因此每个靶位由应用指定坐标、由应用计时：
- * 手指进入圆环即开始 5 秒倒计时，到点提示抬起，间隔 3 秒换下一个靶位。
- * 全程把阶段切换时刻以单调时钟微秒写进 CSV，供 evdev 采集按时间对齐。
- */
 public final class GuideActivity extends Activity {
 
     private GuideView view;
@@ -50,8 +43,6 @@ public final class GuideActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
-        // 本板音频链尚未全部就绪时 ToneGenerator 会抛 Init failed；提示音改用
-        // 可选的通道，视觉与振动照常给提示
         try {
             tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 100);
         } catch (RuntimeException e) {
@@ -68,7 +59,6 @@ public final class GuideActivity extends Activity {
 
         view = new GuideView(this, log);
         setContentView(view);
-        // 必须在 setContentView 之后：DecorView 尚未创建时 getInsetsController 会抛异常
         hideSystemBars();
     }
 
@@ -87,7 +77,6 @@ public final class GuideActivity extends Activity {
         super.onDestroy();
     }
 
-    /** 阶段提示：短促单声开始，双声结束，低频一声表示这次不算。 */
     void cue(int kind) {
         if (tone != null) {
             switch (kind) {
@@ -132,7 +121,6 @@ public final class GuideActivity extends Activity {
         }
     }
 
-    /** 阶段切换记录。事件名固定，分析脚本按 mono_us 与 evreader 的 mono_us 对齐。 */
     static final class CueLog {
         private BufferedWriter writer;
 
@@ -160,7 +148,6 @@ public final class GuideActivity extends Activity {
                 try {
                     writer.close();
                 } catch (IOException ignored) {
-                    // 关闭失败不影响退出
                 }
                 writer = null;
             }
@@ -180,13 +167,6 @@ public final class GuideActivity extends Activity {
         }
     }
 
-    /**
-     * 引导画面。
-     *
-     * 靶位按电极间距的整数倍铺开，便于分析按电极相位分箱；间距在初始化时由
-     * 面板尺寸推出（逻辑坐标 X 51.2 px、Y 50 px）。落点由应用记录，不要求人
-     * 对得准，只要求按住期间不动。
-     */
     static final class GuideView extends View implements Choreographer.FrameCallback {
 
         static final int CUE_START = 0;
@@ -201,9 +181,7 @@ public final class GuideActivity extends Activity {
 
         private static final long HOLD_NS = 5_000_000_000L;
         private static final long REST_NS = 3_000_000_000L;
-        /** 落点容差：手指质心落在这个半径内才开始计时，约两个电极间距 */
         private static final float TOLERANCE_PX = 110f;
-        /** 靶位相对屏幕中心，单位 px；约一个电极间距为一档 */
         private static final float[][] OFFSETS = {
                 {0, 0}, {48, 0}, {-48, 0}, {0, 48}, {0, -48}, {48, 48}, {-48, -48}, {0, 0},
         };
@@ -221,7 +199,6 @@ public final class GuideActivity extends Activity {
         private int phase = READY;
         private int step;
         private long phaseStartNs;
-        /** HOLD 期间的落点与统计 */
         private float touchX = Float.NaN;
         private float touchY = Float.NaN;
         private int pointers;
@@ -230,7 +207,6 @@ public final class GuideActivity extends Activity {
         private double sumY;
         private double sumX2;
         private double sumY2;
-        /** 阶段切换后的短暂闪烁，弥补无声环境 */
         private long flashUntilNs;
 
         GuideView(GuideActivity host, CueLog log) {
@@ -265,8 +241,8 @@ public final class GuideActivity extends Activity {
         protected void onSizeChanged(int w, int h, int oldw, int oldh) {
             width = w;
             height = h;
-            float pitchX = w / 50f;   // 面板 50 条行电极
-            float pitchY = h / 32f;   // 面板 32 条列电极
+            float pitchX = w / 50f;
+            float pitchY = h / 32f;
             log.line(String.format(Locale.US,
                     "# display %dx%d pitch %.3f %.3f hold_ms %d rest_ms %d steps %d",
                     w, h, pitchX, pitchY, HOLD_NS / 1_000_000L, REST_NS / 1_000_000L,
@@ -299,7 +275,6 @@ public final class GuideActivity extends Activity {
         }
 
         private static long nowUs() {
-            // Android 的 nanoTime 走 CLOCK_MONOTONIC，与 evreader 的 mono_us 同一时钟
             return System.nanoTime() / 1000L;
         }
 
@@ -319,7 +294,6 @@ public final class GuideActivity extends Activity {
             switch (phase) {
                 case HOLD:
                     if (pointers == 0) {
-                        // 提前抬起：本次作废，回到等待
                         logEvent("abort", null);
                         host.cue(CUE_BAD);
                         enter(READY);
@@ -419,7 +393,6 @@ public final class GuideActivity extends Activity {
             float tx = targetX();
             float ty = targetY();
 
-            // 靶心：十字加内圈；外圈是落点提示
             paint.setStyle(Paint.Style.STROKE);
             paint.setStrokeWidth(3 * density);
             paint.setColor(0xFF4FC3F7);
@@ -429,7 +402,6 @@ public final class GuideActivity extends Activity {
             paint.setStyle(Paint.Style.FILL);
             canvas.drawCircle(tx, ty, 4 * density, paint);
 
-            // 阶段进度环
             float progress = 0;
             int ringColor = 0xFF2E4A5A;
             if (phase == HOLD) {
@@ -446,14 +418,12 @@ public final class GuideActivity extends Activity {
                     tx + 74 * density, ty + 74 * density);
             canvas.drawArc(arcRect, -90f, 360f * progress, false, paint);
 
-            // 阶段切换闪烁
             if (System.nanoTime() < flashUntilNs) {
                 paint.setStrokeWidth(22 * density);
                 paint.setColor(phase == HOLD ? 0xFFFFFFFF : 0xFF69F0AE);
                 canvas.drawCircle(tx, ty, 74 * density, paint);
             }
 
-            // 文案
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.WHITE);
             paint.setTextSize(64);
@@ -490,7 +460,6 @@ public final class GuideActivity extends Activity {
             paint.setColor(0xFFB0BEC5);
             canvas.drawText(sub, tx, ty + 170 * density, paint);
 
-            // 底栏：进度与实时落点
             paint.setTextAlign(Paint.Align.LEFT);
             paint.setTextSize(40);
             paint.setColor(0xFF90A4AE);

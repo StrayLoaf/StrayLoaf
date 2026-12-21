@@ -1,18 +1,3 @@
-/*
- * evinject：用 /dev/uinput 建一个虚拟多点触摸屏，注入一段协议 B 序列。
- *
- * 目的只有一个：让 evreader 的解析、slot 跟踪与时间戳能对着真实的内核输入链路
- * 验证。注入经由 uinput -> evdev，与物理触摸屏走同一套 input core 代码，
- * 只是坐标与压力是预先写定的值，便于逐项核对 CSV。
- *
- * 序列（时间步长 4 ms，模仿 240 Hz 上报）：
- *   帧 1  单指按下，slot 0，tracking 100
- *   帧 2  单指移动 slot 0
- *   帧 3  第二指按下，slot 1，tracking 101
- *   帧 4  两指同时移动，一帧内更新两个 slot
- *   帧 5  抬起 slot 1
- *   帧 6  抬起 slot 0
- */
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
@@ -25,7 +10,6 @@
 #include <time.h>
 #include <unistd.h>
 
-/* 与设备触摸屏一致的量程，CSV 里的数值因此和 event5 的读数同一单位 */
 #define X_MIN 0
 #define X_MAX 20479
 #define Y_MIN 0
@@ -58,7 +42,6 @@ static void set_abs(int code, int min, int max) {
 static void emit(int type, int code, int value) {
     struct input_event ev;
     memset(&ev, 0, sizeof ev);
-    /* uinput 会用内核当前时间覆盖这里的值，填上只为避免未初始化字段 */
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     ev.time.tv_sec = now.tv_sec;
@@ -83,7 +66,6 @@ static void step(void) {
     usleep(STEP_US);
 }
 
-/* 等内核把 input 节点挂到 sysfs，最长 3 秒 */
 static bool wait_node(const char *name, char *path, size_t path_len) {
     for (int i = 0; i < 60; i++) {
         for (int n = 0; n < 32; n++) {
@@ -182,15 +164,12 @@ int main(int argc, char **argv) {
     printf("node %s\n", path);
     fflush(stdout);
 
-    /* 给读取端留出打开节点的时间，否则按下瞬间的样本会被漏掉 */
     usleep((useconds_t)attach_ms * 1000);
 
-    /* 重复注入时序号递增，让读取端把每一轮当成新的按下 */
     for (int round = 0; round < repeat; round++) {
         int id0 = 100 + round * 2;
         int id1 = 101 + round * 2;
 
-        /* 帧 1：slot 0 按下 */
         slot(0);
         emit(EV_ABS, ABS_MT_TRACKING_ID, id0);
         emit(EV_ABS, ABS_MT_POSITION_X, 1000);
@@ -203,7 +182,6 @@ int main(int argc, char **argv) {
         sync_report();
         step();
 
-        /* 帧 2：slot 0 移动 */
         slot(0);
         emit(EV_ABS, ABS_MT_POSITION_X, 1010);
         emit(EV_ABS, ABS_MT_POSITION_Y, 2030);
@@ -211,7 +189,6 @@ int main(int argc, char **argv) {
         sync_report();
         step();
 
-        /* 帧 3：slot 1 按下 */
         slot(1);
         emit(EV_ABS, ABS_MT_TRACKING_ID, id1);
         emit(EV_ABS, ABS_MT_POSITION_X, 3000);
@@ -223,7 +200,6 @@ int main(int argc, char **argv) {
         sync_report();
         step();
 
-        /* 帧 4：一帧内更新两个 slot，验证 fresh 标记与合并 */
         slot(0);
         emit(EV_ABS, ABS_MT_POSITION_X, 1020);
         emit(EV_ABS, ABS_MT_POSITION_Y, 2060);
@@ -233,13 +209,11 @@ int main(int argc, char **argv) {
         sync_report();
         step();
 
-        /* 帧 5：抬起 slot 1 */
         slot(1);
         emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
         sync_report();
         step();
 
-        /* 帧 6：抬起 slot 0 */
         slot(0);
         emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
         emit(EV_KEY, BTN_TOUCH, 0);

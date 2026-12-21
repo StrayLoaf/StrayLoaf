@@ -14,13 +14,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * 全屏触摸观察视图。
- *
- * 所有绘制都在这一个 View 内完成：左侧是触点与轨迹，右侧是设备、采样率与
- * 每指原始值的实时读数。触摸事件由 Activity.dispatchTouchEvent 转发进来，
- * View 自身不消费事件，底部的按钮仍然可以正常点击。
- */
 final class TouchView extends View {
 
     private static final int BG = 0xFF0B1015;
@@ -110,7 +103,6 @@ final class TouchView extends View {
         return devices;
     }
 
-    /** 由 Activity.dispatchTouchEvent 调用，处理屏幕上发生的一切触摸。 */
     void observe(MotionEvent ev) {
         if (ev == null) {
             return;
@@ -189,7 +181,6 @@ final class TouchView extends View {
         }
     }
 
-    /** 历史点也进入轨迹，高报告率下曲线才连续。 */
     private void updateTrails(MotionEvent ev) {
         int historySize = ev.getHistorySize();
         int pointerCount = ev.getPointerCount();
@@ -247,7 +238,6 @@ final class TouchView extends View {
         drawPointers(canvas);
         drawPanel(canvas, w, h);
 
-        // 统计窗口随时间收缩，没有新事件时也让 Hz 回落
         stats.prune(SystemClock.uptimeMillis() * 1000L);
         if (isShown()) {
             postInvalidateDelayed(200);
