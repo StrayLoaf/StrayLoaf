@@ -18,7 +18,7 @@ from gloves.ui import Ui
 from oven import prebuilt, soong
 
 AOSP = Path(os.environ.get("STRAYLOAF_AOSP_TREE", "/mnt/aosp"))
-SOURCE = Path(__file__).parents[1] / "recipe/dby-w09/aosp16/shared/hals/lights"
+SOURCE = Path(__file__).parents[1] / "recipe/dby-w09/StaryLoaf-HAL/hal/lights/src"
 
 HEAD = """schema: 1
 device: demo
@@ -80,7 +80,6 @@ def test_变量文件里的落点决定_out_形式(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert not soong._out_is_absolute(tmp_path)
-    # 没有落点就没有 Rel 可算，按绝对形式
     path.write_text("{}", encoding="utf-8")
     assert soong._out_is_absolute(tmp_path)
 
@@ -91,7 +90,7 @@ def test_缺少变量文件时终止(tmp_path: Path) -> None:
 
 
 STAGE = "device/strayloaf/dby-w09/hals/lights"
-MODULE = "android.hardware.lights-service.dby"
+MODULE = "android.hardware.lights-service.strayloaf"
 
 
 def fake_tree(root: Path, entries: list[tuple[str, str]], suffix: str = "") -> None:
@@ -121,7 +120,6 @@ def test_阶段目录的模块只认本目录目标(tmp_path: Path) -> None:
     found, missing = soong._find_targets(tmp_path, {MODULE: "bin/hw/x"}, STAGE, local)
     assert not found and missing == {MODULE}
 
-    # 分片里出现阶段目录自己的目标之后能选出来
     fake_tree(tmp_path, [(STAGE, MODULE)])
     found, missing = soong._find_targets(tmp_path, {MODULE: "bin/hw/x"}, STAGE, local)
     assert set(found) == {MODULE} and not missing
@@ -195,7 +193,7 @@ def write_variables(root: Path, out_dir: str) -> None:
 
 def test_绝对图里的目标带树根前缀(tmp_path: Path) -> None:
     """绝对 --out 时图里的目标是绝对路径，相对目标会被 ninja 报 unknown target。"""
-    name = "android.hardware.audio.service.dby"
+    name = "android.hardware.audio.service.strayloaf"
     write_variables(tmp_path, "/mnt/aosp/out/host/linux-x86/csuite/android-csuite/testcases")
     relative = f"out/soong/.intermediates/{STAGE}/{name}/android_vendor_arm64_armv8-a/{name}"
     fake_shard(tmp_path, [relative])
@@ -206,7 +204,7 @@ def test_绝对图里的目标带树根前缀(tmp_path: Path) -> None:
 
 def test_相对图里的目标去掉树根前缀(tmp_path: Path) -> None:
     """相对 --out 时图里写相对路径，带树根前缀的目标同样要归一到相对形式。"""
-    name = "android.hardware.audio.service.dby"
+    name = "android.hardware.audio.service.strayloaf"
     write_variables(tmp_path, "out/host/linux-x86/csuite/android-csuite/testcases")
     relative = f"out/soong/.intermediates/{STAGE}/{name}/android_vendor_arm64_armv8-a/{name}"
     fake_shard(tmp_path, [f"{tmp_path}/{relative}"])
@@ -241,7 +239,6 @@ def test_装_host_工具时补可执行位(tmp_path: Path) -> None:
     destination = tmp_path / "out/host/linux-x86/bin/tool"
     assert destination.read_text(encoding="utf-8") == "#!/bin/sh\n"
     assert destination.stat().st_mode & 0o111
-    # phony 目标没有中间产物，源与落点是同一个文件，不能拷自身
     soong._install_tool(tmp_path, "out/host/linux-x86/bin/tool", "out/host/linux-x86/bin/tool")
 
 
@@ -268,7 +265,6 @@ def test_bootstrap_里的_host_工具能找到(tmp_path: Path) -> None:
     tree.mkdir()
     boot = tree / soong.BOOT_NINJA
     boot.parent.mkdir(parents=True)
-    # 主图存在时搜索只扫主图与分片，bootstrap 的规则要单独识别
     (boot.parent / "build.aosp_arm64.ninja").write_text("# 空的主图\n", encoding="utf-8")
     boot.write_text(
         f"build {tree}/out/host/linux-x86/bin/dep_fixer: g.bootstrap.cp "
@@ -344,7 +340,6 @@ def test_模块清单补齐并剔除失效条目(tmp_path: Path) -> None:
     keep = tmp_path / "device/other/Android.bp"
     keep.parent.mkdir(parents=True)
     keep.write_text("cc_library {}", encoding="utf-8")
-    # 末行不带换行符时补一个，条目之间不粘连；第二条指向已移走的文件
     listing.write_text("device/other/Android.bp\ndevice/gone/Android.bp", encoding="utf-8")
     nested = tmp_path / STAGE / "hal/Android.bp"
     nested.parent.mkdir(parents=True)
@@ -484,8 +479,8 @@ inputs:
         soong:
           stage: device/strayloaf/dby-w09/hals/lights
           modules:
-            - {name: android.hardware.lights-service.dby,
-               to: bin/hw/android.hardware.lights-service.dby}
+            - {name: android.hardware.lights-service.strayloaf,
+               to: bin/hw/android.hardware.lights-service.strayloaf}
             - {name: android.hardware.light-V2-ndk,
                to: lib64/android.hardware.light-V2-ndk.so}
 slices: []
@@ -498,7 +493,7 @@ slices: []
     assert baked == 0
 
     artifacts = tmp_path / "out/oven/demo/gki/mix/artifacts/lights"
-    binary = artifacts / "bin/hw/android.hardware.lights-service.dby"
+    binary = artifacts / "bin/hw/android.hardware.lights-service.strayloaf"
     library = artifacts / "lib64/android.hardware.light-V2-ndk.so"
     assert binary.stat().st_size > 0
     assert binary.stat().st_mode & 0o111

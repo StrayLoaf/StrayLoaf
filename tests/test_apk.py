@@ -19,7 +19,7 @@ from gloves.recipe import load_recipe
 from oven import apk
 
 AOSP = Path(os.environ.get("STRAYLOAF_AOSP_TREE", "/mnt/aosp"))
-SOURCE = Path(__file__).parents[1] / "recipe/dby-w09/aosp16/shared/overlays/display"
+SOURCE = Path(__file__).parents[1] / "recipe/dby-w09/aosp16/service/display-overlay/src"
 
 HEAD = """schema: 1
 device: demo
@@ -167,17 +167,14 @@ slices: []
     with zipfile.ZipFile(built) as archive:
         names = set(archive.namelist())
     assert {"AndroidManifest.xml", "resources.arsc"} <= names
-    # 启用表与 APK 一起落进产物根：vendor 段按 overlay/config/config.xml 启用两个包
     config = root / "overlay/config/config.xml"
     assert config.read_text(encoding="utf-8") == (SOURCE / "overlay-config.xml").read_text(
         encoding="utf-8"
     )
-    # 签名由 apksigner 独立复核一次；装进镜像之后再验证需要解出 ext4
     verify = subprocess.run(
         ["apksigner", "verify", str(built)], capture_output=True, text=True, check=False
     )
     assert verify.returncode == 0, verify.stderr
-    # 覆盖包带上真实资源，OverlayManagerService 才能扫描到可合并的内容
     dump = subprocess.run(
         ["aapt2", "dump", "resources", str(built)], capture_output=True, text=True, check=False
     )
@@ -235,6 +232,5 @@ def test_覆盖包经_vendor_段铺进镜像树(tmp_path: Path, capsys) -> None:
     tree = tmp_path / "out/oven/demo/gki/mix/vendor/tree"
     assert zipfile.is_zipfile(tree / "overlay/StrayLoafAutoBrightness.apk")
     assert (tree / "overlay/config/config.xml").is_file()
-    # 标签随内容一起写：vendor 策略里的 vendor_overlay_file 是这一处的落点
     labels = (tmp_path / "out/oven/demo/gki/mix/vendor/labels").read_text(encoding="utf-8")
     assert "overlay/StrayLoafAutoBrightness.apk\tvendor_overlay_file" in labels

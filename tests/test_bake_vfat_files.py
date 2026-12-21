@@ -10,7 +10,6 @@ from support import require
 
 from gloves.cli import main
 
-# 一片用 image 格式产出的引导镜像，再由 esp 装进 /aosp/；材料目录提供 /EFI/ 那一侧
 HEAD = """schema: 1
 device: demo
 system: aosp
@@ -23,15 +22,15 @@ inputs:
 slices:
   - name: bootimg
     format: image
-    source: shared/boot.img
+    source: materials/boot.img
   - name: esp
     format: vfat
     size: 64M
     label: ESP
-    source: shared/esp
+    source: materials/esp
     files:
       - {from: "@slice:bootimg", to: aosp/boot.img}
-      - {from: shared/extra.txt, to: extra/note.txt}
+      - {from: materials/extra.txt, to: extra/note.txt}
 """
 
 BOOT = b"ANDROID-BOOT-HEADER" + b"\x00" * 4096
@@ -49,9 +48,9 @@ def write(root: Path, relative: str, content: bytes | str) -> Path:
 
 def make_tree(root: Path) -> None:
     write(root, "ingredient/kernel/android17-6.18/Image", b"KERNELBYTES")
-    write(root, "recipe/demo/aosp/shared/boot.img", BOOT)
-    write(root, "recipe/demo/aosp/shared/extra.txt", "附加文件\n")
-    write(root, "recipe/demo/aosp/shared/esp/EFI/Boot/bootaa64.efi", b"PE-ARM64")
+    write(root, "recipe/demo/aosp/materials/boot.img", BOOT)
+    write(root, "recipe/demo/aosp/materials/extra.txt", "附加文件\n")
+    write(root, "recipe/demo/aosp/materials/esp/EFI/Boot/bootaa64.efi", b"PE-ARM64")
     write(root, "recipe/demo/aosp/recipe.yaml", HEAD)
 
 
@@ -86,7 +85,6 @@ def test_vfat_files_from_slice_and_material(tmp_path: Path) -> None:
     assert image.stat().st_size == 64 << 20
     assert read_member(image, "aosp/boot.img") == BOOT
     assert read_member(image, "extra/note.txt").decode() == "附加文件\n"
-    # source 那一侧的树仍在，两处内容互不覆盖
     assert read_member(image, "EFI/Boot/bootaa64.efi") == b"PE-ARM64"
 
 
@@ -94,7 +92,7 @@ def test_vfat_files_without_source(tmp_path: Path) -> None:
     """只声明 files 时镜像里只有这几项，顶层目录按 to 的层级建出。"""
     make_tree(tmp_path)
     text = (tmp_path / "recipe/demo/aosp/recipe.yaml").read_text(encoding="utf-8")
-    text = text.replace("    source: shared/esp\n", "")
+    text = text.replace("    source: materials/esp\n", "")
     write(tmp_path, "recipe/demo/aosp/recipe.yaml", text)
     assert bake(tmp_path) == 0
 
