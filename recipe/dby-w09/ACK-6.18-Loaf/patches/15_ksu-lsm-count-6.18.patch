@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# 上游 SukiSU-Nova builtin 分支 (2026-11-16, 4bec532dd447e2852aa8932afa768255350c103a)
+# 适配 ACK 6.18：为客户端的 LSM 注册在 MAX_LSM_COUNT 中保留一个静态调用槽位
+
+diff --git a/include/linux/lsm_count.h b/include/linux/lsm_count.h
+--- a/include/linux/lsm_count.h
++++ b/include/linux/lsm_count.h
+@@ -102,6 +102,13 @@
+ #define IPE_ENABLED
+ #endif
+ 
++/* KernelSU 以独立 LSM 注册钩子，需要为客户端的静态调用槽位预留一项 */
++#if IS_ENABLED(CONFIG_KSU)
++#define KSU_ENABLED 1,
++#else
++#define KSU_ENABLED
++#endif
++
+ /*
+  *  There is a trailing comma that we need to be accounted for. This is done by
+  *  using a skipped argument in __COUNT_LSMS
+@@ -124,7 +131,8 @@
+ 		LANDLOCK_ENABLED	\
+ 		IMA_ENABLED		\
+ 		EVM_ENABLED		\
+-		IPE_ENABLED)
++		IPE_ENABLED		\
++		KSU_ENABLED)
+ 
+ #else
+ 

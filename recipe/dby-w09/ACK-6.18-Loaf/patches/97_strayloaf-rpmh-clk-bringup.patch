@@ -1,0 +1,74 @@
+diff -ruN a/drivers/clk/qcom/clk-branch.c b/drivers/clk/qcom/clk-branch.c
+--- a/drivers/clk/qcom/clk-branch.c	2026-12-24 15:36:37.898988918 +0800
++++ b/drivers/clk/qcom/clk-branch.c	2026-12-24 15:36:28.722952357 +0800
+@@ -84,8 +84,12 @@
+ 				return 0;
+ 			udelay(1);
+ 		}
+-		WARN(1, "%s status stuck at 'o%s'", name,
+-				enabling ? "ff" : "n");
++		/*
++		 * 时钟名与目标状态已足以定位问题；启动态保持阶段会命中多个投票类时钟，
++		 * 逐次 WARN 的调用栈会淹没串口并拖慢启动。
++		 */
++		pr_warn_ratelimited("%s status stuck at 'o%s'\n", name,
++				    enabling ? "ff" : "n");
+ 		return -EBUSY;
+ 	}
+ 	return 0;
+diff -ruN a/drivers/clk/qcom/gcc-sm8250.c b/drivers/clk/qcom/gcc-sm8250.c
+--- a/drivers/clk/qcom/gcc-sm8250.c	2026-12-24 15:36:37.895988906 +0800
++++ b/drivers/clk/qcom/gcc-sm8250.c	2026-12-24 15:36:28.721952353 +0800
+@@ -1439,6 +1439,7 @@
+ 		.enable_mask = BIT(0),
+ 		.hw.init = &(struct clk_init_data){
+ 			.name = "gcc_gpu_memnoc_gfx_clk",
++			.flags = CLK_DONT_HOLD_STATE,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+@@ -1452,6 +1453,7 @@
+ 		.enable_mask = BIT(0),
+ 		.hw.init = &(struct clk_init_data){
+ 			.name = "gcc_gpu_snoc_dvm_gfx_clk",
++			.flags = CLK_DONT_HOLD_STATE,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+diff -ruN a/drivers/clk/qcom/gpucc-sm8250.c b/drivers/clk/qcom/gpucc-sm8250.c
+--- a/drivers/clk/qcom/gpucc-sm8250.c	2026-12-24 15:36:37.897988914 +0800
++++ b/drivers/clk/qcom/gpucc-sm8250.c	2026-12-24 15:36:28.721952353 +0800
+@@ -192,6 +192,7 @@
+ 		.enable_mask = BIT(0),
+ 		.hw.init = &(struct clk_init_data){
+ 			.name = "gpu_cc_cxo_clk",
++			.flags = CLK_DONT_HOLD_STATE,
+ 			.ops = &clk_branch2_ops,
+ 		},
+ 	},
+diff -ruN a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+--- a/drivers/soc/qcom/rpmh-rsc.c	2026-12-24 15:36:37.893988899 +0800
++++ b/drivers/soc/qcom/rpmh-rsc.c	2026-12-24 15:36:28.716952333 +0800
+@@ -448,8 +448,10 @@
+ 
+ 	for_each_set_bit(i, &irq_status, BITS_PER_TYPE(u32)) {
+ 		req = get_req_from_tcs(drv, i);
+-		if (WARN_ON(!req))
++		if (!req) {
++			pr_debug("stale TCS completion %d on %s\n", i, drv->name);
+ 			goto skip;
++		}
+ 
+ 		trace_rpmh_tx_done(drv, i, req);
+ 
+@@ -1086,6 +1088,10 @@
+ 	if (irq < 0)
+ 		return irq;
+ 
++	writel_relaxed(0, drv->tcs_base + drv->regs[RSC_DRV_IRQ_ENABLE]);
++	writel_relaxed(drv->tcs[ACTIVE_TCS].mask,
++		       drv->tcs_base + drv->regs[RSC_DRV_IRQ_CLEAR]);
++
+ 	ret = devm_request_irq(&pdev->dev, irq, tcs_tx_done,
+ 			       IRQF_TRIGGER_HIGH | IRQF_NO_SUSPEND,
+ 			       drv->name, drv);

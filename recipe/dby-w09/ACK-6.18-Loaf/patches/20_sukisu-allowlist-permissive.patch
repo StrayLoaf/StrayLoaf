@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# 允许首启缺失的允许列表文件，并在 SELinux permissive 状态跳过假状态初始化时不报错
+
+diff --git a/kernel/policy/allowlist.c b/kernel/policy/allowlist.c
+--- a/kernel/policy/allowlist.c
++++ b/kernel/policy/allowlist.c
+@@ -463,7 +463,11 @@ void ksu_load_allow_list(void)
+     // load allowlist now!
+     fp = filp_open(KERNEL_SU_ALLOWLIST, O_RDONLY, 0);
+     if (IS_ERR(fp)) {
+-        pr_err("load_allow_list open file failed: %ld\n", PTR_ERR(fp));
++        if (PTR_ERR(fp) == -ENOENT) {
++            pr_info("allowlist file absent, using default profiles\n");
++        } else {
++            pr_err("load_allow_list open file failed: %ld\n", PTR_ERR(fp));
++        }
+         return;
+     }
+ 
+diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
+--- a/kernel/feature/selinux_hide.c
++++ b/kernel/feature/selinux_hide.c
+@@ -285,10 +285,12 @@
+ bool fake_status_initialize_key __read_mostly = false;
+ #endif
+ struct page *fake_status = NULL;
++static bool fake_status_skipped __read_mostly;
+ 
+ void initialize_fake_status()
+ {
+     mutex_lock(&selinux_state.status_lock);
++    fake_status_skipped = false;
+     if (fake_status)
+         goto out;
+     if (!selinux_state.status_page) {
+@@ -299,5 +301,6 @@
+     struct selinux_kernel_status *status = page_address(selinux_state.status_page);
+     if (!status->enforcing) {
+-        pr_warn("initialize_fake_status: skip not enforcing\n");
++        fake_status_skipped = true;
++        pr_info("initialize_fake_status: skip not enforcing\n");
+         goto out;
+     }
+@@ -329,7 +332,7 @@
+ #else
+         fake_status_initialize_key = false;
+ #endif
+-    else
++    else if (!fake_status_skipped)
+         pr_warn("selinux_hide: fake status need late initialization\n");
+ }
+ 
+@@ -340,6 +343,6 @@
+ #else
+         fake_status_initialize_key = false;
+ #endif
+-    if (!fake_status)
++    if (!fake_status && !fake_status_skipped)
+         pr_err("selinux_hide: fake status is not initialized after post-fs-data!\n");
+ }
+ 
