@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# 手工打包视频解码探针 APK：aapt2 -> javac -> d8 -> zipalign -> apksigner。
-# 不依赖 Gradle 与 AndroidX，只需要 SDK 的 build-tools 与 platform。
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -51,8 +49,6 @@ javac -encoding UTF-8 --release 17 -classpath "$PLATFORM" -d "$CLASSES" "@$OUT/s
 find "$CLASSES" -name '*.class' > "$OUT/classes.txt"
 "$BUILD_TOOLS/d8" --release --min-api 24 --lib "$PLATFORM" --output "$DEX" "@$OUT/classes.txt"
 
-# 软解路径：jni/sw_decode.c 链接 ffmpeg 静态库，产出一个 arm64 的 .so 随包分发。
-# ffmpeg 的静态库由 ffmpeg/build.sh 生成，这里只负责链接与打包。
 FFMPEG="$(cd ../.. && pwd)/.tmp/video-probe/ffmpeg"
 if [[ ! -f "$FFMPEG/lib/libavcodec.a" ]]; then
     echo "找不到 ffmpeg 静态库：$FFMPEG/lib。先跑 ./ffmpeg/build.sh" >&2

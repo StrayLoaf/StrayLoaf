@@ -39,7 +39,6 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
-/** 视频解码探针的界面：画面区、会话读数、进度条、按钮与日志面板。 */
 public final class MainActivity extends Activity
         implements VideoPlayer.Listener, SurfaceHolder.Callback {
 
@@ -104,6 +103,7 @@ public final class MainActivity extends Activity
         stopPlayer();
         super.onDestroy();
     }
+
 
     private View buildUi() {
         FrameLayout root = new FrameLayout(this);
@@ -247,6 +247,7 @@ public final class MainActivity extends Activity
         }
     }
 
+
     private void handleIntent(Intent intent) {
         if (intent == null) {
             return;
@@ -330,7 +331,6 @@ public final class MainActivity extends Activity
             log.info("Surface 尚未就绪，等它创建之后再开始");
             return;
         }
-        // 软解只能往 Surface 贴图，采集模式只对硬解有效
         boolean capture = captureMode && !softMode;
         File dump = null;
         if (capture) {
@@ -460,6 +460,7 @@ public final class MainActivity extends Activity
         log.info("清空会话读数");
     }
 
+
     @Override
     public void onTrack(String mime, String codecLabel, int width, int height, long durationUs) {
         if (!softMode) {
@@ -507,6 +508,7 @@ public final class MainActivity extends Activity
         return String.format(Locale.US, "%02d:%02d", total / 60, total % 60);
     }
 
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         surfaceReady = true;
@@ -542,7 +544,6 @@ public final class MainActivity extends Activity
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    /** MediaCodec 向 Surface 送帧时不保持宽高比，画面尺寸由界面按比例算出。 */
     private static final class AspectLayout extends FrameLayout {
 
         private int videoWidth;

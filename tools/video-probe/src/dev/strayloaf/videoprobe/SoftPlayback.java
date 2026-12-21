@@ -9,7 +9,6 @@ import android.view.Surface;
 
 import java.io.IOException;
 
-/** 软解会话：把 Uri 变成 ffmpeg 能打开的路径，并把 native 的读数转给界面。 */
 final class SoftPlayback implements SoftDecoder.Sink {
 
     interface Controls {

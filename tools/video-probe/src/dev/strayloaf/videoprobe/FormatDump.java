@@ -9,7 +9,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** MediaFormat 的展开：逐字段打印，并解析 csd-0/csd-1 里的 NAL 类型与长度。 */
 final class FormatDump {
 
     private FormatDump() {
@@ -32,7 +31,6 @@ final class FormatDump {
         return text.toString();
     }
 
-    /** 同一字段在不同容器里可能是 Integer、Long 或 Float。 */
     static double number(MediaFormat format, String key, double fallback) {
         if (!format.containsKey(key)) {
             return fallback;
@@ -76,14 +74,12 @@ final class FormatDump {
         return text.toString().trim();
     }
 
-    /** csd-0 在 H.264 与 HEVC 里都是 Annex-B 的 SPS 与 PPS，可与固件的解析失败日志对照。 */
     static String describeCsd(ByteBuffer buffer) {
         buffer.order(ByteOrder.BIG_ENDIAN);
         int total = buffer.remaining();
         List<String> nals = new ArrayList<>();
         byte[] bytes = new byte[Math.min(total, 4096)];
         buffer.duplicate().get(bytes, 0, bytes.length);
-        // 只在 4 字节起始码的第三、四位上找 00 00 01，3 字节起始码同样命中
         int offset = 0;
         while (offset + 3 < bytes.length) {
             if (bytes[offset] != 0 || bytes[offset + 1] != 0

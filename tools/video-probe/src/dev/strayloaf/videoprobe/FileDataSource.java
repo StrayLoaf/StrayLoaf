@@ -11,13 +11,6 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 
-/**
- * 把文件读成 MediaDataSource，让 MediaExtractor 走进程内解封装。
- *
- * 直接给路径或文件描述符时解封装发生在 media.extractor 服务里，样本经 binder 拷回；
- * 这条路在部分 GSI 上会让 libstagefright 的 MediaBuffer::set_range 断言、整个进程
- * 以 SIGABRT 终止。
- */
 final class FileDataSource extends MediaDataSource {
 
     private final AssetFileDescriptor descriptor;

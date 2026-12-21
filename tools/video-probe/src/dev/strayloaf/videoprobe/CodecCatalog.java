@@ -10,7 +10,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/** 解码器目录与能力展开：列出候选并标注硬件与软件，展开尺寸、对齐、档次与颜色格式。 */
 final class CodecCatalog {
 
     private CodecCatalog() {
@@ -168,7 +167,6 @@ final class CodecCatalog {
         return String.valueOf(profile);
     }
 
-    /** 等级号本身是位掩码，这里只给常见值附上读数，其余直接给数值。 */
     static String levelName(String mime, int level) {
         if (mime.equalsIgnoreCase("video/avc")) {
             switch (level) {

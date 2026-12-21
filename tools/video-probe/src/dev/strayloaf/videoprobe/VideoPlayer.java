@@ -23,12 +23,6 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 
-/**
- * 一次解码会话：解封装、建组件、喂帧、渲染。
- *
- * 整个会话在一条线程上同步推进，送入与取回交替进行，在飞片数限在 MAX_INFLIGHT；
- * MediaCodec 在 Surface 模式下不按 PTS 定速，渲染节奏因此由这里按 PTS 自己排。
- */
 final class VideoPlayer implements Runnable, SoftPlayback.Controls {
 
     interface Listener {
@@ -71,7 +65,6 @@ final class VideoPlayer implements Runnable, SoftPlayback.Controls {
     private volatile boolean reanchor = true;
 
     private final ArrayDeque<long[]> renderQueue = new ArrayDeque<>();
-    /** OnFrameRendered 的 nanoTime 与 elapsedRealtimeNanos 不同源，首帧记下差值当基准。 */
     private long presentClockOffset = Long.MIN_VALUE;
     private final Map<Long, Long> submitNanos = new HashMap<>();
 
@@ -237,7 +230,6 @@ final class VideoPlayer implements Runnable, SoftPlayback.Controls {
             SessionStats stats = new SessionStats("硬解 " + codec.getName(), width, height,
                     durationUs, frameRate, surface != null);
             this.stats = stats;
-            // 样本缓冲区按 max-input-size 的若干倍开，H.264 关键帧往往比它更大
             int maxInputSize = (int) FormatDump.number(format, MediaFormat.KEY_MAX_INPUT_SIZE, 0);
             int sampleBytes = Math.max(maxInputSize * 4, 8 << 20);
             decodeLoop(codec, extractor, stats, dump, sampleBytes);
@@ -278,7 +270,6 @@ final class VideoPlayer implements Runnable, SoftPlayback.Controls {
                 }
             }
             if (stats != null) {
-                // 补一次最终读数，界面才不会停在最后一个快照上
                 stats.window(System.nanoTime());
                 final String text = stats.text(paused);
                 final long positionUs = stats.lastPtsUs;
@@ -342,8 +333,6 @@ final class VideoPlayer implements Runnable, SoftPlayback.Controls {
             if (feeding) {
                 int inIndex = codec.dequeueInputBuffer(0);
                 if (inIndex >= 0) {
-                    // 先读进自己的缓冲区：直接读进组件输入缓冲时，样本超过容量会让
-                    // libstagefright 的 MediaBuffer::set_range 断言，进程以 SIGABRT 终止
                     sampleBuffer.clear();
                     int size = extractor.readSampleData(sampleBuffer, 0);
                     if (size < 0) {
@@ -418,7 +407,6 @@ final class VideoPlayer implements Runnable, SoftPlayback.Controls {
                     long targetNanos = paceBaseNanos
                             + (long) ((info.presentationTimeUs - ptsBaseUs) * 1000.0 / speed);
                     sleepUntil(targetNanos);
-                    // OnFrameRendered 回报的是 BOOTTIME（含休眠），用 elapsedRealtimeNanos 对齐
                     long releaseNanos = SystemClock.elapsedRealtimeNanos();
                     synchronized (renderQueue) {
                         renderQueue.addLast(new long[]{info.presentationTimeUs, releaseNanos});
@@ -525,7 +513,6 @@ final class VideoPlayer implements Runnable, SoftPlayback.Controls {
         stats.onPresent(lagMs);
     }
 
-    /** 组件进错误态后释放会抛异常，记下后结束循环。 */
     private boolean release(MediaCodec codec, int index, boolean render) {
         try {
             codec.releaseOutputBuffer(index, render);
@@ -557,7 +544,6 @@ final class VideoPlayer implements Runnable, SoftPlayback.Controls {
         return false;
     }
 
-    /** 返回 true 表示组件给的 Image 为空，界面层只提示一次。 */
     private boolean writeY(MediaCodec codec, int index, MediaCodec.BufferInfo info,
                            FileOutputStream dump, SessionStats stats) {
         if (dump == null) {

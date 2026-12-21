@@ -6,7 +6,6 @@ import java.util.ArrayDeque;
 import java.util.Date;
 import java.util.Locale;
 
-/** 进程内的环形日志，同时把每一行转发给 logcat（标记 VideoProbe）。 */
 final class ProbeLog {
 
     private static final String TAG = "VideoProbe";

@@ -3,7 +3,6 @@ package dev.strayloaf.videoprobe;
 
 import java.util.Locale;
 
-/** 会话读数：硬解与软解共用同一份计数，text() 生成界面上的读数块。 */
 final class SessionStats {
 
     final String engine;

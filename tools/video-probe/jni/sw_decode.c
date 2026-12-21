@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-/* 软解路径：libavformat 解封装、libavcodec 解码、libswscale 转 RGBA 后贴上 Surface；
- * 定速按 PTS 在 native 侧做，规则与硬解一致。 */
 #include <jni.h>
 #include <android/log.h>
 #include <android/native_window.h>
@@ -19,7 +17,6 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
-/** Java 侧 SoftPlayback.Sink 的方法句柄，会话开始时解析一次。 */
 typedef struct {
     jobject sink;
     jmethodID onStreamInfo;
@@ -176,7 +173,6 @@ Java_dev_strayloaf_videoprobe_SoftDecoder_run(JNIEnv *env, jclass clazz, jstring
         rc = -2;
         goto done;
     }
-    // 软解要靠多线程才跟得上 1080p；帧级线程不改变输出顺序，读数含义与硬解一致
     codec->thread_count = 4;
     codec->thread_type = FF_THREAD_FRAME;
     if (avcodec_open2(codec, decoder, NULL) < 0) {
@@ -277,7 +273,6 @@ Java_dev_strayloaf_videoprobe_SoftDecoder_run(JNIEnv *env, jclass clazz, jstring
                 rc = -2;
                 goto done;
             }
-            // 帧级多线程下解码耗时落在 send_packet 里，按读包到取到帧整段计
             double decodeMs = (now_ns() - stepStart) / 1e6;
             if (frame->key_frame) {
                 keyFrames++;
@@ -321,7 +316,6 @@ Java_dev_strayloaf_videoprobe_SoftDecoder_run(JNIEnv *env, jclass clazz, jstring
             if (paused && step) {
                 break;
             }
-            // 同一轮里可能取出多帧，第二帧之后按实际间隔再计
             stepStart = now_ns();
         }
 

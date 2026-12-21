@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# 为 video-probe 编译 aarch64 Android 的 ffmpeg 静态库。
-#
-# 只保留软解要用的解码、解析与解封装，关闭网络、编码器与命令行工具，产物落在
-# out/ffmpeg/。源码取自 .tmp/ffmpeg/src（不入库），首次运行按下面的提示克隆：
-#   git clone --depth 1 --branch release/7.1 \
-#       https://github.com/FFmpeg/FFmpeg.git .tmp/ffmpeg/src
 set -euo pipefail
 
 cd "$(dirname "$0")"

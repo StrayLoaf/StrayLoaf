@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 视频解码探针：读文件、解封装、建解码器、渲染到 Surface，把每一步的读数摊开。
-     不使用 AndroidX，构建方式与 tools/touch-test 相同（aapt2 + javac + d8）。 -->
+
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.strayloaf.videoprobe">
 
