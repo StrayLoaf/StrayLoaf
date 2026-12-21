@@ -1,0 +1,48 @@
+
+/dts-v1/;
+
+/ {
+	description = "StrayLoaf-DBY-W09 Android (sm8250)，ACK 6.18";
+	#address-cells = <2>;
+
+	images {
+		kernel {
+			description = "ACK 6.18 Image";
+			data = /incbin/("Image.gz");
+			type = "kernel";
+			arch = "arm64";
+			os = "linux";
+			compression = "gzip";
+			load = <0x0 0x91000000>;
+			entry = <0x0 0x91000000>;
+		};
+
+		fdt {
+			description = "StrayLoaf-DBY-W09 设备树";
+			data = /incbin/("board.dtb");
+			type = "flat_dt";
+			arch = "arm64";
+			compression = "none";
+			load = <0x0 0x96000000>;
+		};
+
+		ramdisk {
+			description = "Android ramdisk";
+			data = /incbin/("ramdisk.cpio.gz");
+			type = "ramdisk";
+			arch = "arm64";
+			os = "linux";
+			compression = "gzip";
+			load = <0x0 0x9E400000>;
+		};
+	};
+
+	configurations {
+		default = "conf";
+		conf {
+			kernel = "kernel";
+			fdt = "fdt";
+			ramdisk = "ramdisk";
+		};
+	};
+};

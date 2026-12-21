@@ -1,0 +1,9 @@
+
+androidboot.hardware=qcom
+androidboot.memcg=1
+androidboot.usbcontroller=a600000.usb
+androidboot.selinux=permissive
+androidboot.dynamic_partitions=true
+androidboot.super_partition=super
+androidboot.boot_devices=soc@0/1d84000.ufshc
+buildvariant=user

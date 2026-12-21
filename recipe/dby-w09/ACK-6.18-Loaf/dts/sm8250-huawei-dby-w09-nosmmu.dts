@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+#include "sm8250-huawei-dby-w09.dts"
+
+&apps_smmu {
+	status = "disabled";
+};
+
+&ufs_mem_hc {
+	/delete-property/ iommus;
+};
+
+&usb_1_dwc3 {
+	/delete-property/ iommus;
+};
+
+&sdhc_2 {
+	/delete-property/ iommus;
+};
