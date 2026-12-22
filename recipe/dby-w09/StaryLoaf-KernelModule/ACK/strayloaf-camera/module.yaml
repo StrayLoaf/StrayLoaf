@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-camera
+version: "1.0"
+kind: kernel
+description: 相机内核驱动组，含 CAMSS、MIPI CCI、S5K3L6 与 Hi846
+load_order: 135
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [qcom-camss, v4l2-cci, s5k3l6, hi846]
