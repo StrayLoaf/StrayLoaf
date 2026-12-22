@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-leds
+version: "1.0"
+kind: kernel
+description: Qualcomm LPG 通知灯驱动，兼容多色 LED 绑定
+load_order: 20
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [leds-qcom-lpg]
