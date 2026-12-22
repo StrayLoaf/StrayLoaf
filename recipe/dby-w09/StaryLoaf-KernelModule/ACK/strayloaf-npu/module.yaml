@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-npu
+version: "1.0"
+kind: kernel
+description: 独立 NPU 驱动组，含 NPU 时钟控制器、HFI IPC 与 msm_npu ioctl ABI
+depends: [strayloaf-remoteproc]
+load_order: 220
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [npucc-sm8250, qcom-npu]
+    extra: [strayloaf-remoteproc]
