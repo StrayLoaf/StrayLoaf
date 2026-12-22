@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-codec
+version: "1.0"
+kind: kernel
+description: Venus 视频编解码驱动，含 MMCX 性能域、输出队列、错误恢复与 EOS 缓冲
+depends: [strayloaf-remoteproc]
+load_order: 50
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [venus-core, venus-dec, venus-enc]
+    extra: [strayloaf-remoteproc]
