@@ -39,6 +39,7 @@ public:
 
 	unsigned int numCameras() const;
 	int getCameraInfo(unsigned int id, struct camera_info *info);
+	int setTorchMode(const char *cameraId, bool enabled);
 	void setCallbacks(const camera_module_callbacks_t *callbacks);
 
 private:

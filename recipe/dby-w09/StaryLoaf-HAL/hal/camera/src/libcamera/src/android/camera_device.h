@@ -57,6 +57,7 @@ public:
 	const std::string &model() const { return model_; }
 	int facing() const { return facing_; }
 	int orientation() const { return orientation_; }
+	bool flashAvailable() const { return flashAvailable_; }
 	unsigned int maxJpegBufferSize() const;
 
 	void setCallbacks(const camera3_callback_ops_t *callbacks);
@@ -127,6 +128,7 @@ private:
 
 	int facing_;
 	int orientation_;
+	bool flashAvailable_ = false;
 
 	CameraMetadata lastSettings_;
 };

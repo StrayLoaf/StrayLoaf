@@ -26,12 +26,13 @@ public:
 	CameraCapabilities() = default;
 
 	int initialize(std::shared_ptr<libcamera::Camera> camera,
-		       int orientation, int facing);
+		       int orientation, int facing, bool flashAvailable = false);
 
 	CameraMetadata *staticMetadata() const { return staticMetadata_.get(); }
 	libcamera::PixelFormat toPixelFormat(int format) const;
 	unsigned int maxJpegBufferSize() const { return maxJpegBufferSize_; }
 	bool lensPresent() const { return lensPresent_; }
+	bool flashAvailable() const { return flashAvailable_; }
 	const libcamera::Size &activeArraySize() const { return activeArraySize_; }
 	float maxFocusDistance() const { return maxFocusDistance_; }
 
@@ -75,6 +76,7 @@ private:
 	int orientation_;
 	bool rawStreamAvailable_;
 	bool lensPresent_ = false;
+	bool flashAvailable_ = false;
 	libcamera::Size activeArraySize_;
 	float maxFocusDistance_ = 0.0f;
 	int64_t maxFrameDuration_;

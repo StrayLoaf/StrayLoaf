@@ -33,6 +33,7 @@ private:
 	int parseCameraConfigData(const std::string &cameraId, const ValueNode &);
 	int parseLocation(const ValueNode &, CameraConfigData &cameraConfigData);
 	int parseRotation(const ValueNode &, CameraConfigData &cameraConfigData);
+	int parseFlash(const ValueNode &, CameraConfigData &cameraConfigData);
 
 	std::map<std::string, CameraConfigData> *cameras_;
 };
@@ -106,6 +107,22 @@ int CameraHalConfig::Private::parseCameraConfigData(const std::string &cameraId,
 	if (parseRotation(cameraObject, cameraConfigData))
 		return -EINVAL;
 
+	/* Parse property "flash" */
+	if (parseFlash(cameraObject, cameraConfigData))
+		return -EINVAL;
+
+	return 0;
+}
+
+int CameraHalConfig::Private::parseFlash(const ValueNode &cameraObject,
+					CameraConfigData &cameraConfigData)
+{
+	if (!cameraObject.contains("flash")) {
+		cameraConfigData.flash = false;
+		return 0;
+	}
+
+	cameraConfigData.flash = cameraObject["flash"].get<bool>(false);
 	return 0;
 }
 

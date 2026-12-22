@@ -33,6 +33,7 @@
 #include "camera_hal_config.h"
 #include "camera_ops.h"
 #include "camera_request.h"
+#include "flash_led.h"
 #include "hal_framebuffer.h"
 
 using namespace libcamera;
@@ -379,7 +380,11 @@ int CameraDevice::initialize(const CameraConfigData *cameraConfigData)
 		orientation_ = 0;
 	}
 
-	return capabilities_.initialize(camera_, orientation_, facing_);
+	flashAvailable_ = cameraConfigData && cameraConfigData->flash &&
+			  facing_ == CAMERA_FACING_BACK;
+
+	return capabilities_.initialize(camera_, orientation_, facing_,
+					flashAvailable_);
 }
 
 /*
@@ -1098,6 +1103,24 @@ int CameraDevice::processCaptureRequest(camera3_capture_request_t *camera3Reques
 	if (ret)
 		return ret;
 
+	if (flashAvailable_) {
+		camera_metadata_ro_entry_t entry;
+		uint8_t aeMode = ANDROID_CONTROL_AE_MODE_ON;
+		if (descriptor->settings_.getEntry(ANDROID_CONTROL_AE_MODE, &entry))
+			aeMode = *entry.data.u8;
+
+		bool stillCapture = false;
+		for (const auto &[i, buffer] : utils::enumerate(descriptor->buffers_)) {
+			if (buffer.stream->camera3Stream()->format == HAL_PIXEL_FORMAT_BLOB)
+				stillCapture = true;
+		}
+
+		if (stillCapture &&
+		    (aeMode == ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH ||
+		     aeMode == ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH))
+			(void)TriggerFlash();
+	}
+
 	/*
 	 * If flush is in progress set the request status to error and place it
 	 * on the queue to be later completed. If the camera has been stopped we
@@ -1591,10 +1614,15 @@ CameraDevice::getResultMetadata(const Camera3RequestDescriptor &descriptor) cons
 	value = ANDROID_CONTROL_VIDEO_STABILIZATION_MODE_OFF;
 	resultMetadata->addEntry(ANDROID_CONTROL_VIDEO_STABILIZATION_MODE, value);
 
-	value = ANDROID_FLASH_MODE_OFF;
-	resultMetadata->addEntry(ANDROID_FLASH_MODE, value);
+	uint8_t flashMode = ANDROID_FLASH_MODE_OFF;
+	if (capabilities_.flashAvailable() &&
+	    settings.getEntry(ANDROID_FLASH_MODE, &entry))
+		flashMode = *entry.data.u8;
+	resultMetadata->addEntry(ANDROID_FLASH_MODE, flashMode);
 
-	value = ANDROID_FLASH_STATE_UNAVAILABLE;
+	value = capabilities_.flashAvailable()
+		? ANDROID_FLASH_STATE_READY
+		: ANDROID_FLASH_STATE_UNAVAILABLE;
 	resultMetadata->addEntry(ANDROID_FLASH_STATE, value);
 
 	if (settings.getEntry(ANDROID_LENS_APERTURE, &entry))

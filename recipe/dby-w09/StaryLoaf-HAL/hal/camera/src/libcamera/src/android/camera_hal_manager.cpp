@@ -7,12 +7,15 @@
 
 #include "camera_hal_manager.h"
 
+#include <cstdlib>
+
 #include <libcamera/base/log.h>
 
 #include <libcamera/camera.h>
 #include <libcamera/property_ids.h>
 
 #include "camera_device.h"
+#include "flash_led.h"
 
 using namespace libcamera;
 
@@ -67,6 +70,38 @@ int CameraHalManager::init()
 				<< strerror(-ret);
 		cameraManager_.reset();
 		return ret;
+	}
+
+	return 0;
+}
+
+int CameraHalManager::setTorchMode(const char *cameraId, bool enabled)
+{
+	MutexLocker locker(mutex_);
+
+	if (!cameraId || !*cameraId)
+		return -EINVAL;
+
+	char *end = nullptr;
+	unsigned long id = strtoul(cameraId, &end, 10);
+	if (!end || *end != '\0')
+		return -EINVAL;
+
+	CameraDevice *camera = cameraDeviceFromHalId(static_cast<unsigned int>(id));
+	if (!camera)
+		return -ENODEV;
+	if (!camera->flashAvailable())
+		return -ENOSYS;
+
+	int ret = SetTorch(enabled);
+	if (ret)
+		return ret;
+
+	if (callbacks_) {
+		callbacks_->torch_mode_status_change(
+			callbacks_, cameraId,
+			enabled ? TORCH_MODE_STATUS_AVAILABLE_ON
+				: TORCH_MODE_STATUS_AVAILABLE_OFF);
 	}
 
 	return 0;

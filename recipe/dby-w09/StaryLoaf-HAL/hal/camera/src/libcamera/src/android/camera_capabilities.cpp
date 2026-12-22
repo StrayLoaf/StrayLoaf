@@ -117,7 +117,11 @@ const std::map<int, const Camera3Format> camera3FormatsMap = {
 				formats::SBGGR10_CSI2P,
 				formats::SGBRG10_CSI2P,
 				formats::SGRBG10_CSI2P,
-				formats::SRGGB10_CSI2P
+				formats::SRGGB10_CSI2P,
+				formats::SBGGR10,
+				formats::SGBRG10,
+				formats::SGRBG10,
+				formats::SRGGB10
 			},
 			false,
 			"RAW10"
@@ -422,11 +426,12 @@ void CameraCapabilities::computeHwLevel(
 }
 
 int CameraCapabilities::initialize(std::shared_ptr<Camera> camera,
-				   int orientation, int facing)
+				   int orientation, int facing, bool flashAvailable)
 {
 	camera_ = camera;
 	orientation_ = orientation;
 	facing_ = facing;
+	flashAvailable_ = flashAvailable && facing == CAMERA_FACING_BACK;
 	rawStreamAvailable_ = false;
 	maxFrameDuration_ = 0;
 
@@ -647,9 +652,6 @@ int CameraCapabilities::initializeStreamConfigurations()
 		const PixelFormatInfo &info = PixelFormatInfo::info(mappedFormat);
 		switch (info.colourEncoding) {
 		case PixelFormatInfo::ColourEncodingRAW:
-			if (info.bitsPerPixel != 16)
-				continue;
-
 			rawStreamAvailable_ = true;
 			resolutions = initializeRawResolutions(mappedFormat);
 			break;
@@ -863,13 +865,18 @@ int CameraCapabilities::initializeStaticMetadata()
 		ANDROID_SCALER_CROPPING_TYPE,
 		ANDROID_SENSOR_AVAILABLE_TEST_PATTERN_MODES,
 		ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE,
+		ANDROID_SENSOR_BLACK_LEVEL_PATTERN,
+		ANDROID_SENSOR_INFO_BINNING_FACTOR,
 		ANDROID_SENSOR_INFO_COLOR_FILTER_ARRANGEMENT,
 		ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE,
 		ANDROID_SENSOR_INFO_MAX_FRAME_DURATION,
 		ANDROID_SENSOR_INFO_PHYSICAL_SIZE,
 		ANDROID_SENSOR_INFO_PIXEL_ARRAY_SIZE,
+		ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE,
 		ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
 		ANDROID_SENSOR_INFO_TIMESTAMP_SOURCE,
+		ANDROID_SENSOR_INFO_WHITE_LEVEL,
+		ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY,
 		ANDROID_SENSOR_ORIENTATION,
 		ANDROID_STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES,
 		ANDROID_STATISTICS_INFO_MAX_FACE_COUNT,
@@ -989,6 +996,10 @@ int CameraCapabilities::initializeStaticMetadata()
 	std::vector<uint8_t> aeAvailableModes = {
 		ANDROID_CONTROL_AE_MODE_ON,
 	};
+	if (flashAvailable_) {
+		aeAvailableModes.push_back(ANDROID_CONTROL_AE_MODE_ON_AUTO_FLASH);
+		aeAvailableModes.push_back(ANDROID_CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+	}
 	staticMetadata_->addEntry(ANDROID_CONTROL_AE_AVAILABLE_MODES,
 				  aeAvailableModes);
 
@@ -1051,7 +1062,9 @@ int CameraCapabilities::initializeStaticMetadata()
 	std::vector<uint8_t> sceneModesOverride = {
 		ANDROID_CONTROL_AE_MODE_ON,
 		ANDROID_CONTROL_AWB_MODE_AUTO,
-		ANDROID_CONTROL_AF_MODE_OFF,
+		static_cast<uint8_t>(
+			lensPresent_ ? ANDROID_CONTROL_AF_MODE_CONTINUOUS_PICTURE
+				     : ANDROID_CONTROL_AF_MODE_OFF),
 	};
 	staticMetadata_->addEntry(ANDROID_CONTROL_SCENE_MODE_OVERRIDES,
 				  sceneModesOverride);
@@ -1131,14 +1144,33 @@ int CameraCapabilities::initializeStaticMetadata()
 	{
 		const std::span<const Rectangle> rects =
 			properties.get(properties::PixelArrayActiveAreas).value_or(utils::defopt);
+		Size maxRawSize{};
+		for (const auto &entry : streamConfigurations_) {
+			if (entry.androidFormat != HAL_PIXEL_FORMAT_RAW10 &&
+			    entry.androidFormat != HAL_PIXEL_FORMAT_RAW12 &&
+			    entry.androidFormat != HAL_PIXEL_FORMAT_RAW16)
+				continue;
+			if (entry.resolution > maxRawSize)
+				maxRawSize = entry.resolution;
+		}
+		Rectangle activeRect = rects[0];
+		if (maxRawSize.width && maxRawSize.height &&
+		    (maxRawSize.width < activeRect.width ||
+		     maxRawSize.height < activeRect.height)) {
+			activeRect.width = maxRawSize.width;
+			activeRect.height = maxRawSize.height;
+			activeArraySize_ = maxRawSize;
+		}
 		std::vector<int32_t> data{
-			static_cast<int32_t>(rects[0].x),
-			static_cast<int32_t>(rects[0].y),
-			static_cast<int32_t>(rects[0].width),
-			static_cast<int32_t>(rects[0].height),
+			static_cast<int32_t>(activeRect.x),
+			static_cast<int32_t>(activeRect.y),
+			static_cast<int32_t>(activeRect.width),
+			static_cast<int32_t>(activeRect.height),
 		};
 		staticMetadata_->addEntry(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE,
 					  data);
+		staticMetadata_->addEntry(
+			ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, data);
 	}
 
 	int32_t sensitivityRange[] = {
@@ -1146,6 +1178,17 @@ int CameraCapabilities::initializeStaticMetadata()
 	};
 	staticMetadata_->addEntry(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE,
 				  sensitivityRange);
+	staticMetadata_->addEntry(ANDROID_SENSOR_MAX_ANALOG_SENSITIVITY,
+				  sensitivityRange[1]);
+	staticMetadata_->addEntry(ANDROID_SENSOR_INFO_WHITE_LEVEL, 1023);
+
+	std::array<int32_t, 4> blackLevelPattern = {64, 64, 64, 64};
+	staticMetadata_->addEntry(ANDROID_SENSOR_BLACK_LEVEL_PATTERN,
+				  blackLevelPattern);
+
+	std::array<int32_t, 2> binningFactor = {1, 1};
+	staticMetadata_->addEntry(ANDROID_SENSOR_INFO_BINNING_FACTOR,
+				  binningFactor);
 
 	/* Report the color filter arrangement if the camera reports it. */
 	const auto &filterArr = properties.get(properties::draft::ColorFilterArrangement);
@@ -1288,13 +1331,26 @@ int CameraCapabilities::initializeStaticMetadata()
 		    ANDROID_SYNC_MAX_LATENCY_UNKNOWN);
 
 	/* Flash static metadata. */
-	char flashAvailable = ANDROID_FLASH_INFO_AVAILABLE_FALSE;
-	staticMetadata_->addEntry(ANDROID_FLASH_INFO_AVAILABLE,
-				  flashAvailable);
+	char flashInfo = flashAvailable_
+		? ANDROID_FLASH_INFO_AVAILABLE_TRUE
+		: ANDROID_FLASH_INFO_AVAILABLE_FALSE;
+	staticMetadata_->addEntry(ANDROID_FLASH_INFO_AVAILABLE, flashInfo);
+	if (flashAvailable_) {
+		int32_t flashMaxLevel = 1;
+		int32_t flashDefaultLevel = 1;
+		staticMetadata_->addEntry(ANDROID_FLASH_INFO_STRENGTH_MAXIMUM_LEVEL,
+					  flashMaxLevel);
+		staticMetadata_->addEntry(ANDROID_FLASH_INFO_STRENGTH_DEFAULT_LEVEL,
+					  flashDefaultLevel);
+		staticMetadata_->addEntry(ANDROID_FLASH_SINGLE_STRENGTH_MAX_LEVEL,
+					  flashMaxLevel);
+		staticMetadata_->addEntry(ANDROID_FLASH_SINGLE_STRENGTH_DEFAULT_LEVEL,
+					  flashDefaultLevel);
+	}
 
 	/* Lens static metadata. */
 	std::vector<float> lensApertures = {
-		2.53 / 100,
+		2.53f,
 	};
 	staticMetadata_->addEntry(ANDROID_LENS_INFO_AVAILABLE_APERTURES,
 				  lensApertures);
@@ -1659,7 +1715,7 @@ std::unique_ptr<CameraMetadata> CameraCapabilities::requestTemplatePreview() con
 	uint8_t controlMode = ANDROID_CONTROL_MODE_AUTO;
 	requestTemplate->addEntry(ANDROID_CONTROL_MODE, controlMode);
 
-	float lensAperture = 2.53 / 100;
+	float lensAperture = 2.53f;
 	requestTemplate->addEntry(ANDROID_LENS_APERTURE, lensAperture);
 
 	uint8_t opticalStabilization = ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF;
