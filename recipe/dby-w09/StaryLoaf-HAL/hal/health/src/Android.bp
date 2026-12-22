@@ -1,0 +1,47 @@
+cc_binary {
+    name: "android.hardware.health-service.strayloaf",
+    vendor: true,
+    relative_install_path: "hw",
+    cpp_std: "gnu++20",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    srcs: [
+        "Health.cpp",
+        "PowerSupply.cpp",
+        "main.cpp",
+    ],
+    shared_libs: [
+        "android.hardware.health-V4-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+}
+
+cc_binary {
+    name: "android.hardware.health.storage-service.strayloaf",
+    vendor: true,
+    relative_install_path: "hw",
+    cpp_std: "gnu++20",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    srcs: [
+        "Storage.cpp",
+        "storage_main.cpp",
+    ],
+    shared_libs: [
+        "android.hardware.health.storage-V1-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+    static_libs: [
+        "libfstab",
+    ],
+}

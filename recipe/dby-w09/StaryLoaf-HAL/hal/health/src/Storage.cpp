@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// UFS 的手动垃圾回收与 WriteBooster 排空。
 #include "Storage.h"
 
 #include <android-base/chrono_utils.h>
@@ -19,14 +18,9 @@ namespace aidl::android::hardware::health::storage {
 
 namespace {
 
-// 两轮触发之间留给驱动的时间。manual_gc 的触发是异步的，连续写入没有意义。
 constexpr int kStepSeconds = 2;
-// WriteBooster 的可用缓冲写满时的值，单位是 10% 粒度；与驱动报满时的编码一致。
 constexpr const char* kWriteBoosterFull = "0x0000000A";
 
-// UFS 主机的 sysfs 路径。默认 fstab 里 userdata 条目带 sysfs_path，
-// 形如 /sys/devices/platform/soc@0/1d84000.ufshc，由 libfstab 解析而不是
-// 在本进程里拼设备名。没有这一项时返回空串。
 std::string FindUfsHost() {
     ::android::fs_mgr::Fstab fstab;
     if (!::android::fs_mgr::ReadDefaultFstab(&fstab)) {
@@ -48,9 +42,6 @@ std::string ReadOr(const std::string& path, const std::string& fallback) {
     return ::android::base::Trim(value);
 }
 
-// 与 AOSP 参考实现同一套时序：只要 manual_gc 要求回收或 WriteBooster 未排空，
-// 就写 1 触发并等一轮；超时只结束等待，下一次调用继续。写成 0 收尾是驱动的
-// 约定，停止手动回收。
 Result RunGarbageCollect(const std::string& host, int64_t timeout_seconds) {
     const std::string gc_path = host + "/manual_gc";
     const std::string wb_path = host + "/attributes/wb_avail_buf";
@@ -62,7 +53,6 @@ Result RunGarbageCollect(const std::string& host, int64_t timeout_seconds) {
         const std::string requirement = ReadOr(gc_path, "");
         const std::string wb_avail = has_wb ? ReadOr(wb_path, kWriteBoosterFull) : kWriteBoosterFull;
 
-        // disabled 表示驱动不支持手动回收；off 与空串表示当下不需要回收。
         if (requirement == "disabled") break;
         if ((requirement.empty() || requirement == "off") && wb_avail == kWriteBoosterFull) break;
 
@@ -85,7 +75,7 @@ Result RunGarbageCollect(const std::string& host, int64_t timeout_seconds) {
     return result;
 }
 
-}  // namespace
+}
 
 ndk::ScopedAStatus Storage::garbageCollect(
         int64_t timeout_seconds, const std::shared_ptr<IGarbageCollectCallback>& callback) {
@@ -99,7 +89,6 @@ ndk::ScopedAStatus Storage::garbageCollect(
     }
 
     if (callback != nullptr) {
-        // onFinish 是 oneway，发送失败只能在本地记一条；接口约定不让它影响回包。
         if (auto status = callback->onFinish(result); !status.isOk()) {
             LOG(WARNING) << "上报回收结果失败：" << status.getDescription();
         }
@@ -107,7 +96,7 @@ ndk::ScopedAStatus Storage::garbageCollect(
     return ndk::ScopedAStatus::ok();
 }
 
-binder_status_t Storage::dump(int fd, const char** /* args */, uint32_t /* num_args */) {
+binder_status_t Storage::dump(int fd, const char**, uint32_t) {
     const std::string host = FindUfsHost();
     if (host.empty()) {
         ::android::base::WriteStringToFd("fstab 里没有带 sysfs_path 的条目\n", fd);
@@ -122,4 +111,4 @@ binder_status_t Storage::dump(int fd, const char** /* args */, uint32_t /* num_a
     return STATUS_OK;
 }
 
-}  // namespace aidl::android::hardware::health::storage
+}

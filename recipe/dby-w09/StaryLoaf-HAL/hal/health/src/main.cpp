@@ -1,13 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// IHealth/default 的注册入口与事件循环。
-//
-// 循环把三路输入并进一个 epoll：
-//   binder_fd  IHealth 的事务与回调登记，派发给本进程的 binder 服务
-//   uevent_fd  power_supply 的 uevent，由 PM8150B 的输入中断驱动
-//   timer_fd   60 秒的心跳，把电流与温度的当前值定期送给回调
-//
-// 采样本身由 Health 完成，这里只决定什么时刻去采。采样不挂在固定周期上：uevent
-// 到达时读取并只推变化，心跳到点或客户端调 update() 时无条件推一份完整快照。
 #include "Health.h"
 
 #include <android-base/logging.h>
@@ -31,12 +22,7 @@ using aidl::android::hardware::health::IHealth;
 
 namespace {
 
-// 心跳周期，与 AOSP 参考实现的 fast period 同值。电池容量变化、充电状态变化与
-// 温度变化都靠内核在同一个事件上通知，这条定时器只保证框架即使没收到事件也能
-// 拿到完整快照。
 constexpr int64_t kHeartbeatIntervalSeconds = 60;
-// uevent 的接收缓冲。内核按 NLMSG_GOODSIZE 截断报文，一条 power_supply 消息
-// 远小于这个值。
 constexpr size_t kUeventBufferBytes = 4096;
 
 void AddToEpoll(int epoll_fd, int fd, const char* what) {
@@ -71,8 +57,6 @@ int ConnectUeventSocket() {
     sockaddr_nl address{};
     address.nl_family = AF_NETLINK;
     address.nl_pid = getpid();
-    // 组 1 是内核的 uevent 组。平台策略已给 hal_health_server 开放
-    // netlink_kobject_uevent_socket 的 create_socket_perms_no_ioctl。
     address.nl_groups = 1;
     if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
         PLOG(FATAL) << "绑定 uevent 套接字失败";
@@ -80,28 +64,23 @@ int ConnectUeventSocket() {
     return fd;
 }
 
-// uevent 报文是若干以 NUL 结尾的「键=值」，第一项是「动作@设备路径」。本机只关心
-// power_supply 子系统：其它子系统的报文读完就丢，不触发采样。
 bool IsPowerSupplyEvent(const char* buffer, size_t length) {
     for (size_t offset = 0; offset < length;) {
         const char* entry = buffer + offset;
         const size_t left = length - offset;
         const size_t entry_length = strnlen(entry, left);
-        if (entry_length == left) break;  // 报文缺少结尾的 NUL，按不完整丢弃
+        if (entry_length == left) break;
         if (std::string_view(entry, entry_length) == "SUBSYSTEM=power_supply") return true;
         offset += entry_length + 1;
     }
     return false;
 }
 
-}  // namespace
+}
 
-// init 把服务的 stderr 重定向到 /dev/null，缺省记录器写出的日志因此看不见；
-// InitLogging 装上 logd 记录器，LOG 才能进 logcat。argc 用不上。
-int main(int /*argc*/, char** argv) {
+int main(int, char** argv) {
     android::base::InitLogging(argv, android::base::LogdLogger());
 
-    // 事务统一由下面的 epoll 循环派发，因此不启动 binder 的线程池。
     ABinderProcess_setThreadPoolMaxThreadCount(0);
 
     const int epoll_fd = epoll_create1(EPOLL_CLOEXEC);
@@ -143,7 +122,6 @@ int main(int /*argc*/, char** argv) {
                 ABinderProcess_handlePolledCommands();
             } else if (fd == timer_fd) {
                 uint64_t expirations = 0;
-                // 读掉计数，否则定时器一直可读。错过的周期合并成一次心跳。
                 if (read(timer_fd, &expirations, sizeof(expirations)) < 0 && errno != EAGAIN) {
                     PLOG(FATAL) << "读心跳定时器失败";
                 }
@@ -159,8 +137,6 @@ int main(int /*argc*/, char** argv) {
                     }
                     if (length == 0) break;
                     if (IsPowerSupplyEvent(buffer, static_cast<size_t>(length))) {
-                        // 中断只是把变化写进 PMIC 的寄存器，取值仍由采样现读；
-                        // 同一个事件往往带来多份报文，变化只推一次。
                         health->Poll(false);
                     }
                 }

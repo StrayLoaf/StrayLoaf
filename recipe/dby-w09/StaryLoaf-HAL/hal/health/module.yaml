@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: health
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: 健康 HAL 与 UFS 存储支
+depends: []
+interfaces:
+  - {kind: aidl, name: android.hardware.health, version: 4}
+  - {kind: aidl, name: android.hardware.health.storage, version: 1}
+load_order: 30
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/health@{generation}"
+build:
+  soong:
+    stage: device/strayloaf/dby-w09/hals/health
+    modules:
+      - {name: android.hardware.health-service.strayloaf,
+         to: bin/hw/android.hardware.health-service.strayloaf}
+      - {name: android.hardware.health.storage-service.strayloaf,
+         to: bin/hw/android.hardware.health.storage-service.strayloaf}
+      - {name: android.hardware.health-V4-ndk,
+         to: lib64/android.hardware.health-V4-ndk.so}
+      - {name: android.hardware.health.storage-V1-ndk,
+         to: lib64/android.hardware.health.storage-V1-ndk.so}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/health-default.rc, to: etc/init/health-default.rc, label: vendor_configs_file}
+    - {from: files/health-storage-default.rc, to: etc/init/health-storage-default.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.health.xml, to: etc/vintf/manifest/android.hardware.health.xml, label: vendor_configs_file}
+    - {from: files/android.hardware.health.storage.xml, to: etc/vintf/manifest/android.hardware.health.storage.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

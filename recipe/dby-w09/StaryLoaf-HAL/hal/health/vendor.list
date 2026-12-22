@@ -1,0 +1,4 @@
+bin/hw/android.hardware.health-service.strayloaf hal_health_default_exec
+bin/hw/android.hardware.health.storage-service.strayloaf hal_health_storage_default_exec
+lib64/android.hardware.health-V4-ndk.so vendor_file
+lib64/android.hardware.health.storage-V1-ndk.so vendor_file
