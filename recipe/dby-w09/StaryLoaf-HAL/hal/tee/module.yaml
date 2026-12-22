@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: tee
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: 常驻 TEE 监听者与自写 Keymaster 4.0 HIDL 服务
+depends: []
+interfaces:
+  - {kind: hidl, name: android.hardware.keymaster, version: "4.0"}
+load_order: 100
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/tee@{generation}"
+build:
+  script: src/build.sh
+  files:
+    - {from: hal/reference/vendor-hal/lib64/libbase.so, to: libs/libbase.so}
+    - {from: hal/reference/vendor-hal/lib64/libc++.so, to: libs/libc++.so}
+    - {from: hal/reference/vendor-hal/lib64/libcutils.so, to: libs/libcutils.so}
+    - {from: hal/reference/vendor-hal/lib64/libfmq.so, to: libs/libfmq.so}
+    - {from: hal/reference/vendor-hal/lib64/libhidlbase.so, to: libs/libhidlbase.so}
+    - {from: hal/reference/vendor-hal/lib64/libutils.so, to: libs/libutils.so}
+  outputs:
+    - {from: out, to: .}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/qtee.rc, to: etc/init/qtee.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.keymaster@4.0.xml, to: etc/vintf/manifest/android.hardware.keymaster@4.0.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

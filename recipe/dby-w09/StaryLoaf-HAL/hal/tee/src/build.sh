@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# 独立构建 TEE 组件：qtee-daemon 与 Keymaster 4.0 HIDL 服务。构建不经 Soong，
-# 用 NDK 交叉编译器与 AOSP 树里的 hidl-gen 生成接口头；链接库取自 vendor 根部
-# 的同一批共享库以及 GSI system 镜像里的 keymaster HIDL 库，由配方 build.files
-# 铺到 libs/ 下。
 set -euo pipefail
 
 TREE=$(pwd)
@@ -43,9 +38,14 @@ for path in \
     [[ -e "$path" ]] || die "缺少构建输入: $path"
 done
 
+for lib in android.hardware.keymaster@4.0.so android.hardware.keymaster@3.0.so; do
+    if [[ ! -f "$TREE/libs/$lib" ]]; then
+        found=$(find "$AOSP/out/target/product" -path "*/system/lib64/$lib" -print -quit 2>/dev/null)
+        [[ -n "$found" ]] || die "缺少链接库: $lib（先完成平台源码树编译或由配方 build.files 提供）"
+        cp "$found" "$TREE/libs/$lib"
+    fi
+done
 for lib in \
-    android.hardware.keymaster@4.0.so \
-    android.hardware.keymaster@3.0.so \
     libbase.so libc++.so libcutils.so libfmq.so libhidlbase.so libutils.so; do
     [[ -f "$TREE/libs/$lib" ]] || die "缺少链接库: $TREE/libs/$lib（检查配方 build.files）"
 done
@@ -115,10 +115,14 @@ log "编译 Keymaster 4.0 HAL"
     "$TREE/libs/libcutils.so" "$TREE/libs/libbase.so" \
     "$TREE/libs/libfmq.so" "$TREE/libs/libc++.so" \
     -Wl,--allow-shlib-undefined -llog \
-    -o "$OUT/bin/hw/android.hardware.keymaster@4.0-service.dby"
+    -o "$OUT/bin/hw/android.hardware.keymaster@4.0-service.strayloaf"
 
 log "整理产物"
-for bin in qtee-daemon android.hardware.keymaster@4.0-service.dby; do
+mkdir -p "$OUT/lib64"
+for lib in android.hardware.keymaster@4.0.so android.hardware.keymaster@3.0.so; do
+    cp "$TREE/libs/$lib" "$OUT/lib64/$lib"
+done
+for bin in qtee-daemon android.hardware.keymaster@4.0-service.strayloaf; do
     "$STRIP" --strip-unneeded "$OUT/bin/hw/$bin"
     chmod 0755 "$OUT/bin/hw/$bin"
 done

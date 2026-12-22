@@ -1,11 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * 硬件 Keymaster 4.0 HAL 实现。
- *
- * TA 协议是 QTI keymaster64 的私有命令字：请求头为小端 32 位字，参数表每项
- * 12 字节；二进制参数的数据放在参数表之后的间接区，描述符保存相对参数表起点
- * 的偏移。应答首字是 TA 状态码（负数即 keymaster_error_t），其余按命令解析。
- */
 #define LOG_TAG "qtee-keymaster"
 #include <log/log.h>
 
@@ -263,7 +256,6 @@ struct SerializedParams {
 	uint32_t count = 0;
 };
 
-/* 把 HIDL 参数表编码成 TA 线格式；二进制参数的数据先放 blobs，偏移相对 table 起点。 */
 bool serializeParams(const std::vector<KeyParameter>& params, SerializedParams* out,
 		     int32_t* error)
 {
@@ -348,7 +340,6 @@ void appendSerialized(std::vector<uint8_t>& req, const SerializedParams& params)
 	appendBytes(req, params.blobs.data(), params.blobs.size());
 }
 
-/* ---------- ECDSA DER 与 TA 内部 r/s 表示转换 ---------- */
 
 bool readDerTlv(const uint8_t* buf, size_t len, size_t* pos, uint8_t want_tag,
 		const uint8_t** data, size_t* dlen)
@@ -377,7 +368,6 @@ bool readDerTlv(const uint8_t* buf, size_t len, size_t* pos, uint8_t want_tag,
 	return true;
 }
 
-/* 解析 DER ECDSA 签名，去掉 INTEGER 前导零，返回 r/s 的最小字节形式。 */
 bool derSigToRs(const uint8_t* sig, size_t len, std::vector<uint8_t>* r,
 		std::vector<uint8_t>* s)
 {
@@ -438,7 +428,6 @@ void appendDerInteger(std::vector<uint8_t>& out, const uint8_t* data, size_t len
 		out.insert(out.end(), data, data + len);
 }
 
-/* TA 输出的是两段拼接的 r||s，HIDL 要 DER；两段长度相等，按一半切分。 */
 bool rawSigToDer(const uint8_t* raw, size_t len, std::vector<uint8_t>* der)
 {
 	if (len == 0 || (len & 1))
@@ -460,7 +449,6 @@ bool rawSigToDer(const uint8_t* raw, size_t len, std::vector<uint8_t>* der)
 	return true;
 }
 
-/* ---------- 密钥 blob 特性解析 ---------- */
 
 void addEnumRep(std::vector<KeyParameter>& out, uint32_t tag, const uint8_t* p, uint32_t count,
 		uint32_t max_count)
@@ -745,7 +733,7 @@ void fillTm(uint8_t* p, uint64_t ms)
 	wr32(p + 20, static_cast<uint32_t>(tm.tm_year + 1900));
 }
 
-}  // namespace
+}
 
 KeymasterDevice::KeymasterDevice()
 {
@@ -798,7 +786,6 @@ bool KeymasterDevice::initialize()
 		return false;
 	}
 
-	/* 0x200 取版本；首条请求在部分启动轮次会被 TZ 以 -EINVAL 退回，send 已重试 */
 	std::vector<uint8_t> rsp;
 
 	std::vector<uint8_t> req;
@@ -1207,7 +1194,6 @@ Return<void> KeymasterDevice::attestKey(const hidl_vec<uint8_t>& keyToAttest,
 	append32(req, 92);
 	append32(req, serialized.count);
 	req.resize(92, 0);
-	/* fill_tm 写在 92 字节头的 +20 与 +56 */
 	fillTm(req.data() + 20, creation_ms);
 	fillTm(req.data() + 56, expiry_ms);
 	wr32(req.data() + 12,
@@ -1551,5 +1537,5 @@ Return<ErrorCode> KeymasterDevice::abort(uint64_t operationHandle)
 	return static_cast<ErrorCode>(static_cast<int32_t>(rd32(rsp.data())));
 }
 
-}  // namespace keymaster
-}  // namespace strayloaf
+}
+}

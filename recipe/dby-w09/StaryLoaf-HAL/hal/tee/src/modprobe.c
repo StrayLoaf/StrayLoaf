@@ -1,17 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only
- *
- * 首阶段模块装载，接口见 include/modprobe.h。
- *
- * 两份索引都在模块平铺之后生成，路径相对模块目录（Android 的模块目录是扁平的，
- * modules.dep 里也就没有子目录前缀）：
- *
- *   modules.load   每行一个文件名，清单来自当前配方的 modules.list
- *   modules.dep    每行「文件名: 依赖1 依赖2」，由 depmod 生成，依赖不保证出现
- *                  在 modules.load 里
- *
- * 因此请求清单之外还要按 modules.dep 补依赖，装载顺序必须依赖在前。DFS 顺便
- * 挡掉环状声明，深度上限只是保险，实际依赖链最多三四层。
- */
+/* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -29,13 +16,13 @@
 
 enum mod_state {
 	MOD_NEW,
-	MOD_BUSY, /* 正在处理依赖，用于挡环 */
+	MOD_BUSY,
 	MOD_DONE,
 };
 
 struct mod_entry {
-	char *name; /* 指向索引缓冲区内部，已就地切成单个文件名 */
-	char *deps; /* 同上，空格分隔；首次遍历时被 strtok_r 就地切分 */
+	char *name;
+	char *deps;
 	enum mod_state state;
 };
 
@@ -58,7 +45,6 @@ static char *join_path(const char *dir, const char *name)
 	return path;
 }
 
-/* 返回 NUL 结尾的整份文件内容；失败返回 NULL 并保留 errno。调用者 free。 */
 static char *read_file(const char *path)
 {
 	char *buf = NULL;
@@ -100,7 +86,6 @@ static char *read_file(const char *path)
 	return buf;
 }
 
-/* 每行就地切成「名字 + 依赖」，登记到索引表。 */
 static void parse_dep_file(struct mod_ctx *ctx)
 {
 	char *line = ctx->dep_buf;
@@ -159,7 +144,6 @@ static int insmod(struct mod_ctx *ctx, const char *name)
 	}
 	free(path);
 
-	/* 装载前先记一行：某个模块的 init 卡住时，最后一条就是卡住的位置。 */
 	ctx->log("装载 %s", name);
 	ret = (int)syscall(SYS_finit_module, fd, "", 0);
 	err = errno;
@@ -178,7 +162,6 @@ static int insmod(struct mod_ctx *ctx, const char *name)
 	return -err;
 }
 
-/* 依赖在前，自身在后。已在位与环都在 state 上收敛。 */
 static int load_entry(struct mod_ctx *ctx, struct mod_entry *entry, int depth)
 {
 	char *save = NULL;
@@ -203,7 +186,6 @@ static int load_entry(struct mod_ctx *ctx, struct mod_entry *entry, int depth)
 				 entry->name, dep);
 			continue;
 		}
-		/* 单个依赖失败不拦后续依赖，统计里已经计过数 */
 		if (load_entry(ctx, child, depth + 1))
 			ret = -1;
 	}
@@ -254,7 +236,6 @@ struct modprobe_stat modprobe_load(const char *dir, modprobe_log log)
 		if (entry) {
 			load_entry(&ctx, entry, 0);
 		} else {
-			/* modules.dep 里没有，照样试一次，依赖只能靠内核自己 */
 			log("模块 %s 不在 modules.dep 里，直接装载", line);
 			insmod(&ctx, line);
 		}

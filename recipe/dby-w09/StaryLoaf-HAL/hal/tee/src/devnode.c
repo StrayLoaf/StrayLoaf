@@ -1,7 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0-only
- *
- * 首阶段设备节点，接口见 include/devnode.h。
- */
+/* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <limits.h>
@@ -14,11 +11,6 @@
 
 #include "devnode.h"
 
-/*
- * sysfs 的类目录与对应的 inode 类型。block 之外的设备节点都是字符设备。
- * mem 类下是 /dev/mem、/dev/kmem 这类直接访问物理内存的节点，探针用 /dev/mem
- * 读写 GCC 寄存器（内核需要 CONFIG_DEVMEM）。
- */
 static const struct {
 	const char *cls;
 	mode_t type;
@@ -53,19 +45,16 @@ static int make_node(const char *path, unsigned int major, unsigned int minor,
 
 int devnode_setup(void)
 {
-	/* 挂载失败多半是已经挂过（EBUSY），交给后面的 open 去判断 */
 	mkdir("/dev", 0755);
 	mkdir("/proc", 0755);
 	mkdir("/sys", 0755);
 	mkdir("/sys/kernel/debug", 0755);
 	mount("proc", "/proc", "proc", 0, NULL);
 	mount("sysfs", "/sys", "sysfs", 0, NULL);
-	/* 延迟 probe 名单、DRM 与时钟状态都在 debugfs 下，首阶段没人帮我们挂 */
 	mount("debugfs", "/sys/kernel/debug", "debugfs", 0, NULL);
 	if (mount("tmpfs", "/dev", "tmpfs", 0, "mode=0755"))
 		return -errno;
 
-	/* kmsg 不在任何类目录里，内核固定给 1:11，权限与 Android 的 ueventd 一致 */
 	return make_node("/dev/kmsg", 1, 11, S_IFCHR | 0600);
 }
 

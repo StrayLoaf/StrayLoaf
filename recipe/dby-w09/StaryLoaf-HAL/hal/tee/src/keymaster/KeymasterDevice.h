@@ -1,10 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * 硬件 Keymaster 4.0 HAL 的设备实现。
- *
- * 把 HIDL IKeymasterDevice 调用翻译成 keymaster64 TA 的原始命令字与参数表；
- * 传输走 /dev/qseecom，时间与安全存储由常驻 qtee-daemon 监听者应答。
- */
 #ifndef QTEE_KEYMASTER_DEVICE_H
 #define QTEE_KEYMASTER_DEVICE_H
 
@@ -24,7 +18,6 @@ class KeymasterDevice : public android::hardware::keymaster::V4_0::IKeymasterDev
 	KeymasterDevice();
 	~KeymasterDevice() override;
 
-	/* 打开通道、查询版本、配置补丁级别；失败时返回 false，服务不注册 */
 	bool initialize();
 
 	android::hardware::Return<void> getHardwareInfo(getHardwareInfo_cb _hidl_cb) override;
@@ -129,7 +122,7 @@ class KeymasterDevice : public android::hardware::keymaster::V4_0::IKeymasterDev
 	std::map<uint64_t, Operation> operations_;
 };
 
-}  // namespace keymaster
-}  // namespace strayloaf
+}
+}
 
-#endif  // QTEE_KEYMASTER_DEVICE_H
+#endif

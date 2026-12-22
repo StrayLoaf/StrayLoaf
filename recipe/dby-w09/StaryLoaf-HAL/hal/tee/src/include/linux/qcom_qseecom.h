@@ -1,11 +1,4 @@
 /* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
-/*
- * /dev/qseecom 的用户态 UAPI 副本。
- *
- * Soong 构建路径拿不到内核源码树，因此这里放一份与内核补丁
- * 0014-qseecom-add-char-device.patch 中 include/uapi/linux/qcom_qseecom.h
- * 逐字一致的副本；修改 ioctl 结构时两处必须同步。
- */
 #ifndef _UAPI_LINUX_QCOM_QSEECOM_H
 #define _UAPI_LINUX_QCOM_QSEECOM_H
 
@@ -14,7 +7,6 @@
 
 #define QSEECOM_APP_NAME_MAX	64
 
-/* 监听者应答的状态数值，与 SCM 侧一致 */
 #define QSEECOM_LISTENER_STATUS_SUCCESS	0
 #define QSEECOM_LISTENER_STATUS_FAILURE	0xFFFFFFFF
 

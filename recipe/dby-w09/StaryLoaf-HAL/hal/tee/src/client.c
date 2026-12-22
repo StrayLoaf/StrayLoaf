@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * /dev/qseecom 客户端实现。每个函数就是一次 ioctl，错误统一转成 -errno。
- */
 #include <errno.h>
 #include <fcntl.h>
 #include <string.h>

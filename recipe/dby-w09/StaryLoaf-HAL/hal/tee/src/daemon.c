@@ -1,17 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * qtee-daemon：常驻的 TEE 监听者。
- *
- * Keymaster TA 在生成密钥与计算签名时会经安全世界的服务 0x30 向 HLOS
- * 监听者 0xb 询问 UTC 时间；安全存储走监听者 0x3000，帧格式与同代
- * libssd 相同（8 字节请求头 + 8 KiB 数据，12 字节应答头 + 数据）。
- * 监听者注册必须由同一个进程只做一次：当前 TZ 在注销后重新注册同一 id
- * 不会恢复服务，只有重启才能清理。
- *
- * 进程在 early-fs 启动，先打开 /dev/qseecom 并注册监听者，随后阻塞在
- * 每个监听者的 RECV 上。Keymaster HAL 在 early_hal 启动，依赖这些
- * 监听者已经就位，因此这里不退出；注册失败时进程退出由 init 重启。
- */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -156,12 +143,6 @@ static void *time_listener(void *arg)
 	return NULL;
 }
 
-/*
- * 安全存储监听者。协议与 libssd 保持一致：
- *   请求头 8 字节，首字是命令；0x202 读、0x203 写，数据区固定 8 KiB，偏移恒 0。
- *   应答头 12 字节：{命令, 状态, 长度}；读请求无论成败都交回完整 12+8192 字节，
- *   写请求只交回 12 字节头。状态字 0 表示成功，读失败为 3、写失败为 2。
- */
 static void *ssd_listener(void *arg)
 {
 	uint32_t id = (uint32_t)(uintptr_t)arg;
@@ -303,7 +284,6 @@ int main(void)
 	memset(&q, 0, sizeof(q));
 	q.fd = -1;
 
-	/* /dev/qseecom 由内建驱动创建；节点晚于 early-fs 出现时等一会儿 */
 	for (int attempt = 0; attempt < 100; attempt++) {
 		ret = qseecom_open(&q, DEV_QSEECOM);
 		if (!ret)

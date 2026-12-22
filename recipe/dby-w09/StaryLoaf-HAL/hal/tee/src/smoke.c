@@ -1,46 +1,4 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/*
- * qtee-smoke：/dev/qseecom 的原始请求探针。
- *
- * 目的在于把「命令字 + 参数」原样交给 TA，观察两件事：
- *   1. TA 是否接受某个命令，应答头几个字是什么；
- *   2. TA 在处理过程中是否通过监听者机制向用户态要安全存储服务（ssd/rpmb）。
- *
- * 运行方式有两种：
- *   - 作为首阶段 init 之前的 PID 1（内核命令行 rdinit=/qtee-smoke）：不需要
- *     Android 用户空间、SELinux 与 adbd，改探测脚本只需重打包 FIT，一次往返
- *     一两分钟。这种方式下没有人调用 init 的 LoadKernelModules()，UFS 又是
- *     模块，因此探针自己按 modules.load 装载一遍，见 modprobe.c。日志写
- *     /dev/kmsg，由 rawdump_log 写入 rawdump 分区。
- *   - 在已启动的终端里直接执行：DEV_QSEECOM 可用时即可，不挂载任何文件系统。
- *
- * 探测脚本（默认 /qtee-cmds.txt，可用 --script 指定）每行一条：
- *
- *   app <名字>                               按名字查询 app id
- *   listener <id> [sb大小] [observe|ssd-ro:<设备>|ssd-rw:<设备>]
- *                                            注册监听者，默认 20480 字节、只观察
- *   probe <名字> <十六进制字...>             发送一次请求，字按小端字节序发出
- *   raw <名字> <十六进制字节串>             发送一次请求，两字符一字节，字数不限
- *   sweep <版本表> : <补丁表>                按网格尝试 0x116 配置，值用十进制或 0x 前缀
- *   prngclk on|off|status                    让 HLOS 持有或释放 PRNG 的 AHB 时钟，
- *                                            并返回时钟与 PRNG 状态寄存器
- *   clk                                      只输出 clk_summary 里 PRNG/CE 相关行，
- *                                            不获取时钟句柄，用来对照句柄本身的影响
- *   mmio read <地址>...                      经 /dev/mem 读取物理地址，十六进制
- *   mmio write|or|and <地址> <值>            写、置位、清位，先读回旧值再写入
- *   ls <目录> [筛选词]                       列出目录项，可选按子串过滤
- *   cat <文件>                               逐行输出文本文件内容
- *   link <路径>                              输出符号链接的目标
- *   action halt|poweroff|reboot|exec-init    探测结束后的动作，默认 halt
- *
- * probe 的字列表里可以写 ?v 与 ?p，分别引用 sweep 命中的版本号与补丁级别；没有
- * 命中时这两项按 0 发出。
- *
- * 监听者默认只把请求写入日志。time 按 TZ 时间服务的协议（监听者 id 0xb）
- * 用用户态时钟应答 UTC 请求；ssd-ro / ssd-rw 按 libssd 的帧格式访问 ssd 分区
- * 开头的 8 KiB（0x202 读、0x203 写），只读模式下写请求按失败应答。开放写之前
- * 先执行 just backup-ssd 留一份分区镜像，试错之后可以 edl w ssd 原样写回。
- */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
@@ -71,17 +29,15 @@
 #define REQ_MAX (64 * 1024)
 #define RSP_MAX (64 * 1024)
 #define LISTENER_MAX 16
-#define SSD_SECTOR 0x2000 /* libssd 固定读写的分区长度：8 KiB */
-/* TZ 日志缓冲的上限：旧版 1 MiB、新版 128 KiB，按较大者取值 */
+#define SSD_SECTOR 0x2000
 #define TZLOG_MAX (1024 * 1024)
-/* 可打印片段的最短长度，用来滤掉二进制区的单字节碎片 */
 #define TZLOG_MIN_RUN 5
 
 enum listener_mode {
 	LISTENER_OBSERVE,
-	LISTENER_TIME,   /* 按时间服务协议应答 UTC 请求 */
-	LISTENER_SSD_RO, /* 只应答读请求，写请求按失败应答 */
-	LISTENER_SSD_RW, /* 读写都写入分区 */
+	LISTENER_TIME,
+	LISTENER_SSD_RO,
+	LISTENER_SSD_RW,
 };
 
 struct listener {
@@ -103,15 +59,12 @@ struct probe_ctx {
 
 static int kmsg_fd = -1;
 static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
-/* 只解析脚本、输出将要发送的字节，不访问 /dev/qseecom；主机上验证脚本用 */
 static bool dry_run;
 
-/* sweep 命中的配置值：0x116 一旦被接受，后续请求直接引用这两个数 */
 static uint32_t swept_os_version;
 static uint32_t swept_patch_level;
 static bool swept_ok;
 
-/* 写入 /dev/kmsg。kmsg 每条记录要求以 level 前缀开头，6 表示 info。 */
 static void log_line(const char *line)
 {
 	char record[1024];
@@ -152,10 +105,6 @@ static void wr32(uint8_t *p, uint32_t v)
 	memcpy(p, &v, sizeof(v));
 }
 
-/*
- * 把一段缓冲区按 32 位字写入日志。max_words 限制篇幅：应答缓冲区整块是 64 KiB，
- * 全部输出会占满内核环形缓冲区，因此只输出有意义的头部。
- */
 static void log_words(const char *label, const uint8_t *buf, uint32_t len,
 		      uint32_t max_words)
 {
@@ -176,14 +125,9 @@ static void log_words(const char *label, const uint8_t *buf, uint32_t len,
 	log_line(line);
 }
 
-/*
- * SSD 监听者：按 libssd 的帧格式应答。请求为 {cmd, ?} 加 8 KiB 数据，0x202 读、
- * 0x203 写；分区只有一个 8 KiB 块，偏移恒为 0。应答为 {cmd, 0, 长度} 加数据，
- * 出错时第二个字写入 libssd 用的错误码（读 3、写 2）。
- *
- * 写方向默认不开放：只读模式（ssd-ro）下写请求按失败应答。开放写之前先执行
- * just backup-ssd，协议试错之后可以 edl w ssd 原样写回。
- */
+/* QTEE TA 缓冲区：req 命令位于偏移 0，数据位于偏移 8；
+   0x202 读取扇区，0x203 写入扇区；
+   rsp 头部 12 字节依次包含命令、状态、长度，数据位于偏移 12 */
 static bool serve_ssd(struct listener *lstnr, const uint8_t *req,
 		      uint32_t req_len, uint8_t *rsp, uint32_t *rsp_len)
 {
@@ -207,7 +151,6 @@ static bool serve_ssd(struct listener *lstnr, const uint8_t *req,
 		return false;
 	}
 
-	/* 首阶段没有 ueventd，分区节点需要自行创建；失败后仍尝试 open */
 	devnode_ensure(lstnr->ssd_path);
 	fd = open(lstnr->ssd_path, (is_write ? O_RDWR : O_RDONLY) | O_CLOEXEC);
 	if (fd < 0) {
@@ -226,7 +169,6 @@ static bool serve_ssd(struct listener *lstnr, const uint8_t *req,
 			close(fd);
 			return false;
 		}
-		/* 回读核对，确认 TA 读取到的是它自己写入的内容 */
 		got = pread(fd, check_buf, SSD_SECTOR, 0);
 		if (got != SSD_SECTOR || memcmp(check_buf, write_buf, SSD_SECTOR)) {
 			klogf("listener %u: ssd 回读与写入不一致", lstnr->id);
@@ -249,22 +191,13 @@ static bool serve_ssd(struct listener *lstnr, const uint8_t *req,
 	}
 	close(fd);
 
-	memcpy(rsp, req, 4); /* 原样返回命令字 */
+	memcpy(rsp, req, 4);
 	wr32(rsp + 4, 0);
 	if (is_write)
 		*rsp_len = 12;
 	return true;
 }
 
-/*
- * 时间服务监听者：协议取自 minkipc 的 listeners/libtimeservice。请求首字是命令
- * 号，应答覆盖同一块缓冲区，依次是命令号与结果字段。
- *
- * 0x302 / 0x305 返回 UTC：{cmd, tv_sec, tv_nsec, ret}，16 字节；
- * 0x303 返回本地时间：{cmd, 9 个 int32 字段, ret}，44 字节；
- * 0x304 返回毫秒：{cmd, unsigned long}，12 字节；
- * 其余命令按错误应答 {cmd, -1}，8 字节。
- */
 static bool serve_time(struct listener *lstnr, const uint8_t *req,
 		       uint32_t req_len, uint8_t *rsp, uint32_t *rsp_len)
 {
@@ -330,6 +263,7 @@ static void *listener_thread(void *arg)
 {
 	struct listener *lstnr = arg;
 	uint8_t *req = malloc(lstnr->sb_size);
+	/* 额外 12 字节容纳应答头，数据区与共享缓冲区等长 */
 	uint8_t *rsp = malloc(lstnr->sb_size + 12);
 	uint32_t cmd;
 
@@ -396,7 +330,6 @@ static int hex_words(const char *text, uint8_t *buf, uint32_t cap,
 		char *end = NULL;
 		unsigned long v;
 
-		/* ?v / ?p 引用 sweep 命中的版本号与补丁级别 */
 		if (!strcmp(tok, "?v") || !strcmp(tok, "?p")) {
 			v = tok[1] == 'v' ? swept_os_version : swept_patch_level;
 		} else {
@@ -431,10 +364,6 @@ static int hex_digit(char c)
 	return -1;
 }
 
-/*
- * 按字节给请求：十六进制串两字符一字节，空白忽略。CBOR 一类报文的长度不
- * 一定是 4 的倍数，用字表达不了。
- */
 static int hex_bytes(const char *text, uint8_t *buf, uint32_t cap,
 		     uint32_t *len)
 {
@@ -460,15 +389,11 @@ static int hex_bytes(const char *text, uint8_t *buf, uint32_t cap,
 	}
 
 	if (high >= 0)
-		return -EINVAL;	/* 半字节 */
+		return -EINVAL;
 	*len = n;
 	return 0;
 }
 
-/*
- * 把准备好的字节串交给 TA 并记录应答。probe 与 raw 两种写法共用这一段，
- * 只差请求字节怎么生成。
- */
 static void send_probe(struct probe_ctx *ctx, const char *name, uint8_t *req,
 		       uint32_t req_len)
 {
@@ -521,7 +446,6 @@ static void run_probe(struct probe_ctx *ctx, const char *name,
 	send_probe(ctx, name, req, req_len);
 }
 
-/* 按字节给出请求：CBOR 这类不是 4 字节对齐的报文只能这么写 */
 static void run_raw(struct probe_ctx *ctx, const char *name,
 		    const char *bytes_text)
 {
@@ -537,15 +461,6 @@ static void run_raw(struct probe_ctx *ctx, const char *name,
 	send_probe(ctx, name, req, req_len);
 }
 
-/*
- * 按网格枚举 0x116 的 {OS_VERSION, OS_PATCHLEVEL}。TA 在 0x108 上返回 -64
- * （KM_ERROR_KEYMASTER_NOT_CONFIGURED）说明配置是一个独立的开关，而 0x116
- * 带两个标签时一律返回 -38，可能是值不符、也可能是请求还没被认。一次启动
- * 里把候选值扫一遍，比逐轮猜快得多：每一条只是已打开通道上的一次 app_send。
- *
- * 只把非 -38 的结果打进日志，否则一千条全是同一个错误码。状态 0 命中后立即
- * 停止网格，当前版本行剩余补丁与后续版本都不再发送。
- */
 #define SWEEP_MAX_VALUES 64
 
 static int parse_value_list(char *text, uint32_t *out, int cap)
@@ -604,6 +519,8 @@ static void run_sweep(struct probe_ctx *ctx, const char *text)
 
 	for (i = 0; i < nv && !swept_ok; i++) {
 		for (j = 0; j < np; j++) {
+			/* 0x116 命令携带版本与补丁 TLV；状态 -38 表示 TA 拒绝该组合；
+			   状态 0 记录 ?v 与 ?p 的取值 */
 			uint32_t req[9] = {
 				0x116, 0x0c, 2,
 				0x300002c1, versions[i], 0,
@@ -636,7 +553,6 @@ static void run_sweep(struct probe_ctx *ctx, const char *text)
 					 patches[j], status, (uint32_t)status);
 				klogf("%s", buf);
 			}
-			/* 命中即停止整个网格，后续版本行与当前行剩余补丁都不再发送 */
 			if (status == 0)
 				break;
 		}
@@ -690,7 +606,6 @@ static int register_listener(struct probe_ctx *ctx, uint32_t id,
 	return 0;
 }
 
-/* 去掉行尾空白与换行；注释在调用前已截断 */
 static void dump_tz_text(const char *label, const uint8_t *buf, uint32_t len)
 {
 	char line[800];
@@ -709,7 +624,6 @@ static void dump_tz_text(const char *label, const uint8_t *buf, uint32_t len)
 			}
 		}
 
-		/* 片段终止：换行、不可打印字节或行满，够长就打出来 */
 		if (n >= TZLOG_MIN_RUN) {
 			line[n] = '\0';
 			snprintf(record, sizeof(record), "%s: %s", label, line);
@@ -748,7 +662,6 @@ static void run_tz_dump(struct probe_ctx *ctx, const char *label, bool diag)
 	}
 
 	klogf("%s: 区域 %u 字节，读回 %u 字节", label, total, copied);
-	/* 头部是 TZ 侧的写指针与各表偏移，全零说明 TZ 一个字也没写进来 */
 	log_words(label, buf, 32, 8);
 	dump_tz_text(label, buf, copied);
 	free(buf);
@@ -763,9 +676,6 @@ static void trim_line(char *line)
 		line[--n] = '\0';
 }
 
-/*
- * 把连续的空格压成一个：clk_summary 按列对齐，原样打进日志会带一大段空白。
- */
 static void squeeze_spaces(char *s)
 {
 	char *out = s;
@@ -785,14 +695,6 @@ static void squeeze_spaces(char *s)
 	*out = '\0';
 }
 
-/*
- * 把 clk_summary 里与 PRNG、CE 相关的行打进日志，并带上前面几行做上下文。
- *
- * TZ 的使能失败发生在 gcc_prng_ahb_clk 上（tz.img 的 0x1c05495c），而
- * HLOS 侧同一颗时钟的 enable_cnt、父时钟与消费者只能从 clk 框架看到。clk_summary
- * 是深度优先输出，父时钟就在命中行的前面几行里，所以把前四行一并打出。
- * debugfs 在首阶段没挂，这里自己挂一份；已经挂过就按 EBUSY 忽略。
- */
 #define CLK_CTX 4
 
 static void dump_clk_summary(const char *label)
@@ -852,15 +754,9 @@ static void dump_clk_summary(const char *label)
 		klogf("%s: clk_summary 没有 prng/ce 条目", label);
 }
 
-/*
- * PRNG 时钟探测：on 让内核驱动持有 gcc_prng_ahb_clk，off 放开，status 只看。
- * 每次调用都打回时钟使能结果、频率、PRNG 状态寄存器与 clk_summary 片段。
- *
- * 脚本开头的几条指令可能早于后台线程把 GCC 模块装完，那时内核取不到时钟
- * 句柄（-ENODEV 或 -EPROBE_DEFER，即 517），因此这里按半秒一轮重试。
- */
 #define PRNGCLK_ATTEMPTS	10
 #define PRNGCLK_RETRY_US	500000
+/* 517 对应内核 EPROBE_DEFER 返回值，时钟提供者尚未就绪 */
 #define PRNGCLK_EPROBE_DEFER	517
 
 static void run_prng_clk(struct probe_ctx *ctx, const char *op_text,
@@ -910,16 +806,6 @@ static void run_prng_clk(struct probe_ctx *ctx, const char *op_text,
 	dump_clk_summary("prngclk");
 }
 
-/*
- * MMIO 探测：经 /dev/mem 直接读写物理地址（内核需要 CONFIG_DEVMEM）。
- *
- * 本轮只为 TZ 的 CE1 随机数准备。tz.img 的时钟表里 gcc_prng_ahb_clk 的投票
- * 寄存器记的是 0x153024 第 13 位、halt 状态读的是 0x134004 第 31 位，而内核的
- * gcc-sm8250 驱动投票写的是 0x152000 第 13 位，两者相差 0x1024。哪个寄存器
- * 真的在控制这颗时钟、TZ 到底有没有写自己那一份，只能从硬件上读回来判定。
- *
- * 每次访问映射一页：探测一轮只有十几次读写，不值得做地址缓存。
- */
 #define DEV_MEM "/dev/mem"
 #define MMIO_PAGE 0x1000
 
@@ -966,10 +852,6 @@ static int mmio_do(uint32_t addr, enum mmio_op op, uint32_t arg,
 		*p = *before & arg;
 		break;
 	}
-	/*
-	 * /dev/mem 的映射属性是 Normal-NC，写入与随后的读回可能被重排；
-	 * 加一道全屏障，保证日志里回的 after 是写完之后的寄存器值。
-	 */
 	__sync_synchronize();
 	*after = *p;
 
@@ -1013,10 +895,6 @@ static void run_mmio(char *rest, uint32_t lineno)
 		return;
 	}
 
-	/*
-	 * read 可以一次给多个地址（便于把相邻的寄存器放在一行里对照），
-	 * write/or/and 只接一个地址和一个值。
-	 */
 	if (op == MMIO_READ) {
 		if (!save || !*save) {
 			klogf("脚本第 %u 行：mmio read 缺地址", lineno);
@@ -1067,7 +945,6 @@ static void run_mmio(char *rest, uint32_t lineno)
 	klogf("脚本第 %u 行：mmio %s 缺地址", lineno, op_text);
 }
 
-/* 列目录，可选只保留名字里含筛选词的项；用来确认 rng 设备与驱动绑定情况。 */
 static void run_ls(const char *dir, const char *filter, uint32_t lineno)
 {
 	struct dirent *de;
@@ -1097,7 +974,6 @@ static void run_ls(const char *dir, const char *filter, uint32_t lineno)
 		klogf("ls %s：没有匹配项", dir);
 }
 
-/* 逐行打出文本文件的内容，用来读 sysfs 与 debugfs 的状态文件。 */
 static void run_cat(const char *path, uint32_t lineno)
 {
 	char line[512];
@@ -1125,7 +1001,6 @@ static void run_cat(const char *path, uint32_t lineno)
 		klogf("cat %s：文件为空", path);
 }
 
-/* 打出一符号链接的目标，用来看设备与驱动的绑定。 */
 static void run_link(const char *path, uint32_t lineno)
 {
 	char target[PATH_MAX];
@@ -1194,10 +1069,6 @@ static void run_line(struct probe_ctx *ctx, char *line, uint32_t lineno,
 		}
 		id = strtoul(id_text, NULL, 0);
 
-		/*
-		 * 第二列可以省略：写成 observe / ssd-ro:<设备> 时它就是模式列，
-		 * 共享缓冲区取默认值。
-		 */
 		if (size_text && (!strcmp(size_text, "observe") ||
 				  !strcmp(size_text, "time") ||
 				  !strncmp(size_text, "ssd-ro", 6) ||
@@ -1291,11 +1162,6 @@ static void run_line(struct probe_ctx *ctx, char *line, uint32_t lineno,
 		return;
 	}
 
-	/*
-	 * 只看时钟框架：prngclk 会先 of_clk_get 取句柄，而 clk_user 会以
-	 * dev_id 出现在 clk_summary 的 consumer 列。脚本开头先跑一次 clk，
-	 * 才能分清那行是探针自己取的句柄，还是别处真有人持有这颗时钟。
-	 */
 	if (!strcmp(verb, "clk")) {
 		if (dry_run)
 			klogf("clk：dry-run，不读 clk_summary");
@@ -1377,10 +1243,6 @@ static void run_line(struct probe_ctx *ctx, char *line, uint32_t lineno,
 	klogf("脚本第 %u 行：未知指令 %s", lineno, verb);
 }
 
-/*
- * 按行执行脚本，反斜杠结尾的行与下一行拼接。返回最后要求的动作。
- * 用 getline 而不是自己切缓冲区：脚本很短，行长度上限也就几百字节。
- */
 static const char *run_script(struct probe_ctx *ctx, const char *path)
 {
 	const char *action = "halt";
@@ -1451,11 +1313,6 @@ static void parse_args(int argc, char **argv, const char **script)
 	}
 }
 
-/*
- * 模块装载放在后台线程：多数模块的 init 会等固件（msm、ath11k、音频链），
- * 全部装完可能要几分钟，而 qseecom 通道不依赖它们。块设备出来之后 rawdump_log
- * 就能接上，之前的 qtee: 记录也还在 2 MiB 的 log buffer 里。
- */
 static void *modprobe_thread(void *arg)
 {
 	struct modprobe_stat mods;
@@ -1483,10 +1340,6 @@ int main(int argc, char **argv)
 			klogf("首阶段准备失败：%s", strerror(-ret));
 		klogf("首阶段：kmsg 就绪，模块转后台装载");
 
-		/*
-		 * UFS 与 QMP PHY 都是模块，块设备出现之前 rawdump_log 没有可写的
-		 * 分区。这里补上 init 的 LoadKernelModules() 那一步，但不阻塞探针。
-		 */
 		if (pthread_create(&loader, NULL, modprobe_thread, NULL))
 			klogf("模块线程创建失败：%s", strerror(errno));
 		else
@@ -1509,12 +1362,9 @@ int main(int argc, char **argv)
 	if (dry_run) {
 		klogf("dry-run 模式，只解析脚本");
 		action = run_script(ctx, script);
-		/* 主机上验证脚本用，不需要像 PID 1 那样挂住 */
 		klogf("dry-run 结束，动作 %s", action);
 		return 0;
 	} else {
-		/* /dev/qseecom 是 misc 设备，节点同样自己造。通道打不开时脚本照跑：
-		 * 图形栈这类诊断只用 ls/cat，与 TEE 无关。 */
 		devnode_ensure(DEV_QSEECOM);
 		ret = qseecom_open(&ctx->q, DEV_QSEECOM);
 		if (ret)
@@ -1531,14 +1381,10 @@ int main(int argc, char **argv)
 		if (reboot(RB_POWER_OFF))
 			klogf("poweroff 失败：%s", strerror(errno));
 	} else if (!strcmp(action, "reboot")) {
-		/* 经 PSCI 复位回引导链，省掉一次人工断电；复位后 misc 指向 U-Boot */
 		sync();
 		if (reboot(RB_AUTOBOOT))
 			klogf("reboot 失败：%s", strerror(errno));
 	} else if (!strcmp(action, "exec-init")) {
-		/* Android 的 first stage init 要求这三个挂载点由它自己挂，
-		 * 探针提前挂好的那份必须先抽掉，否则 sysfs 的 mount 返回 EBUSY，
-		 * InitFatalReboot 直接 abort。 */
 		umount2("/sys/kernel/debug", MNT_DETACH);
 		umount2("/sys", MNT_DETACH);
 		umount2("/proc", MNT_DETACH);

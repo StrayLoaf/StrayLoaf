@@ -1,0 +1,13 @@
+on fs
+    start qtee-daemon
+
+service qtee-daemon /vendor/bin/hw/qtee-daemon
+    class core
+    user root
+    group root
+
+service vendor.keymaster-4-0 /vendor/bin/hw/android.hardware.keymaster@4.0-service.strayloaf
+    interface android.hardware.keymaster@4.0::IKeymasterDevice default
+    class early_hal
+    user system
+    group system
