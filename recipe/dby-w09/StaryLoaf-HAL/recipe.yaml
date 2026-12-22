@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+device: dby-w09
+system: StaryLoaf-HAL
+description: 华为 MatePad 11 2021（SM8250）的通用硬件接口单元
+
+stages: [prepare, mix]
+
+hardware:
+  soc: sm8250
+  kernel_flavor: gki
+  libc: bionic
+  features:
+    - display
+    - touchscreen
+    - pen
+    - audio
+    - wifi
+    - bluetooth
+    - sensors
+    - camera
+    - video
+
+inputs:
+  ingredient: {}
+  toolchain:
+    llvm: clang-r596125
+    rust: 1.91.1
