@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+cc_binary {
+    name: "android.hardware.thermal-service.strayloaf",
+    vendor: true,
+    relative_install_path: "hw",
+    cpp_std: "gnu++20",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    srcs: [
+        "Thermal.cpp",
+        "main.cpp",
+    ],
+    shared_libs: [
+        "libbinder_ndk",
+        "liblog",
+    ],
+}

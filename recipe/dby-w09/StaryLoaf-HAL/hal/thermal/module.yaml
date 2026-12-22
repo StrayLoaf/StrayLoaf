@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: thermal
+version: "1.0"
+kind: hal
+generations: ["37"]
+description: 温度与散热设备 AIDL HAL，读取 thermal sysfs 传感器与冷却状态
+depends: []
+interfaces:
+  - {kind: aidl, name: android.hardware.thermal, version: 3}
+load_order: 40
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/thermal@{generation}"
+build:
+  script: src/build.sh
+  outputs:
+    - {from: out, to: .}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/thermal-default.rc, to: etc/init/thermal-default.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.thermal.xml, to: etc/vintf/manifest/android.hardware.thermal.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

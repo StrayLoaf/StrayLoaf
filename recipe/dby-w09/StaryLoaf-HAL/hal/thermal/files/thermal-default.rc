@@ -1,0 +1,4 @@
+service vendor.thermal-default /vendor/bin/hw/android.hardware.thermal-service.strayloaf
+    class hal
+    user system
+    group system
