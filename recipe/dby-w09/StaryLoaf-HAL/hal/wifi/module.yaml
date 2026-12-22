@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: wifi
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: legacy wifi_hal 函数表源码，尚未接入构建
+depends: []
+load_order: 110
+source: local
+path: src
+vendor:
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil

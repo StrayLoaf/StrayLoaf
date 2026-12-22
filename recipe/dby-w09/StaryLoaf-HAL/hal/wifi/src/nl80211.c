@@ -12,7 +12,7 @@
 
 #include <hardware_legacy/gscan.h>
 
-#define LOG_TAG "wifi_hal_dby"
+#define LOG_TAG "wifi_hal_strayloaf"
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
 bool nl80211_open(struct nl80211 *out)
@@ -22,8 +22,6 @@ bool nl80211_open(struct nl80211 *out)
 		LOGE("nl_socket_alloc 失败");
 		return false;
 	}
-	/* 同一个 socket 后续要反复收发；回调由调用方按需安装，这里先清除默认的
-	 * 报文打印。 */
 	nl_socket_set_buffer_size(sock, 8192, 0);
 
 	if (genl_connect(sock) < 0) {
@@ -67,8 +65,6 @@ bool nl80211_set_reg_alpha2(struct nl80211 *nl, const char *alpha2)
 		nlmsg_free(msg);
 		return false;
 	}
-	/* 内核要求两位 ASCII；cfg80211 在世界域下会拒绝单方面的设置，此时
-	 * 返回 -EPERM，由调用方决定是否继续。 */
 	if (nla_put_string(msg, NL80211_ATTR_REG_ALPHA2, alpha2) < 0) {
 		nlmsg_free(msg);
 		return false;
@@ -89,7 +85,6 @@ struct channel_dump {
 	int *freqs;
 };
 
-/* gscan.h 的 band 是位掩码：BG 是 2.4G，A 与 A_DFS 分别是 5G 的非 DFS 与 DFS。 */
 static bool keep_freq(int freq, bool no_ir, int band)
 {
 	if (band == WIFI_BAND_UNSPECIFIED) {
@@ -110,7 +105,6 @@ static int on_wiphy(struct nl_msg *msg, void *arg)
 	struct nlmsghdr *nlh = nlmsg_hdr(msg);
 	struct nlattr *attrs[NL80211_ATTR_MAX + 1];
 
-	/* 本机只有一个 wiphy，使用第一个即可。 */
 	if (dump->seen ||
 	    genlmsg_parse(nlh, 0, attrs, NL80211_ATTR_MAX, NULL) < 0) {
 		return NL_SKIP;
