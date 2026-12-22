@@ -81,7 +81,6 @@ class StreamAlsa : public StreamCommonImpl {
     std::vector<::android::sp<::android::MonoPipeReader>> mSources;
     std::vector<std::thread> mIoThreads;
     std::atomic<bool> mIoThreadIsRunning = false;  // used by all threads
-    // [AoLoA] 当前应用过路由的卡号；-1 表示未应用。standby 时据此撤销路由。
     int mRouteCard = -1;
 };
 

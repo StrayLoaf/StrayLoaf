@@ -1,0 +1,12 @@
+bin/hw/android.hardware.audio.service.strayloaf hal_audio_default_exec
+lib64/android.hardware.bluetooth.audio-impl.so vendor_file
+lib64/libbluetooth_audio_session_aidl.so vendor_file
+bin/hw/android.hardware.audio.effect.service.strayloaf hal_audio_default_exec
+lib64/android.hardware.audio.core-V3-ndk.so vendor_file
+lib64/android.hardware.audio.core.sounddose-V3-ndk.so vendor_file
+lib64/android.hardware.audio.effect-V3-ndk.so vendor_file
+lib64/android.media.audio.eraser.types-V1-ndk.so vendor_file
+lib64/libalsautilsv2.so vendor_file
+lib64/libaudio_aidl_conversion_common_ndk.so vendor_file
+lib64/libaudioaidlcommon.so vendor_file
+lib64/libstagefright_foundation.so vendor_file

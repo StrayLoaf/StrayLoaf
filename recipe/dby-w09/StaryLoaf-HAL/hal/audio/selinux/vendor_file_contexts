@@ -1,0 +1,3 @@
+/(vendor|system/vendor)/bin/hw/android\.hardware\.audio\.service(\.strayloaf)?	u:object_r:hal_audio_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.audio\.effect\.service\.strayloaf	u:object_r:hal_audio_default_exec:s0
+/dev/i2c-3	u:object_r:speaker_amp_i2c_device:s0

@@ -32,15 +32,13 @@ namespace aidl::android::hardware::audio::core::alsa {
 
 namespace {
 
-// 一条控件设置。name 是 mixer 控件的完整名字，value 按 kind 解释。
 struct Control {
     const char* name;
-    int kind;  // 0 整数，1 枚举字符串
+    int kind;
     int value;
     const char* enumValue;
 };
 
-// 扬声器播放：MultiMedia1 是 PCM0 的前端，接到四槽 TDM 端口。
 constexpr Control kPlaybackEnable[] = {
         {"PRIMARY_TDM_RX_0 Audio Mixer MultiMedia1", 0, 1, nullptr},
 };
@@ -48,8 +46,6 @@ constexpr Control kPlaybackDisable[] = {
         {"PRIMARY_TDM_RX_0 Audio Mixer MultiMedia1", 0, 0, nullptr},
 };
 
-// 四路模拟麦：ADC1 用默认的 INP1，ADC2..4 的 MUX 切换到 INP3、INP4、INP5；
-// DEC0..3 选择 SWR_MIC，再经 TX_AIF1_CAP Mixer 进入 TX_CODEC_DMA_TX_3。
 constexpr Control kCaptureEnable[] = {
         {"ADC2 MUX", 1, 0, "INP3"},
         {"ADC3 MUX", 1, 0, "INP4"},
@@ -92,8 +88,6 @@ constexpr Control kCaptureDisable[] = {
         {"ADC4 Switch", 0, 0, nullptr},
 };
 
-// 逐条设置。控件缺席时只记录告警：内核的路由表随补丁版本略有差异，缺少
-// 单条控件不应终止整条流的打开，实机上按日志补齐。
 bool applyControls(struct mixer* mixer, const Control* controls, size_t count) {
     bool allOk = true;
     for (size_t i = 0; i < count; ++i) {

@@ -29,8 +29,6 @@ class ModulePrimary final : public Module {
   protected:
     ndk::ScopedAStatus getTelephony(std::shared_ptr<ITelephony>* _aidl_return) override;
 
-    // [AoLoA] AudioFlinger 把显示旋转（AudioParameter::keyScreenRotation）带进来，
-    // 功放的槽位要随内容朝向改写。上游实现只输出日志，见 Module::updateScreenRotation。
     ndk::ScopedAStatus updateScreenRotation(ScreenRotation in_rotation) override;
 
     ndk::ScopedAStatus calculateBufferSizeFrames(

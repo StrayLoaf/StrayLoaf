@@ -55,8 +55,6 @@ ndk::ScopedAStatus ModulePrimary::getTelephony(std::shared_ptr<ITelephony>* _aid
 }
 
 ndk::ScopedAStatus ModulePrimary::updateScreenRotation(ScreenRotation in_rotation) {
-    // 槽位按内容朝向排定，只对扬声器有意义；播放流未运行时只记录角度，
-    // 上电时会使用最新值。
     alsa::SmartPa::instance().notifyRotation(static_cast<int>(in_rotation) * 90);
     return Module::updateScreenRotation(in_rotation);
 }

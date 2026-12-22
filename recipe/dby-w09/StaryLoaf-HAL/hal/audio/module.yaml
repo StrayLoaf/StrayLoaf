@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: audio
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: AIDL core/effect 音频 HAL，ALSA 后端与 TFA9874 功放
+depends: []
+interfaces:
+  - {kind: aidl, name: android.hardware.audio.core, version: 3}
+  - {kind: aidl, name: android.hardware.audio.effect, version: 3}
+load_order: 70
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/audio@{generation}"
+build:
+  soong:
+    stage: device/strayloaf/dby-w09/hals/audio
+    modules:
+      - {name: android.hardware.audio.service.strayloaf,
+         to: bin/hw/android.hardware.audio.service.strayloaf}
+      - {name: android.hardware.audio.effect.service.strayloaf,
+         to: bin/hw/android.hardware.audio.effect.service.strayloaf}
+      - {name: android.hardware.bluetooth.audio-impl,
+         to: lib64/android.hardware.bluetooth.audio-impl.so}
+      - {name: libbluetooth_audio_session_aidl,
+         to: lib64/libbluetooth_audio_session_aidl.so}
+      - {name: android.hardware.audio.core-V3-ndk,
+         to: lib64/android.hardware.audio.core-V3-ndk.so}
+      - {name: android.hardware.audio.core.sounddose-V3-ndk,
+         to: lib64/android.hardware.audio.core.sounddose-V3-ndk.so}
+      - {name: android.hardware.audio.effect-V3-ndk,
+         to: lib64/android.hardware.audio.effect-V3-ndk.so}
+      - {name: android.media.audio.eraser.types-V1-ndk,
+         to: lib64/android.media.audio.eraser.types-V1-ndk.so}
+      - {name: libalsautilsv2, to: lib64/libalsautilsv2.so}
+      - {name: libaudio_aidl_conversion_common_ndk,
+         to: lib64/libaudio_aidl_conversion_common_ndk.so}
+      - {name: libaudioaidlcommon, to: lib64/libaudioaidlcommon.so}
+      - {name: libstagefright_foundation, to: lib64/libstagefright_foundation.so}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/audio-dby-w09.rc, to: etc/init/audio-dby-w09.rc, label: vendor_configs_file}
+    - {from: files/audio-effect-dby-w09.rc, to: etc/init/audio-effect-dby-w09.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.audio.core.xml, to: etc/vintf/manifest/android.hardware.audio.core.xml, label: vendor_configs_file}
+    - {from: files/android.hardware.audio.effect.xml, to: etc/vintf/manifest/android.hardware.audio.effect.xml, label: vendor_configs_file}
+    - {from: files/audio_policy_configuration.xml, to: etc/audio_policy_configuration.xml, label: vendor_configs_file}
+    - {from: files/audio_policy_engine_configuration.xml, to: etc/audio_policy_engine_configuration.xml, label: vendor_configs_file}
+    - {from: files/audio_effects_config.xml, to: etc/audio_effects_config.xml, label: vendor_configs_file}
+    - {from: files/audio_effects_sec.xml, to: etc/audio_effects_sec.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

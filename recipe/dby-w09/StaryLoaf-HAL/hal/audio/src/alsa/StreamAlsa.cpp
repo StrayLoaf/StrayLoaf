@@ -99,7 +99,6 @@ StreamAlsa::~StreamAlsa() {
 
 ::android::status_t StreamAlsa::standby() {
     teardownIo();
-    // [AoLoA] 流停止后撤销 q6 的路由，下次 start 会重新配置。
     if (mRouteCard >= 0) {
         if (mIsInput) {
             alsa::clearCaptureRoute(mRouteCard);
@@ -124,9 +123,6 @@ StreamAlsa::~StreamAlsa() {
             (device.direction == PCM_IN && !mIsInput)) {
             continue;
         }
-        // [AoLoA] 先配置 q6 的路由，再打开 PCM。前端 PCM 与后端 DAI 链路是
-        // 两个独立环节：控件缺席时 apply* 只记录告警，流的打开结果仍以 PCM
-        // 为准。
         if (mRouteCard < 0) {
             if (mIsInput) {
                 alsa::applyCaptureRoute(device.card);
@@ -135,9 +131,6 @@ StreamAlsa::~StreamAlsa() {
             }
             mRouteCard = device.card;
         }
-        // [AoLoA] 功放在播放流送出第一帧之后才上电（TDM 时钟运行之前写
-        // POWER_ON_L，芯片会把 AMPE 清掉）。这里在音频线程启动前先构造一次
-        // 单例，配置解析与总线打开因此发生在打开流的线程上，不占用 out_0。
         if (!mIsInput) alsa::SmartPa::instance();
         alsa::DeviceProxy proxy;
         if (device.isExternal) {
@@ -257,7 +250,6 @@ StreamAlsa::~StreamAlsa() {
 }
 
 void StreamAlsa::shutdown() {
-    // [AoLoA] shutdown 时也要撤销路由：服务重启或流对象回收时不保证先经过 standby。
     standby();
 }
 
@@ -313,8 +305,6 @@ void StreamAlsa::outputIoThread(size_t idx) {
             int ret = proxy_write_with_retries(mAlsaDeviceProxies[idx].get(), &buffer[0],
                                                framesReadOrError * mFrameSizeBytes,
                                                mReadWriteRetries);
-            // [AoLoA] 写入成功说明 PCM 已经进入 RUNNING，TDM 时钟在运行。功放
-            // 的上电由 SmartPa 的工作线程按这个时间戳处理，音频线程只记录时刻。
             if (ret == 0) alsa::SmartPa::instance().notifyPlaybackRunning();
             // Errors when the stream is being stopped are expected.
             LOG_IF(WARNING, ret != 0 && mIoThreadIsRunning)
