@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-graphics
+version: "1.0"
+kind: kernel
+description: MSM DRM 驱动与显示 GPU 公共辅助模块，含 DSI PHY 自有 PLL、DSI 帧等待、DPU 扫描输出与 GMU 绑定
+depends: [strayloaf-remoteproc]
+load_order: 230
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [drm_exec, drm_gpuvm, gpu-sched, ubwc_config, drm_dp_aux_bus,
+              drm_display_helper, msm]
+    extra: [strayloaf-remoteproc]
