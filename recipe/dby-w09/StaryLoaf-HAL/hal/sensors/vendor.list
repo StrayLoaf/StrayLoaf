@@ -1,0 +1,2 @@
+bin/hw/android.hardware.sensors-service.strayloaf hal_sensors_default_exec
+bin/hexagonrpcd hexagonrpcd_exec

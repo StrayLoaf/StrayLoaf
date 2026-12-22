@@ -1,0 +1,6 @@
+
+service vendor.hexagonrpcd-sdsp /vendor/bin/hexagonrpcd -f /dev/fastrpc-sdsp -d sdsp -R /vendor/etc/hexagonrpc/dby-w09 -s
+    user system
+    group system
+    shutdown critical
+    stdio_to_kmsg

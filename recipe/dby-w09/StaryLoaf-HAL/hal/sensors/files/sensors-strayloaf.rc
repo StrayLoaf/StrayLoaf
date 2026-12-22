@@ -1,0 +1,6 @@
+
+service vendor.sensors-strayloaf /vendor/bin/hw/android.hardware.sensors-service.strayloaf
+    class hal
+    user system
+    group system
+    shutdown critical

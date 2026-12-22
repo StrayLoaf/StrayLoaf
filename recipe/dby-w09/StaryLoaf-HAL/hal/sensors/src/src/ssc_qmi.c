@@ -1,8 +1,4 @@
-/*
- * SSC 的 QMI 封装。
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
- */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "ssc_qmi.h"
 
@@ -14,7 +10,6 @@
 static size_t put_tlv_header(uint8_t *out, uint8_t type, size_t value_len)
 {
 	out[0] = type;
-	/* TLV 长度是 16 位小端，调用方已经按上限校验 */
 	out[1] = value_len & 0xff;
 	out[2] = (value_len >> 8) & 0xff;
 	return 3;
@@ -23,14 +18,11 @@ static size_t put_tlv_header(uint8_t *out, uint8_t type, size_t value_len)
 size_t ssc_qmi_build_control(uint8_t *out, size_t cap, uint16_t tx_id,
 			     const void *data, size_t len)
 {
-	/* report type TLV: 类型 0x10，长度 1 */
 	const size_t report_len = 3 + 1;
-	/* data TLV: 类型 0x01，值前面还有 16 位的数组内层长度 */
 	const size_t data_len = 3 + 2 + len;
 	const size_t body_len = report_len + data_len;
 	size_t off = 0;
 
-	/* 返回 0 表示报文没有生成，调用方按 -EMSGSIZE 返回给上层 */
 	if (out == NULL)
 		return 0;
 	if (data == NULL && len > 0)
@@ -66,7 +58,6 @@ int ssc_qmi_parse(const uint8_t *buf, size_t len, struct ssc_qmi_view *view)
 {
 	size_t body_len;
 
-	/* 返回 -1 表示报文头不完整，调用方按无关报文跳过 */
 	if (buf == NULL || view == NULL)
 		return -1;
 	if (len < QMI_HEADER_LEN)
@@ -100,7 +91,6 @@ const uint8_t *ssc_qmi_tlv(const struct ssc_qmi_view *view, uint8_t type,
 	while (left >= 3) {
 		size_t len = (size_t)p[1] | ((size_t)p[2] << 8);
 
-		/* TLV 声明的长度超出报文剩余部分，整条报文不可信 */
 		if (len + 3 > left)
 			return NULL;
 		if (p[0] == type) {
@@ -125,7 +115,6 @@ int ssc_qmi_array(const uint8_t *value, size_t value_len,
 		return -1;
 
 	inner = (size_t)value[0] | ((size_t)value[1] << 8);
-	/* 内层长度与 TLV 的实际长度不符时按报错处理，不截取 */
 	if (2 + inner > value_len)
 		return -1;
 

@@ -1,12 +1,4 @@
-/*
- * SSC 的 QMI 封装。
- *
- * SSC 把 QMI 只当作传输：一个控制消息承载 protobuf 请求，两条指示
- * 承载 protobuf 应答与测量值。控制消息的 TLV 布局与 libqmi 的
- * qmi-service-ssc.json 一致，data 是带内层长度的数组 TLV。
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
- */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #ifndef SSC_QMI_H
 #define SSC_QMI_H

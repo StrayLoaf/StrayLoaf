@@ -1,0 +1,7 @@
+/(vendor|system/vendor)/bin/hw/android\.hardware\.sensors-service\.strayloaf	u:object_r:hal_sensors_default_exec:s0
+/(vendor|system/vendor)/bin/hexagonrpcd	u:object_r:hexagonrpcd_exec:s0
+/dev/fastrpc-adsp	u:object_r:fastrpc_device:s0
+/dev/fastrpc-sdsp	u:object_r:fastrpc_device:s0
+/dev/fastrpc-cdsp	u:object_r:fastrpc_device:s0
+/dev/fastrpc-cdsp-secure	u:object_r:fastrpc_device:s0
+/mnt/vendor/persist/sensors(/.*)?	u:object_r:strayloaf_persist_sensors_file:s0

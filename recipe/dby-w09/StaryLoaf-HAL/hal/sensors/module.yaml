@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: sensors
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: SSC 客户端与 AIDL V3 sensors HAL，含 hexagonrpcd
+depends: []
+interfaces:
+  - {kind: aidl, name: android.hardware.sensors, version: 3}
+load_order: 60
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/sensors@{generation}"
+build:
+  soong:
+    stage: device/strayloaf/dby-w09/hals/ssc
+    prepare:
+      - [make, -C, "{src}", proto]
+    sources:
+      - {from: ., to: .}
+      - {from: build/proto, to: proto}
+    modules:
+      - {name: android.hardware.sensors-service.strayloaf,
+         to: bin/hw/android.hardware.sensors-service.strayloaf}
+    files:
+      - {from: out/hexagonrpcd-prebuilt/hexagonrpcd, to: bin/hexagonrpcd}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/sensors-strayloaf.rc, to: etc/init/sensors-strayloaf.rc, label: vendor_configs_file}
+    - {from: files/hexagonrpcd.rc, to: etc/init/hexagonrpcd.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.sensors.xml, to: etc/vintf/manifest/android.hardware.sensors.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

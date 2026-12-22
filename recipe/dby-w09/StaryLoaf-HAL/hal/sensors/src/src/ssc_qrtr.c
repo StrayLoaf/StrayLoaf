@@ -1,14 +1,4 @@
-/*
- * QRTR 传输层。
- *
- * 服务发现经 QRTR 控制端口：向本节点的 QRTR_PORT_CTRL 发 NEW_LOOKUP，
- * 名字服务用 NEW_SERVER 逐条列出匹配的服务并以零地址结束列表；订阅在
- * socket 存续期间保持，服务消失或重新出现时名字服务推送 DEL_SERVER 与
- * NEW_SERVER。查找结果只对本次连接有效，SSC 重启后端口会变，因此通知
- * 出现即向会话层报告连接中断。
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
- */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "ssc_qrtr.h"
 
@@ -26,7 +16,6 @@
 
 struct ssc_qrtr {
 	int fd;
-	/* 当前连接订阅的 SSC 服务，控制通知按它过滤 */
 	uint32_t watch_service;
 	uint32_t watch_instance;
 };
@@ -73,11 +62,6 @@ static int qrtr_local_node(struct ssc_qrtr *q, uint32_t *node)
 	return 0;
 }
 
-/*
- * 发一条数据报。SOCK_DGRAM 不会部分投递，返回短计数说明内核一侧的发送
- * 缓冲已满或报文超出上限，此时后续字节已经丢失，按 -EMSGSIZE 处理。
- * EINTR 由这里重试，其余错误取 errno 的负值交给调用方。
- */
 static int send_datagram(struct ssc_qrtr *q, const struct sockaddr_qrtr *dst,
 			 const void *buf, size_t len)
 {
@@ -96,12 +80,6 @@ static int send_datagram(struct ssc_qrtr *q, const struct sockaddr_qrtr *dst,
 	return 0;
 }
 
-/*
- * 收一条数据报。内核的 qrtr_recvmsg() 在数据报超出缓冲时只拷贝 len 字节并把
- * 真实长度丢弃，短读只能从 msg_flags 的 MSG_TRUNC 看出；报文尾部已被截断，
- * 解码只会得到错误的字段，因此按 -EMSGSIZE 返回。
- * poll 与 recvmsg 的 EINTR 在这里重试，总体期限由调用方的 deadline 控制。
- */
 static ssize_t recv_datagram(struct ssc_qrtr *q, struct sockaddr_qrtr *src,
 			     void *buf, size_t len, int timeout_ms)
 {
@@ -138,7 +116,6 @@ static ssize_t recv_datagram(struct ssc_qrtr *q, struct sockaddr_qrtr *src,
 
 	if (msg.msg_flags & MSG_TRUNC)
 		return -EMSGSIZE;
-	/* 空数据报在 QRTR 上没有含义，按协议错误处理 */
 	if (n == 0)
 		return -EPROTO;
 
@@ -182,10 +159,6 @@ int ssc_qrtr_lookup(struct ssc_qrtr *q, uint32_t service, uint32_t instance,
 		if (left <= 0)
 			return -ETIMEDOUT;
 
-		/*
-		 * 名字服务可能返回一条比 qrtr_ctrl_pkt 短的报文，结构体先清零，
-		 * 避免上一轮的字段残留到本次应答。
-		 */
 		memset(&pkt, 0, sizeof(pkt));
 		memset(&src, 0, sizeof(src));
 
@@ -203,7 +176,6 @@ int ssc_qrtr_lookup(struct ssc_qrtr *q, uint32_t service, uint32_t instance,
 		uint32_t prt = le32toh(pkt.server.port);
 
 		if (nid == 0 && prt == 0) {
-			/* 零地址是列表结束标记，没有找到匹配服务即缺席 */
 			if (*node == 0 && *port == 0)
 				return -ENOENT;
 			q->watch_service = service;
@@ -261,7 +233,6 @@ ssize_t ssc_qrtr_recv(struct ssc_qrtr *q, uint32_t *node, uint32_t *port,
 			return n;
 		}
 
-		/* 名字服务的控制通知不进入 QMI 解码，只观察订阅的 SSC 服务 */
 		if ((size_t)n != sizeof(pkt))
 			continue;
 		memcpy(&pkt, buf, sizeof(pkt));
@@ -275,7 +246,6 @@ ssize_t ssc_qrtr_recv(struct ssc_qrtr *q, uint32_t *node, uint32_t *port,
 		    le32toh(pkt.server.instance) != q->watch_instance)
 			continue;
 
-		/* 服务消失或重新出现，旧端口已不可用，交由调用方重建连接 */
 		return -ENOTCONN;
 	}
 }

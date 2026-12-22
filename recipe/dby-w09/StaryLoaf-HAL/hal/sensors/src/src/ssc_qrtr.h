@@ -1,8 +1,4 @@
-/*
- * QRTR 传输层：查找 SSC 服务并与它收发数据报。
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
- */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #ifndef SSC_QRTR_H
 #define SSC_QRTR_H

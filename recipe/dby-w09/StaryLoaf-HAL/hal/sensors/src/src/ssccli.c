@@ -1,11 +1,4 @@
-/*
- * ssccli：SSC 客户端的命令行探针。
- *
- * 打印四个传感器的属性，或按指定速率订阅一个传感器并输出读数。
- * 用于在写 HAL 之前确认 SUID 发现、属性查询与测量通路。
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
- */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include <errno.h>
 #include <inttypes.h>

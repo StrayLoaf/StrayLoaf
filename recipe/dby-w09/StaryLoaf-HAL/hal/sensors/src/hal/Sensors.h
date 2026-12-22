@@ -1,11 +1,7 @@
-/*
- * DBY-W09 的 sensors HAL：把 SSC 客户端的测量值送进 Android 的 FMQ。
- *
- * SPDX-License-Identifier: GPL-3.0-or-later
- */
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 
-#ifndef DBY_W09_SENSORS_H
-#define DBY_W09_SENSORS_H
+#ifndef STRAYLOAF_W09_SENSORS_H
+#define STRAYLOAF_W09_SENSORS_H
 
 #include <atomic>
 #include <cstddef>
@@ -30,16 +26,6 @@ extern "C" {
 
 namespace aidl::android::hardware::sensors {
 
-/*
- * SSC 通道与上报会话的 RAII 封装。
- *
- * 通道由 ssc_open 打开、ssc_close 关闭；上报会话由 ssc_enable 建立、ssc_disable
- * 停止。两者都在析构里完成，Create 的重试路径、初始化半途失败与正常退出因此共用
- * 同一条清理顺序：先按登记顺序停止仍在上报的会话，再关闭通道。通道关闭之后
- * ssc_disable 发出的报文无处可发，顺序颠倒只会得到一串发送失败。
- *
- * 会话表放在这里，SensorState 只保留框架侧需要的属性，active 状态由会话表唯一决定。
- */
 class SscClient final {
   public:
     SscClient() = default;
@@ -48,15 +34,12 @@ class SscClient final {
     SscClient(const SscClient&) = delete;
     SscClient& operator=(const SscClient&) = delete;
     SscClient(SscClient&& other) noexcept;
-    SscClient& operator=(SscClient&&) = delete;
+    SscClient& operator=(SscClient&& other) noexcept;
 
-    /* 打开 AF_QIPCRTR 通道并查找 SSC 服务，失败时写入 err 并返回负 errno。 */
     int open(char* err, size_t errlen);
-    /* 立刻停止所有会话并关闭通道。析构与 Create 的提前退出都经过这里。 */
     void close();
 
     bool valid() const { return mClient != nullptr; }
-    /* 反复查找 registry 传感器，等到 SDSP 固件完成注册。 */
     int waitReady(int timeoutMs);
 
     int enable(const struct ssc_uid& uid, int streamType, double rateHz);
@@ -115,17 +98,19 @@ class Sensors final : public BnSensors {
         struct ssc_sensor info;
         struct ssc_uid uid;
         int64_t samplingPeriodNs = 200000000;
+        bool active = false;
     };
 
-    // 构造函数私有，实例只由 SharedRefBase::make 创建。
     friend class ndk::SharedRefBase;
     Sensors(SscClient client, std::map<int32_t, SensorState> sensors);
 
     void eventLoop();
-    /* 写入事件队列并唤醒框架线程，队列未就绪、已满或唤醒失败时返回 false。 */
     bool postEvent(const Event& event);
+    void reconnect();
+    void enableSensorLocked(SensorState& state);
+    void disableSensorLocked(SensorState& state);
     void disableAll();
-    SensorState* findByUid(const struct ssc_uid& uid);
+    bool anyActiveUid(const struct ssc_uid& uid, int32_t exceptHandle) const;
     static int64_t toElapsedRealtime(uint64_t ticks, int64_t* offset);
 
     SscClient mClient;
@@ -144,6 +129,6 @@ class Sensors final : public BnSensors {
     std::atomic<bool> mRunning{true};
 };
 
-}  // namespace aidl::android::hardware::sensors
+}
 
 #endif
