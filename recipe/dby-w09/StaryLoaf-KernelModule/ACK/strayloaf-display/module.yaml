@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-display
+version: "1.0"
+kind: kernel
+description: 显示面板与背光驱动组，含 Novatek NT36523 面板与 RT8555 背光
+load_order: 210
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [panel-novatek-nt36523, rt8555]
