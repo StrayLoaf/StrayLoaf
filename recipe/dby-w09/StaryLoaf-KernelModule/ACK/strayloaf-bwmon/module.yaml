@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-bwmon
+version: "1.0"
+kind: kernel
+description: Qualcomm ICC 带宽监控驱动，使用导出的 OPP 接口求带宽下取整
+load_order: 155
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [icc-bwmon]
