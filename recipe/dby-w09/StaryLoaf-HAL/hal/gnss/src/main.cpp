@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// android.hardware.gnss.IGnss/default 的注册入口。
 #include "Gnss.h"
 
 #include <android-base/logging.h>
@@ -8,7 +7,7 @@
 
 #include <string>
 
-using aidl::android::hardware::gnss::dby::Gnss;
+using aidl::android::hardware::gnss::strayloaf::Gnss;
 
 int main() {
     ABinderProcess_setThreadPoolMaxThreadCount(0);

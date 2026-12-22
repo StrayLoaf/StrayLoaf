@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// NMEA 0183 语句的校验与解析实现。
 #include "Nmea.h"
 
 #include <aidl/android/hardware/gnss/GnssLocation.h>
@@ -12,7 +11,7 @@
 #include <ctime>
 #include <string>
 
-namespace aidl::android::hardware::gnss::dby {
+namespace aidl::android::hardware::gnss::strayloaf {
 
 namespace {
 
@@ -157,7 +156,7 @@ unsigned char HexValue(char c) {
     return 0xff;
 }
 
-}  // namespace
+}
 
 bool VerifyNmeaChecksum(std::string_view line) {
     if (line.size() < 6 || line.front() != '$') return false;
@@ -404,4 +403,4 @@ NmeaParser::Event NmeaParser::Parse(const std::string& sentence, ParsedLocation*
     return Event::kNone;
 }
 
-}  // namespace aidl::android::hardware::gnss::dby
+}

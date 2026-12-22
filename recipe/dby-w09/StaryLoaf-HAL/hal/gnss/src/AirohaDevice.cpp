@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// AG3335 控制面实现。
 #define LOG_TAG "GnssAiroha"
 
 #include "AirohaDevice.h"
@@ -17,11 +16,10 @@
 
 #include "Nmea.h"
 
-namespace aidl::android::hardware::gnss::dby {
+namespace aidl::android::hardware::gnss::strayloaf {
 
 namespace {
 
-// 与原厂内核驱动、anld 一致的命令字，按原样传给 ioctl
 constexpr unsigned long kPowerCtrl = 0xc0ad;
 constexpr unsigned long kHostWakeupCtrl = 0xc0ae;
 
@@ -34,7 +32,7 @@ double NowSeconds() {
     return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) / 1e9;
 }
 
-}  // namespace
+}
 
 bool AirohaDevice::OpenNodes() {
     if (power_fd_ < 0) {
@@ -225,7 +223,7 @@ bool AirohaDevice::WaitPairAck(const std::string& ack_id, int timeout_ms) {
         if (line.rfind("$PAIR001,", 0) != 0 || line.size() < 15) continue;
         if (line.compare(9, 3, ack_id) != 0 || line[12] != ',') continue;
         char status = line[13];
-        if (status == '1') continue;  // 处理中，等待最终结果
+        if (status == '1') continue;
         if (status == '0') return true;
         LOG(ERROR) << "PAIR 命令 " << ack_id << " 返回错误码 " << status;
         return false;
@@ -251,7 +249,6 @@ bool AirohaDevice::Start() {
         Stop();
         return false;
     }
-    // 启动横幅之后固件会进入 UART 睡眠，等它静下来再拉低宿主唤醒脚。
     usleep(500000);
     if (!PulseHostWakeup()) {
         Stop();
@@ -275,4 +272,4 @@ bool AirohaDevice::Start() {
     return true;
 }
 
-}  // namespace aidl::android::hardware::gnss::dby
+}

@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: gnss
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: Airoha AG3335 的 AIDL V6 GNSS HAL
+depends: []
+interfaces:
+  - {kind: aidl, name: android.hardware.gnss, version: 6}
+load_order: 40
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/gnss@{generation}"
+build:
+  soong:
+    stage: device/strayloaf/dby-w09/hals/gnss
+    modules:
+      - {name: android.hardware.gnss-service.strayloaf,
+         to: bin/hw/android.hardware.gnss-service.strayloaf}
+      - {name: android.hardware.gnss-V6-ndk,
+         to: lib64/android.hardware.gnss-V6-ndk.so}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/gnss-default.rc, to: etc/init/gnss-default.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.gnss.xml, to: etc/vintf/manifest/android.hardware.gnss.xml, label: vendor_configs_file}
+    - {from: files/android.hardware.location.gps.xml, to: etc/permissions/android.hardware.location.gps.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

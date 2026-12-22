@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// IGnss/default 的服务实现：工作线程负责串口读取与 NMEA 解析，binder 事务只
-// 更新状态与回调，不把串口 I/O 放进事务路径。
-#define LOG_TAG "GnssDby"
+#define LOG_TAG "GnssStrayLoaf"
 
 #include "Gnss.h"
 
@@ -14,7 +12,7 @@
 #include <unistd.h>
 #include <utility>
 
-namespace aidl::android::hardware::gnss::dby {
+namespace aidl::android::hardware::gnss::strayloaf {
 
 namespace {
 
@@ -35,7 +33,7 @@ int64_t RealtimeMillis() {
     return static_cast<int64_t>(ts.tv_sec) * 1000LL + ts.tv_nsec / 1000000LL;
 }
 
-}  // namespace
+}
 
 Gnss::Gnss() {
     debug_state_ = std::make_shared<DebugState>();
@@ -79,7 +77,6 @@ ndk::ScopedAStatus Gnss::setCallback(
             {GnssConstellationType::GLONASS, 1602000000.0},
             {GnssConstellationType::GALILEO, 1575420000.0},
             {GnssConstellationType::BEIDOU, 1561098000.0},
-            // 固件 PAIR067 默认打开 QZSS，L1 C/A 与 GPS 同频。
             {GnssConstellationType::QZSS, 1575420000.0},
     };
     for (const auto& [constellation, frequency] : kSignals) {
@@ -379,4 +376,4 @@ void Gnss::Worker() {
     device_.Stop();
 }
 
-}  // namespace aidl::android::hardware::gnss::dby
+}

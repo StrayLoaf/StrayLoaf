@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// NMEA 0183 语句的校验与解析：把 AG3335 输出的 GGA、RMC、GSA、GSV 与 ZDA
-// 转换成 AIDL 层可以直接使用的位置与卫星状态。
 #pragma once
 
 #include <aidl/android/hardware/gnss/GnssConstellationType.h>
@@ -14,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace aidl::android::hardware::gnss::dby {
+namespace aidl::android::hardware::gnss::strayloaf {
 
 using ::aidl::android::hardware::gnss::GnssConstellationType;
 
@@ -39,13 +37,10 @@ struct ParsedSatellite {
     bool used_in_fix = false;
 };
 
-// 校验不带 CRLF 的完整语句（$ 开头，*HH 结尾）。
 bool VerifyNmeaChecksum(std::string_view line);
 
-// 给正文补上 $、*HH 与 CRLF；正文不含 $ 与 *。
 std::string MakeNmeaSentence(std::string_view body);
 
-// 只保留 GNSS 的标准 NMEA 语句（$GP、$GL、$GA、$GB、$GQ、$GN 等 G 开头的话者）。
 bool IsStandardNmea(std::string_view line);
 
 class NmeaParser {
@@ -56,8 +51,6 @@ class NmeaParser {
         kSatellites,
     };
 
-    // 输入一条已校验的 NMEA 语句；位置在 RMC 与同秒的 GGA 配对完成后给出，
-    // 卫星列表在每个历元的 ZDA 到达时汇总一次。
     Event Parse(const std::string& sentence, ParsedLocation* location,
                 std::vector<ParsedSatellite>* satellites);
 
@@ -100,11 +93,10 @@ class NmeaParser {
     double vdop_ = 0.0;
     bool has_vdop_ = false;
 
-    // 一个历元内的卫星信息，ZDA 上报后清空，供下一秒的 GSV 重新填充。
     std::map<std::pair<int, int>, ParsedSatellite> satellites_;
     std::set<std::pair<int, int>> used_;
     bool saw_gsv_ = false;
     std::string last_date_;
 };
 
-}  // namespace aidl::android::hardware::gnss::dby
+}

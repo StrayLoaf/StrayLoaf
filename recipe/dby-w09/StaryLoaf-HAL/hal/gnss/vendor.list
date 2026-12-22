@@ -1,0 +1,2 @@
+bin/hw/android.hardware.gnss-service.strayloaf hal_gnss_default_exec
+lib64/android.hardware.gnss-V6-ndk.so vendor_file

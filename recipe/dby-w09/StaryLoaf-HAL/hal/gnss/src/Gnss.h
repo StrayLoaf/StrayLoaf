@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// android.hardware.gnss.IGnss/default 的服务实现（AIDL V6）。
 #pragma once
 
 #include <aidl/android/hardware/gnss/BnGnss.h>
@@ -14,7 +13,7 @@
 #include "Extensions.h"
 #include "Nmea.h"
 
-namespace aidl::android::hardware::gnss::dby {
+namespace aidl::android::hardware::gnss::strayloaf {
 
 class Gnss : public ::aidl::android::hardware::gnss::BnGnss {
   public:
@@ -114,4 +113,4 @@ class Gnss : public ::aidl::android::hardware::gnss::BnGnss {
     std::shared_ptr<GnssAssistanceStub> assistance_;
 };
 
-}  // namespace aidl::android::hardware::gnss::dby
+}

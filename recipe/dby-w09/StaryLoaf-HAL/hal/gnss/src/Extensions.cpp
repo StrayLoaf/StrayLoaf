@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// IGnss 配套接口中需要维护状态的两份实现：功耗统计与调试数据。
 #include "Extensions.h"
 
 #include <time.h>
 
-namespace aidl::android::hardware::gnss::dby {
+namespace aidl::android::hardware::gnss::strayloaf {
 
 namespace {
 
@@ -20,7 +19,7 @@ int64_t RealtimeMillis() {
     return static_cast<int64_t>(ts.tv_sec) * 1000LL + ts.tv_nsec / 1000000LL;
 }
 
-}  // namespace
+}
 
 ndk::ScopedAStatus GnssPowerIndicationStub::setCallback(
         const std::shared_ptr<
@@ -87,4 +86,4 @@ ndk::ScopedAStatus GnssDebugStub::getDebugData(
     return ndk::ScopedAStatus::ok();
 }
 
-}  // namespace aidl::android::hardware::gnss::dby
+}

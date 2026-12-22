@@ -1,0 +1,3 @@
+/(vendor|system/vendor)/bin/hw/android\.hardware\.gnss-service\.strayloaf	u:object_r:hal_gnss_default_exec:s0
+/dev/airoha_gps	u:object_r:gnss_device:s0
+/dev/ttyHS1	u:object_r:gnss_device:s0

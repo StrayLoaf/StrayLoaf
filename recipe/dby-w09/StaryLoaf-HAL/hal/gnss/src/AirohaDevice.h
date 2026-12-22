@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// AG3335 控制面：电源、宿主唤醒脉冲、SE0 串口与 $PAIR 初始化命令。
 #pragma once
 
 #include <string>
 
-namespace aidl::android::hardware::gnss::dby {
+namespace aidl::android::hardware::gnss::strayloaf {
 
 class AirohaDevice {
   public:
@@ -20,13 +19,10 @@ class AirohaDevice {
     AirohaDevice(const AirohaDevice&) = delete;
     AirohaDevice& operator=(const AirohaDevice&) = delete;
 
-    // 上电并完成固件唤醒与 GNSS 子系统初始化；重复调用前会先关闭旧句柄。
     bool Start();
 
-    // 断电并关闭串口与控制节点，可重复调用。
     void Stop();
 
-    // 读取下一条完整的 $...*HH 语句（不含 CRLF），二进制调试帧与引导日志被跳过。
     ReadResult ReadLine(std::string* line, int timeout_ms);
 
   private:
@@ -44,4 +40,4 @@ class AirohaDevice {
     std::string buffer_;
 };
 
-}  // namespace aidl::android::hardware::gnss::dby
+}

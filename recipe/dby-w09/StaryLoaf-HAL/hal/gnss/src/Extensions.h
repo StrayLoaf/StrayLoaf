@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// IGnss 的配套接口：配置、调试、功耗与暂不支持的扩展都以最小实现应答，
-// 保证框架在启动阶段取到的每个非空扩展都有对象可调用。
 #pragma once
 
 #include <aidl/android/hardware/gnss/BnAGnss.h>
@@ -23,9 +21,8 @@
 #include <string>
 #include <vector>
 
-namespace aidl::android::hardware::gnss::dby {
+namespace aidl::android::hardware::gnss::strayloaf {
 
-// 位置回调顺带写入这里，供 IGnssDebug::getDebugData 读取。
 struct DebugState {
     std::mutex mutex;
     bool has_location = false;
@@ -39,24 +36,24 @@ struct DebugState {
 
 class GnssConfigurationStub : public ::aidl::android::hardware::gnss::BnGnssConfiguration {
   public:
-    ndk::ScopedAStatus setSuplVersion(int32_t /*version*/) override {
+    ndk::ScopedAStatus setSuplVersion(int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
-    ndk::ScopedAStatus setSuplMode(int32_t /*mode*/) override { return ndk::ScopedAStatus::ok(); }
-    ndk::ScopedAStatus setLppProfile(int32_t /*profile*/) override {
+    ndk::ScopedAStatus setSuplMode(int32_t) override { return ndk::ScopedAStatus::ok(); }
+    ndk::ScopedAStatus setLppProfile(int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
-    ndk::ScopedAStatus setGlonassPositioningProtocol(int32_t /*protocol*/) override {
+    ndk::ScopedAStatus setGlonassPositioningProtocol(int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
-    ndk::ScopedAStatus setEmergencySuplPdn(bool /*enable*/) override {
+    ndk::ScopedAStatus setEmergencySuplPdn(bool) override {
         return ndk::ScopedAStatus::ok();
     }
-    ndk::ScopedAStatus setEsExtensionSec(int32_t /*seconds*/) override {
+    ndk::ScopedAStatus setEsExtensionSec(int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus setBlocklist(
-            const std::vector<::aidl::android::hardware::gnss::BlocklistedSource>& /*blocklist*/)
+            const std::vector<::aidl::android::hardware::gnss::BlocklistedSource>&)
             override {
         return ndk::ScopedAStatus::ok();
     }
@@ -67,15 +64,15 @@ class GnssMeasurementStub
   public:
     ndk::ScopedAStatus setCallback(
             const std::shared_ptr<
-                    ::aidl::android::hardware::gnss::IGnssMeasurementCallback>& /*callback*/,
-            bool /*enableFullTracking*/, bool /*enableCorrVecOutputs*/) override {
+                    ::aidl::android::hardware::gnss::IGnssMeasurementCallback>&,
+            bool, bool) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus close() override { return ndk::ScopedAStatus::ok(); }
     ndk::ScopedAStatus setCallbackWithOptions(
             const std::shared_ptr<
-                    ::aidl::android::hardware::gnss::IGnssMeasurementCallback>& /*callback*/,
-            const ::aidl::android::hardware::gnss::IGnssMeasurementInterface::Options& /*options*/)
+                    ::aidl::android::hardware::gnss::IGnssMeasurementCallback>&,
+            const ::aidl::android::hardware::gnss::IGnssMeasurementInterface::Options&)
             override {
         return ndk::ScopedAStatus::ok();
     }
@@ -108,20 +105,20 @@ class GnssDebugStub : public ::aidl::android::hardware::gnss::BnGnssDebug {
 class AGnssStub : public ::aidl::android::hardware::gnss::BnAGnss {
   public:
     ndk::ScopedAStatus setCallback(
-            const std::shared_ptr<::aidl::android::hardware::gnss::IAGnssCallback>& /*callback*/)
+            const std::shared_ptr<::aidl::android::hardware::gnss::IAGnssCallback>&)
             override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus dataConnClosed() override { return ndk::ScopedAStatus::ok(); }
     ndk::ScopedAStatus dataConnFailed() override { return ndk::ScopedAStatus::ok(); }
     ndk::ScopedAStatus setServer(
-            ::aidl::android::hardware::gnss::IAGnssCallback::AGnssType /*type*/,
-            const std::string& /*hostname*/, int32_t /*port*/) override {
+            ::aidl::android::hardware::gnss::IAGnssCallback::AGnssType,
+            const std::string&, int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus dataConnOpen(
-            int64_t /*network_handle*/, const std::string& /*apn*/,
-            ::aidl::android::hardware::gnss::IAGnss::ApnIpType /*apn_ip_type*/) override {
+            int64_t, const std::string&,
+            ::aidl::android::hardware::gnss::IAGnss::ApnIpType) override {
         return ndk::ScopedAStatus::ok();
     }
 };
@@ -129,27 +126,27 @@ class AGnssStub : public ::aidl::android::hardware::gnss::BnAGnss {
 class AGnssRilStub : public ::aidl::android::hardware::gnss::BnAGnssRil {
   public:
     ndk::ScopedAStatus setCallback(
-            const std::shared_ptr<::aidl::android::hardware::gnss::IAGnssRilCallback>& /*cb*/)
+            const std::shared_ptr<::aidl::android::hardware::gnss::IAGnssRilCallback>&)
             override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus setRefLocation(
-            const ::aidl::android::hardware::gnss::IAGnssRil::AGnssRefLocation& /*location*/)
+            const ::aidl::android::hardware::gnss::IAGnssRil::AGnssRefLocation&)
             override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus setSetId(
-            ::aidl::android::hardware::gnss::IAGnssRil::SetIdType /*type*/,
-            const std::string& /*setid*/) override {
+            ::aidl::android::hardware::gnss::IAGnssRil::SetIdType,
+            const std::string&) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus updateNetworkState(
-            const ::aidl::android::hardware::gnss::IAGnssRil::NetworkAttributes& /*attrs*/)
+            const ::aidl::android::hardware::gnss::IAGnssRil::NetworkAttributes&)
             override {
         return ndk::ScopedAStatus::ok();
     }
-    ndk::ScopedAStatus injectNiSuplMessageData(const std::vector<uint8_t>& /*msg_data*/,
-                                               int32_t /*slot_index*/) override {
+    ndk::ScopedAStatus injectNiSuplMessageData(const std::vector<uint8_t>&,
+                                               int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
 };
@@ -158,12 +155,12 @@ class GnssVisibilityControlStub
     : public ::aidl::android::hardware::gnss::visibility_control::BnGnssVisibilityControl {
   public:
     ndk::ScopedAStatus enableNfwLocationAccess(
-            const std::vector<std::string>& /*proxy_apps*/) override {
+            const std::vector<std::string>&) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus setCallback(
             const std::shared_ptr<::aidl::android::hardware::gnss::visibility_control::
-                                          IGnssVisibilityControlCallback>& /*callback*/) override {
+                                          IGnssVisibilityControlCallback>&) override {
         return ndk::ScopedAStatus::ok();
     }
 };
@@ -173,7 +170,7 @@ class GnssAntennaInfoStub
   public:
     ndk::ScopedAStatus setCallback(
             const std::shared_ptr<
-                    ::aidl::android::hardware::gnss::IGnssAntennaInfoCallback>& /*callback*/)
+                    ::aidl::android::hardware::gnss::IGnssAntennaInfoCallback>&)
             override {
         return ndk::ScopedAStatus::ok();
     }
@@ -184,12 +181,12 @@ class GnssPsdsStub : public ::aidl::android::hardware::gnss::BnGnssPsds {
   public:
     ndk::ScopedAStatus setCallback(
             const std::shared_ptr<
-                    ::aidl::android::hardware::gnss::IGnssPsdsCallback>& /*callback*/) override {
+                    ::aidl::android::hardware::gnss::IGnssPsdsCallback>&) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus injectPsdsData(
-            ::aidl::android::hardware::gnss::PsdsType /*psds_type*/,
-            const std::vector<uint8_t>& /*psds_data*/) override {
+            ::aidl::android::hardware::gnss::PsdsType,
+            const std::vector<uint8_t>&) override {
         return ndk::ScopedAStatus::ok();
     }
 };
@@ -198,7 +195,7 @@ class GnssBatchingStub : public ::aidl::android::hardware::gnss::BnGnssBatching 
   public:
     ndk::ScopedAStatus init(
             const std::shared_ptr<
-                    ::aidl::android::hardware::gnss::IGnssBatchingCallback>& /*callback*/)
+                    ::aidl::android::hardware::gnss::IGnssBatchingCallback>&)
             override {
         return ndk::ScopedAStatus::ok();
     }
@@ -207,7 +204,7 @@ class GnssBatchingStub : public ::aidl::android::hardware::gnss::BnGnssBatching 
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus start(
-            const ::aidl::android::hardware::gnss::IGnssBatching::Options& /*options*/) override {
+            const ::aidl::android::hardware::gnss::IGnssBatching::Options&) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus flush() override { return ndk::ScopedAStatus::ok(); }
@@ -219,26 +216,26 @@ class GnssGeofenceStub : public ::aidl::android::hardware::gnss::BnGnssGeofence 
   public:
     ndk::ScopedAStatus setCallback(
             const std::shared_ptr<
-                    ::aidl::android::hardware::gnss::IGnssGeofenceCallback>& /*callback*/)
+                    ::aidl::android::hardware::gnss::IGnssGeofenceCallback>&)
             override {
         return ndk::ScopedAStatus::ok();
     }
-    ndk::ScopedAStatus addGeofence(int32_t /*geofence_id*/, double /*latitude_degrees*/,
-                                   double /*longitude_degrees*/, double /*radius_meters*/,
-                                   int32_t /*last_transition*/,
-                                   int32_t /*monitor_transitions*/,
-                                   int32_t /*notification_responsiveness_ms*/,
-                                   int32_t /*unknown_timer_ms*/) override {
+    ndk::ScopedAStatus addGeofence(int32_t, double,
+                                   double, double,
+                                   int32_t,
+                                   int32_t,
+                                   int32_t,
+                                   int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
-    ndk::ScopedAStatus pauseGeofence(int32_t /*geofence_id*/) override {
+    ndk::ScopedAStatus pauseGeofence(int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
-    ndk::ScopedAStatus resumeGeofence(int32_t /*geofence_id*/,
-                                      int32_t /*monitor_transitions*/) override {
+    ndk::ScopedAStatus resumeGeofence(int32_t,
+                                      int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
-    ndk::ScopedAStatus removeGeofence(int32_t /*geofence_id*/) override {
+    ndk::ScopedAStatus removeGeofence(int32_t) override {
         return ndk::ScopedAStatus::ok();
     }
 };
@@ -248,7 +245,7 @@ class GnssNavigationMessageStub
   public:
     ndk::ScopedAStatus setCallback(
             const std::shared_ptr<::aidl::android::hardware::gnss::
-                                          IGnssNavigationMessageCallback>& /*callback*/) override {
+                                          IGnssNavigationMessageCallback>&) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus close() override { return ndk::ScopedAStatus::ok(); }
@@ -260,12 +257,12 @@ class MeasurementCorrectionsStub
   public:
     ndk::ScopedAStatus setCorrections(
             const ::aidl::android::hardware::gnss::measurement_corrections::
-                    MeasurementCorrections& /*corrections*/) override {
+                    MeasurementCorrections&) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus setCallback(
             const std::shared_ptr<::aidl::android::hardware::gnss::measurement_corrections::
-                                          IMeasurementCorrectionsCallback>& /*callback*/) override {
+                                          IMeasurementCorrectionsCallback>&) override {
         return ndk::ScopedAStatus::ok();
     }
 };
@@ -275,14 +272,14 @@ class GnssAssistanceStub
   public:
     ndk::ScopedAStatus setCallback(
             const std::shared_ptr<::aidl::android::hardware::gnss::gnss_assistance::
-                                          IGnssAssistanceCallback>& /*callback*/) override {
+                                          IGnssAssistanceCallback>&) override {
         return ndk::ScopedAStatus::ok();
     }
     ndk::ScopedAStatus injectGnssAssistance(
-            const ::aidl::android::hardware::gnss::gnss_assistance::GnssAssistance& /*data*/)
+            const ::aidl::android::hardware::gnss::gnss_assistance::GnssAssistance&)
             override {
         return ndk::ScopedAStatus::ok();
     }
 };
 
-}  // namespace aidl::android::hardware::gnss::dby
+}
