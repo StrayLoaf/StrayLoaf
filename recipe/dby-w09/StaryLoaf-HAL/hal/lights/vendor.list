@@ -1,0 +1,2 @@
+bin/hw/android.hardware.lights-service.strayloaf hal_light_default_exec
+lib64/android.hardware.light-V2-ndk.so vendor_file

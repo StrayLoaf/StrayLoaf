@@ -1,0 +1,21 @@
+cc_binary {
+    name: "android.hardware.lights-service.strayloaf",
+    vendor: true,
+    relative_install_path: "hw",
+    cpp_std: "gnu++20",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    srcs: [
+        "Lights.cpp",
+        "main.cpp",
+    ],
+    shared_libs: [
+        "android.hardware.light-V2-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+}
