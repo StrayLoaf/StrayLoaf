@@ -1,0 +1,49 @@
+package {
+    // See: http://go/android-license-faq
+    // A large-scale-change added 'default_applicable_licenses' to import
+    // all of the 'license_kinds' from "strayloaf_v4l2_codec2_license"
+    // to get the below license kinds:
+    //   SPDX-license-identifier-BSD
+    default_applicable_licenses: ["strayloaf_v4l2_codec2_license"],
+}
+
+cc_defaults {
+    name: "strayloaf_v4l2_codec2_service_kind",
+
+    defaults: [
+        "hidl_defaults",
+        "libcodec2-hidl-defaults",
+    ],
+    vendor: true,
+    cpp_std: "gnu++20",
+    relative_install_path: "hw",
+
+    srcs: [
+        "service.cpp",
+    ],
+
+    shared_libs: [
+        "libavservices_minijail",
+        "libchrome",
+        "libcutils",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+    ],
+
+    cflags: [
+        "-DV4L2_CODEC2_SERVICE_V4L2_STORE",
+    ],
+}
+
+cc_binary {
+    name: "strayloaf.hardware.media.c2-service",
+
+    defaults: [
+        "strayloaf_v4l2_codec2_service_kind",
+    ],
+
+    shared_libs: [
+        "libstrayloaf_v4l2_codec2_v4l2",
+    ],
+}

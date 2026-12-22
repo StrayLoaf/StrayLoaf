@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: media
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: Venus 的 Codec2 组件，AOSP external/v4l2_codec2 的设备化复刻
+depends: []
+interfaces:
+  - {kind: hidl, name: android.hardware.media.c2, version: "1.2"}
+load_order: 80
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/media@{generation}"
+build:
+  soong:
+    stage: vendor/strayloaf/dby-w09/hals/video
+    modules:
+      - {name: strayloaf.hardware.media.c2-service,
+         to: bin/hw/strayloaf.hardware.media.c2-service}
+      - {name: libstrayloaf_v4l2_codec2_v4l2,
+         to: lib64/libstrayloaf_v4l2_codec2_v4l2.so}
+      - {name: libstrayloaf_v4l2_codec2_components,
+         to: lib64/libstrayloaf_v4l2_codec2_components.so}
+      - {name: libstrayloaf_v4l2_codec2_common,
+         to: lib64/libstrayloaf_v4l2_codec2_common.so}
+      - {name: libstrayloaf_c2plugin_store,
+         to: lib64/libstrayloaf_c2plugin_store.so}
+      - {name: android.hardware.graphics.bufferqueue@1.0,
+         to: lib64/android.hardware.graphics.bufferqueue@1.0.so}
+      - {name: android.hardware.graphics.bufferqueue@2.0,
+         to: lib64/android.hardware.graphics.bufferqueue@2.0.so}
+      - {name: android.hardware.media.c2@1.0,
+         to: lib64/android.hardware.media.c2@1.0.so}
+      - {name: android.hardware.media.c2@1.1,
+         to: lib64/android.hardware.media.c2@1.1.so}
+      - {name: android.hardware.media.c2@1.2,
+         to: lib64/android.hardware.media.c2@1.2.so}
+      - {name: libavservices_minijail, to: lib64/libavservices_minijail.so}
+      - {name: libcap, to: lib64/libcap.so}
+      - {name: libchrome, to: lib64/libchrome.so}
+      - {name: libcodec2, to: lib64/libcodec2.so}
+      - {name: libcodec2_hal_common, to: lib64/libcodec2_hal_common.so}
+      - {name: libcodec2_hidl@1.0, to: lib64/libcodec2_hidl@1.0.so}
+      - {name: libcodec2_hidl@1.1, to: lib64/libcodec2_hidl@1.1.so}
+      - {name: libcodec2_hidl@1.2, to: lib64/libcodec2_hidl@1.2.so}
+      - {name: libcodec2_soft_common, to: lib64/libcodec2_soft_common.so}
+      - {name: libcodec2_vndk, to: lib64/libcodec2_vndk.so}
+      - {name: libevent, to: lib64/libevent.so}
+      - {name: libfmq, to: lib64/libfmq.so}
+      - {name: libion, to: lib64/libion.so}
+      - {name: libminijail, to: lib64/libminijail.so}
+      - {name: libnativewindow, to: lib64/libnativewindow.so}
+      - {name: libsfplugin_ccodec_utils, to: lib64/libsfplugin_ccodec_utils.so}
+      - {name: libstagefright_bufferpool@1.0,
+         to: lib64/libstagefright_bufferpool@1.0.so}
+      - {name: libstagefright_bufferpool@2.0.1,
+         to: lib64/libstagefright_bufferpool@2.0.1.so}
+      - {name: libstagefright_bufferqueue_helper,
+         to: lib64/libstagefright_bufferqueue_helper.so}
+      - {name: android.hardware.media.bufferpool@1.0,
+         to: lib64/android.hardware.media.bufferpool@1.0.so}
+      - {name: android.hardware.media.bufferpool@2.0,
+         to: lib64/android.hardware.media.bufferpool@2.0.so}
+      - {name: android.hardware.media.c2-V1-ndk,
+         to: lib64/android.hardware.media.c2-V1-ndk.so}
+      - {name: libcodec2_hidl_plugin, to: lib64/libcodec2_hidl_plugin.so}
+      - {name: android.hardware.media.bufferpool2-V2-ndk,
+         to: lib64/android.hardware.media.bufferpool2-V2-ndk.so}
+      - {name: android.hardware.media.omx@1.0,
+         to: lib64/android.hardware.media.omx@1.0.so}
+      - {name: android.hardware.media@1.0,
+         to: lib64/android.hardware.media@1.0.so}
+      - {name: android.hidl.token@1.0,
+         to: lib64/android.hidl.token@1.0.so}
+      - {name: android.hidl.token@1.0-utils,
+         to: lib64/android.hidl.token@1.0-utils.so}
+      - {name: libstagefright_aidl_bufferpool2,
+         to: lib64/libstagefright_aidl_bufferpool2.so}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/strayloaf-codec2.rc, to: etc/init/strayloaf-codec2.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.media.c2.xml, to: etc/vintf/manifest/android.hardware.media.c2.xml, label: vendor_configs_file}
+    - {from: files/media_codecs_c2.xml, to: etc/media_codecs_c2.xml, label: vendor_configs_file}
+    - {from: files/strayloaf-codec2.policy, to: etc/seccomp_policy/strayloaf-codec2.policy, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

@@ -1,0 +1,6 @@
+service strayloaf-codec2 /vendor/bin/hw/strayloaf.hardware.media.c2-service
+    class hal
+    user media
+    group mediadrm drmrpc
+    ioprio rt 4
+    task_profiles ProcessCapacityHigh
