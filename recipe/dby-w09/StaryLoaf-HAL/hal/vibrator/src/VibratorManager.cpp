@@ -8,17 +8,14 @@
 namespace aidl::android::hardware::vibrator {
 namespace {
 
-// 与管理器的单路模型不符的入口统一调用本函数：先记日志再给出精确的状态码，避免框架
-// 只看到异常码而日志里没有任何线索。
 ndk::ScopedAStatus unsupported(std::string_view feature) {
     LOG(ERROR) << "本机单路马达不支持 " << feature << "，返回 EX_UNSUPPORTED_OPERATION";
     return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
 }
 
-}  // namespace
+}
 
 ndk::ScopedAStatus VibratorManager::getCapabilities(int32_t* _aidl_return) {
-    // 单路马达，没有同步触发与会话能力。
     *_aidl_return = 0;
     return ndk::ScopedAStatus::ok();
 }
@@ -65,4 +62,4 @@ ndk::ScopedAStatus VibratorManager::clearSessions() {
     return unsupported("振动会话");
 }
 
-}  // namespace aidl::android::hardware::vibrator
+}

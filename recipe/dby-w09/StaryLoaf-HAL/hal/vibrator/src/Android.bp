@@ -1,0 +1,22 @@
+cc_binary {
+    name: "android.hardware.vibrator-service.strayloaf",
+    vendor: true,
+    relative_install_path: "hw",
+    cpp_std: "gnu++20",
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+    srcs: [
+        "Vibrator.cpp",
+        "VibratorManager.cpp",
+        "main.cpp",
+    ],
+    shared_libs: [
+        "android.hardware.vibrator-V3-ndk",
+        "libbase",
+        "libbinder_ndk",
+        "liblog",
+    ],
+}

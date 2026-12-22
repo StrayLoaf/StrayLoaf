@@ -1,0 +1,2 @@
+bin/hw/android.hardware.vibrator-service.strayloaf hal_vibrator_default_exec
+lib64/android.hardware.vibrator-V3-ndk.so vendor_file

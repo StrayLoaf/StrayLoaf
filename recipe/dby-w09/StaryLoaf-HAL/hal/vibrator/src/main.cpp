@@ -1,11 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// android.hardware.vibrator 的注册入口：IVibrator/default 与
-// IVibratorManager/default 共用同一颗马达实例，避免两个进程内对象各自持有
-// /dev/input/event* 的 fd 而互相覆盖效果。
-//
-// 服务名的 SELinux 标签由平台 plat_service_contexts 提供
-// （android.hardware.vibrator.IVibrator/default 与 IVibratorManager/default 都映射到
-// hal_vibrator_service），vendor 侧沿用平台提供的标签即可。
 #include "Vibrator.h"
 #include "VibratorManager.h"
 
@@ -19,8 +12,6 @@ using aidl::android::hardware::vibrator::VibratorManager;
 int main() {
     ABinderProcess_setThreadPoolMaxThreadCount(0);
 
-    // 没有 input 节点时服务无法完成任何操作，直接终止并在日志里写明排查方向，
-    // 避免框架获取到一个永远报错的 IVibrator。
     auto vibrator = Vibrator::create();
     if (vibrator == nullptr) {
         LOG(FATAL) << "找不到 gpio-vibrator 的 input 节点，确认 gpio-vibrator 已加载、"
@@ -38,5 +29,5 @@ int main() {
     CHECK_EQ(status, STATUS_OK) << "注册 " << managerName << " 失败";
 
     ABinderProcess_joinThreadPool();
-    return EXIT_FAILURE;  // joinThreadPool 不返回
+    return EXIT_FAILURE;
 }

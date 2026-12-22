@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: vibrator
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: 转子马达 HAL，经 evdev 的力反馈接口控制 gpio-vibrator
+interfaces:
+  - {kind: aidl, name: android.hardware.vibrator, version: 3}
+load_order: 20
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/vibrator@{generation}"
+build:
+  soong:
+    stage: device/strayloaf/dby-w09/hals/vibrator
+    modules:
+      - {name: android.hardware.vibrator-service.strayloaf,
+         to: bin/hw/android.hardware.vibrator-service.strayloaf}
+      - {name: android.hardware.vibrator-V3-ndk,
+         to: lib64/android.hardware.vibrator-V3-ndk.so}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/vibrator-default.rc, to: etc/init/vibrator-default.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.vibrator.xml, to: etc/vintf/manifest/android.hardware.vibrator.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts
