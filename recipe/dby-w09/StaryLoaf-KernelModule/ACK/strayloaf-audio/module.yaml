@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-audio
+version: "1.0"
+kind: kernel
+description: QDSP6 音频链路，含 APR 服务、AFE/ADM/ASM/PRM 组件与 SM8250 声卡
+load_order: 40
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [apr, snd-q6dsp-common, q6core, q6afe, q6afe-dai, q6afe-clocks, q6adm,
+              q6routing, q6asm, q6asm-dai, snd-q6apm, q6apm-dai, q6apm-lpass-dais,
+              q6prm, q6prm-clocks, snd-soc-sm8250]
