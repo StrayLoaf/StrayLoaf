@@ -1,0 +1,4 @@
+bin/hw/android.hardware.usb-service.strayloaf hal_usb_default_exec
+lib64/android.hardware.usb-V3-ndk.so vendor_file
+bin/hw/android.hardware.usb.gadget-service.strayloaf hal_usb_gadget_default_exec
+lib64/android.hardware.usb.gadget-V1-ndk.so vendor_file

@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: usb
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: USB 端口 HAL 与 gadget HAL
+depends: []
+interfaces:
+  - {kind: aidl, name: android.hardware.usb, version: 3}
+  - {kind: aidl, name: android.hardware.usb.gadget, version: 1}
+load_order: 50
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/usb@{generation}"
+build:
+  soong:
+    stage: device/strayloaf/dby-w09/hals/usb
+    modules:
+      - {name: android.hardware.usb-service.strayloaf,
+         to: bin/hw/android.hardware.usb-service.strayloaf}
+      - {name: android.hardware.usb.gadget-service.strayloaf,
+         to: bin/hw/android.hardware.usb.gadget-service.strayloaf}
+      - {name: android.hardware.usb-V3-ndk,
+         to: lib64/android.hardware.usb-V3-ndk.so}
+      - {name: android.hardware.usb.gadget-V1-ndk,
+         to: lib64/android.hardware.usb.gadget-V1-ndk.so}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/usb-gadget-dby-w09.rc, to: etc/init/usb-gadget-dby-w09.rc, label: vendor_configs_file}
+    - {from: files/usb-port-dby-w09.rc, to: etc/init/usb-port-dby-w09.rc, label: vendor_configs_file}
+    - {from: files/usb-gadget-hal-dby-w09.rc, to: etc/init/usb-gadget-hal-dby-w09.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.usb.xml, to: etc/vintf/manifest/android.hardware.usb.xml, label: vendor_configs_file}
+    - {from: files/android.hardware.usb.gadget.xml, to: etc/vintf/manifest/android.hardware.usb.gadget.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

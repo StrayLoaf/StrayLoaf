@@ -1,9 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// android.hardware.usb.IUsb/default 的注册入口。
-//
-// 服务名与 VINTF 片段里的 fqname 一致；SELinux 的服务标签由平台策略提供
-// （plat_service_contexts 把 android.hardware.usb.IUsb/default 映射到
-// hal_usb_service），vendor 侧只登记可执行文件的类型。
 #include "UsbPorts.h"
 
 #include <android-base/logging.h>
@@ -21,5 +16,5 @@ int main() {
     CHECK_EQ(status, STATUS_OK) << "注册 " << name << " 失败";
 
     ABinderProcess_joinThreadPool();
-    return EXIT_FAILURE;  // joinThreadPool 不返回
+    return EXIT_FAILURE;
 }

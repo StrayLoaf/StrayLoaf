@@ -1,0 +1,71 @@
+on fs
+    mkdir /config/usb_gadget 0770 root root
+    mkdir /config/usb_gadget/g1 0770 root root
+    write /config/usb_gadget/g1/idVendor 0x18D1
+    mkdir /config/usb_gadget/g1/strings/0x409 0770 root root
+    write /config/usb_gadget/g1/strings/0x409/serialnumber StrayLoaf-DBY-W09
+    write /config/usb_gadget/g1/strings/0x409/manufacturer AOSP
+    write /config/usb_gadget/g1/strings/0x409/product StrayLoaf-DBY-W09
+    mkdir /config/usb_gadget/g1/configs/b.1 0770 root root
+    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 root root
+
+    mkdir /config/usb_gadget/g1/os_desc 0770 root root
+    write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
+    write /config/usb_gadget/g1/os_desc/qw_sign MSFT100
+    symlink /config/usb_gadget/g1/configs/b.1 /config/usb_gadget/g1/os_desc/b.1
+
+    mkdir /config/usb_gadget/g1/functions/ffs.adb
+    mkdir /config/usb_gadget/g1/functions/ffs.mtp
+    mkdir /config/usb_gadget/g1/functions/ffs.ptp
+    mkdir /config/usb_gadget/g1/functions/accessory.gs2
+    mkdir /config/usb_gadget/g1/functions/midi.gs5
+    mkdir /config/usb_gadget/g1/functions/rndis.gs4
+    mkdir /config/usb_gadget/g1/functions/ncm.gs6
+    mkdir /config/usb_gadget/g1/functions/uvc.gs7
+    mkdir /config/usb_gadget/g1/functions/acm.gs8
+    mkdir /config/usb_gadget/g1/functions/gser.gs9
+    mkdir /config/usb_gadget/g1/functions/obex.gs10
+    mkdir /config/usb_gadget/g1/functions/ecm.gs11
+    mkdir /config/usb_gadget/g1/functions/geth.gs12
+    mkdir /config/usb_gadget/g1/functions/eem.gs13
+    mkdir /config/usb_gadget/g1/functions/phonet.gs14
+    mkdir /config/usb_gadget/g1/functions/mass_storage.gs15
+    mkdir /config/usb_gadget/g1/functions/uac1.gs16
+    mkdir /config/usb_gadget/g1/functions/uac1_legacy.gs17
+    mkdir /config/usb_gadget/g1/functions/uac2.gs18
+    mkdir /config/usb_gadget/g1/functions/midi2.gs19
+    mkdir /config/usb_gadget/g1/functions/hid.gs20
+    mkdir /config/usb_gadget/g1/functions/printer.gs21
+    mkdir /config/usb_gadget/g1/functions/tcm.gs22
+    mkdir /config/usb_gadget/g1/functions/Loopback.gs23
+    mkdir /config/usb_gadget/g1/functions/SourceSink.gs24
+
+    mkdir /config/usb_gadget/g1/functions/uvc.gs7/streaming/header/h
+    mkdir /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv
+    mkdir /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv/480p
+    write /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv/480p/wWidth 640
+    write /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv/480p/wHeight 480
+    write /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv/480p/dwMinBitRate 49152000
+    write /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv/480p/dwMaxBitRate 49152000
+    write /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv/480p/dwMaxVideoFrameBufferSize 614400
+    write /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv/480p/dwDefaultFrameInterval 1000000
+    write /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv/480p/dwFrameInterval 1000000
+    symlink /config/usb_gadget/g1/functions/uvc.gs7/streaming/uncompressed/yuyv /config/usb_gadget/g1/functions/uvc.gs7/streaming/header/h/yuyv
+    symlink /config/usb_gadget/g1/functions/uvc.gs7/streaming/header/h /config/usb_gadget/g1/functions/uvc.gs7/streaming/class/fs/h
+    symlink /config/usb_gadget/g1/functions/uvc.gs7/streaming/header/h /config/usb_gadget/g1/functions/uvc.gs7/streaming/class/hs/h
+    symlink /config/usb_gadget/g1/functions/uvc.gs7/streaming/header/h /config/usb_gadget/g1/functions/uvc.gs7/streaming/class/ss/h
+    mkdir /config/usb_gadget/g1/functions/uvc.gs7/control/header/h
+    symlink /config/usb_gadget/g1/functions/uvc.gs7/control/header/h /config/usb_gadget/g1/functions/uvc.gs7/control/class/fs/h
+    symlink /config/usb_gadget/g1/functions/uvc.gs7/control/header/h /config/usb_gadget/g1/functions/uvc.gs7/control/class/ss/h
+
+    mkdir /dev/usb-ffs 0775 root root
+    mkdir /dev/usb-ffs/adb 0770 shell shell
+    mount functionfs adb /dev/usb-ffs/adb uid=2000,gid=2000
+
+    mkdir /dev/usb-ffs/mtp 0770 system system
+    mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
+    mkdir /dev/usb-ffs/ptp 0770 system system
+    mount functionfs ptp /dev/usb-ffs/ptp rmode=0770,fmode=0660,uid=1024,gid=1024,no_disconnect=1
+
+on boot
+    setprop sys.usb.controller a600000.usb
