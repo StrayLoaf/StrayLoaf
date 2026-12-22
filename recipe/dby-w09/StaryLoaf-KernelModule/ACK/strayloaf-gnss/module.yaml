@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-gnss
+version: "1.0"
+kind: kernel
+description: Airoha AG3335 的供电、唤醒与控制节点驱动
+load_order: 222
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [airoha-gps-power]
