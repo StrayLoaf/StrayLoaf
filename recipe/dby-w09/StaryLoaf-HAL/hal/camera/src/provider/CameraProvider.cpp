@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// AIDL CameraProvider 实现：加载 libcamera 的 camera3 HAL 模块并枚举相机。
 
 #include "CameraProvider.h"
 
@@ -10,9 +9,9 @@
 
 #include <string>
 
-#define LOG_TAG "DbyCameraProvider"
+#define LOG_TAG "StrayLoafCameraProvider"
 
-namespace dby::camera {
+namespace strayloaf::camera {
 
 namespace {
 
@@ -22,7 +21,7 @@ ndk::ScopedAStatus fromStatus(Status status) {
                : ndk::ScopedAStatus::fromServiceSpecificError(static_cast<int32_t>(status));
 }
 
-}  // namespace
+}
 
 void CameraProvider::sCameraDeviceStatusChange(const camera_module_callbacks*,
                                                int, int) {}
@@ -147,4 +146,4 @@ ndk::ScopedAStatus CameraProvider::isConcurrentStreamCombinationSupported(
     return fromStatus(Status::OK);
 }
 
-}  // namespace dby::camera
+}

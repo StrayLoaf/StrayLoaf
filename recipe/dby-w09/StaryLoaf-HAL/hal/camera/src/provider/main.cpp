@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// vendor 侧相机 provider 服务入口，注册为 ICameraProvider/internal/0。
 
 #include <android/binder_manager.h>
 #include <android/binder_process.h>
@@ -10,14 +9,14 @@
 #include <cstdlib>
 #include <string>
 
-#define LOG_TAG "DbyCameraService"
+#define LOG_TAG "StrayLoafCameraService"
 
 int main() {
     constexpr int kThreadCount = 6;
     ABinderProcess_setThreadPoolMaxThreadCount(kThreadCount);
     ABinderProcess_startThreadPool();
 
-    auto provider = ndk::SharedRefBase::make<dby::camera::CameraProvider>();
+    auto provider = ndk::SharedRefBase::make<strayloaf::camera::CameraProvider>();
     if (provider == nullptr || provider->isInitFailed()) {
         __android_log_print(ANDROID_LOG_ERROR, LOG_TAG,
                             "camera provider init failed");
@@ -25,7 +24,7 @@ int main() {
     }
 
     const std::string service_name =
-        std::string(dby::camera::CameraProvider::descriptor) + "/internal/0";
+        std::string(strayloaf::camera::CameraProvider::descriptor) + "/internal/0";
     binder_exception_t ret =
         AServiceManager_addService(provider->asBinder().get(), service_name.c_str());
     if (ret != EX_NONE) {

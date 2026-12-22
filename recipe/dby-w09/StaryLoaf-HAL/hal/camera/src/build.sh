@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# 独立构建相机后端：先交叉编译 libcamera 与辅助库，再用 NDK 编译 AIDL
-# provider，整套构建不经过 Soong。调用方是配方里的 build.script，工作目录
-# 为铺好的 camera 单元源码树。
 set -euo pipefail
 
 TREE=$(pwd)
@@ -51,7 +47,6 @@ python3 -c 'import jinja2, ply, yaml' >/dev/null 2>&1 ||
 rm -rf "$BUILD" "$OUT"
 mkdir -p "$STAGE/include/log" "$STAGE/lib/pkgconfig" "$BUILD/lib" "$OUT"
 
-# NDK 的 liblog 只导出公开接口，AOSP 的 log/log.h 还会引用 __android_log_error_write。
 cat >"$STAGE/include/log/log.h" <<'EOF'
 #pragma once
 #include <android/log.h>

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// AIDL ICameraDevice 实现：静态元数据来自 camera3 HAL，open 时创建会话。
 
 #include "CameraDevice.h"
 
@@ -9,9 +8,9 @@
 
 #include "CameraSession.h"
 
-#define LOG_TAG "DbyCameraDevice"
+#define LOG_TAG "StrayLoafCameraDevice"
 
-namespace dby::camera {
+namespace strayloaf::camera {
 
 namespace {
 
@@ -41,7 +40,7 @@ Status statusFromErrno(int err) {
     }
 }
 
-}  // namespace
+}
 
 CameraDevice::CameraDevice(camera_module_t* module, int id)
     : module_(module), id_(id) {}
@@ -200,4 +199,4 @@ ndk::ScopedAStatus CameraDevice::getTorchStrengthLevel(int32_t* _aidl_return) {
     return fromStatus(Status::OPERATION_NOT_SUPPORTED);
 }
 
-}  // namespace dby::camera
+}

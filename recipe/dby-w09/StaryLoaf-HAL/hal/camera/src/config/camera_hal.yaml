@@ -2,6 +2,7 @@ cameras:
   "/base/soc@0/cci@ac4f000/i2c-bus@0/camera@10":
     location: back
     rotation: 270
+    flash: true
 
   "/base/soc@0/cci@ac50000/i2c-bus@0/camera@21":
     location: front

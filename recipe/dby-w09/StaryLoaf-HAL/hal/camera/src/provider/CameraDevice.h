@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 单个相机设备的 AIDL 包装：静态元数据取自 camera3 HAL 模块。
 
 #pragma once
 
@@ -16,7 +15,7 @@
 #include <memory>
 #include <mutex>
 
-namespace dby::camera {
+namespace strayloaf::camera {
 
 using ::aidl::android::hardware::camera::common::CameraResourceCost;
 using ::aidl::android::hardware::camera::common::Status;
@@ -55,4 +54,4 @@ private:
     std::shared_ptr<ICameraDeviceSession> session_;
 };
 
-}  // namespace dby::camera
+}

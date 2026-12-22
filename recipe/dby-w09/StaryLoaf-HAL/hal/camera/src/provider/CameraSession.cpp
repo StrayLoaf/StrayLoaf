@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// AIDL CameraDeviceSession 实现：请求、缓冲区、fence 与结果回调在 AIDL 与
-// camera3 HAL 之间转换。快速消息队列不启用，元数据以内联方式传递。
 
 #include "CameraSession.h"
 
@@ -28,7 +26,7 @@
 #include <set>
 #include <utility>
 
-#define LOG_TAG "DbyCameraSession"
+#define LOG_TAG "StrayLoafCameraSession"
 
 using ::aidl::android::hardware::camera::device::BufferStatus;
 using ::aidl::android::hardware::camera::device::ErrorCode;
@@ -40,7 +38,7 @@ using ::aidl::android::hardware::graphics::common::BufferUsage;
 using ::aidl::android::hardware::graphics::common::Dataspace;
 using ::aidl::android::hardware::graphics::common::PixelFormat;
 
-namespace dby::camera {
+namespace strayloaf::camera {
 
 namespace {
 
@@ -167,7 +165,7 @@ void metadataToAidl(const camera_metadata_t* metadata, CameraMetadata* out) {
     out->metadata.assign(bytes, bytes + size);
 }
 
-}  // namespace
+}
 
 CameraSession::CameraSession(
     camera3_device_t* device, const camera_metadata_t* info,
@@ -761,4 +759,4 @@ void CameraSession::sNotify(const camera3_callback_ops* cb,
     self->handleNotify(msg);
 }
 
-}  // namespace dby::camera
+}

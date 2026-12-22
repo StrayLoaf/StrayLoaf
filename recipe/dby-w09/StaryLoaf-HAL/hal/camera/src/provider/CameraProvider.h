@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Android AIDL CameraProvider 的最小实现，桥接 libcamera 的 camera3 HAL 模块。
 
 #pragma once
 
@@ -18,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace dby::camera {
+namespace strayloaf::camera {
 
 using ::aidl::android::hardware::camera::common::Status;
 using ::aidl::android::hardware::camera::common::VendorTagSection;
@@ -28,7 +27,6 @@ using ::aidl::android::hardware::camera::provider::CameraIdAndStreamCombination;
 using ::aidl::android::hardware::camera::provider::ConcurrentCameraIdCombination;
 using ::aidl::android::hardware::camera::provider::ICameraProviderCallback;
 
-// 相机名格式沿用 AIDL 约定，类型固定为 internal，编号即 camera3 模块里的 id。
 constexpr char kDeviceNamePrefix[] = "device@1.0/internal/";
 
 class CameraProvider final : public BnCameraProvider {
@@ -71,4 +69,4 @@ private:
                                        const char* camera_id, int new_status);
 };
 
-}  // namespace dby::camera
+}

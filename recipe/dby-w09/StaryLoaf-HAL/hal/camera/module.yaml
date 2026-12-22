@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: camera
+version: "1.0"
+kind: hal
+generations: ["36", "37"]
+description: libcamera 0.8.0 与 AIDL CameraProvider V1 后端
+depends: []
+interfaces:
+  - {kind: aidl, name: android.hardware.camera.provider, version: 1}
+load_order: 90
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/camera@{generation}"
+build:
+  script: src/build.sh
+  outputs:
+    - {from: out, to: .}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/camera.rc, to: etc/init/camera.rc, label: vendor_configs_file}
+    - {from: files/android.hardware.camera.provider.xml, to: etc/vintf/manifest/android.hardware.camera.provider.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

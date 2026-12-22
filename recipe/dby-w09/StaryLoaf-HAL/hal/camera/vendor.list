@@ -1,0 +1,8 @@
+bin/hw/android.hardware.camera.provider-V1-service hal_camera_default_exec
+lib64/hw/camera.default.so vendor_file
+lib64/libcamera.so vendor_file
+lib64/libcamera-base.so vendor_file
+lib64/libc++_shared.so vendor_file
+lib64/libcamera/ipa/ipa_softisp.so vendor_file
+etc/camera/libcamera/camera_hal.yaml vendor_configs_file
+etc/camera/libcamera/ipa/softisp/uncalibrated.yaml vendor_configs_file

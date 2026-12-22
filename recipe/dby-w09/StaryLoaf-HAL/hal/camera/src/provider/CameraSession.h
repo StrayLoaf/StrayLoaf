@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// AIDL ICameraDeviceSession 实现：把 AIDL 请求、缓冲区与回调桥接到 libcamera
-// 的 camera3 HAL 模块，提供预览、JPEG 拍摄与 RAW 输出通路。
 
 #pragma once
 
@@ -28,7 +26,7 @@
 #include <string>
 #include <vector>
 
-namespace dby::camera {
+namespace strayloaf::camera {
 
 using ::aidl::android::hardware::camera::common::Status;
 using ::aidl::android::hardware::camera::device::BnCameraDeviceSession;
@@ -134,4 +132,4 @@ private:
     std::map<int32_t, std::map<uint64_t, buffer_handle_t>> buffers_;
 };
 
-}  // namespace dby::camera
+}
