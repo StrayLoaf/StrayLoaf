@@ -1,0 +1,10 @@
+
+service vendor.power-default /vendor/bin/hw/android.hardware.power-service.strayloaf
+    class hal
+    user root
+    group system
+
+service vendor.power.stats-default /vendor/bin/hw/android.hardware.power.stats-service.example
+    class hal
+    user system
+    group system

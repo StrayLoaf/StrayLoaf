@@ -1,0 +1,29 @@
+
+/dev/fastrpc-sdsp	0660	system	system
+/dev/fastrpc-adsp	0660	system	system
+/dev/fastrpc-cdsp	0660	system	system
+/dev/fastrpc-cdsp-secure	0660	system	system
+
+/dev/msm_npu	0660	system	system
+
+/sys/class/backlight/*	brightness	0660	system	graphics
+
+/dev/rfkill	0660	bluetooth	bluetooth
+
+/dev/i2c-3	0660	root	audio
+
+/sys/class/leds/multicolor:status	brightness	0660	system	system
+/sys/class/leds/multicolor:status	multi_intensity	0660	system	system
+/sys/class/leds/multicolor:status	trigger	0660	system	system
+/sys/class/leds/multicolor:status	delay_on	0660	system	system
+/sys/class/leds/multicolor:status	delay_off	0660	system	system
+
+/dev/video*	0660	media	media
+
+/dev/media*	0660	media	media
+/dev/v4l-subdev*	0660	media	media
+
+/dev/airoha_gps	0660	gps	system
+/dev/ttyHS1	0660	gps	system
+
+/dev/qseecom	0660	root	system
