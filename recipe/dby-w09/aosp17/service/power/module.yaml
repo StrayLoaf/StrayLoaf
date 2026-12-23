@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: power
+version: "1.0"
+kind: hal
+description: 双击唤醒手势的 Power HAL 桥接
+depends: []
+load_order: 100
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/power"
+build:
+  script: src/build.sh
+  outputs:
+    - {from: out/bin/hw/android.hardware.power-service.strayloaf,
+       to: bin/hw/android.hardware.power-service.strayloaf}
+vendor:
+  lists: [vendor.list]
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

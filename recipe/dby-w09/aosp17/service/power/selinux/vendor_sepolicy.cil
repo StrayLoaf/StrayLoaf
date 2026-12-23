@@ -1,0 +1,2 @@
+(allow hal_power_default sysfs (dir (search open read getattr)))
+(allow hal_power_default sysfs (file (open read write getattr map)))
