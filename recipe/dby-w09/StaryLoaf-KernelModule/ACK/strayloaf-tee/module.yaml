@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-tee
+version: "1.0"
+kind: kernel
+description: QSEECOM 通道字符设备，提供监听者、TZ 日志与 PRNG 时钟 ioctl
+load_order: 10
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [qcom_qseecom_dev]
