@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 开机与升级后拉起配件服务：只有已存在已知配件绑定时才启动前台服务。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;

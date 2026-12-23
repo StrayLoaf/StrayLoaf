@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 应用配置持久化：接入提示开关与压力曲线预设选择。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 import android.content.Context;
 import android.content.SharedPreferences;

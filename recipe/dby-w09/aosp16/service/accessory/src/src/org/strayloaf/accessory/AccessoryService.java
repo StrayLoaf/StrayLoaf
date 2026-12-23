@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 配件前台服务：监听蓝牙状态与绑定变化，为已绑定的笔和键盘维护辅助 GATT 连接。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -27,7 +26,7 @@ import java.util.Map;
 import java.util.Set;
 
 public class AccessoryService extends Service implements GattConnection.Listener {
-    static final String ACTION_RECONNECT = "org.strayloaf.dby.accessory.RECONNECT";
+    static final String ACTION_RECONNECT = "org.strayloaf.accessory.RECONNECT";
     static final String EXTRA_ADDRESS = "address";
 
     private static final String TAG = "StrayAccessoryService";
@@ -93,8 +92,6 @@ public class AccessoryService extends Service implements GattConnection.Listener
         filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
-        // 蓝牙广播由 com.android.bluetooth 进程发出，过滤动作受蓝牙权限保护，
-        // 动态接收方须使用 EXPORTED 才能收到系统蓝牙进程发出的广播。
         registerReceiver(bluetoothReceiver, filter, Context.RECEIVER_EXPORTED);
         receiverRegistered = true;
         refreshDevices();

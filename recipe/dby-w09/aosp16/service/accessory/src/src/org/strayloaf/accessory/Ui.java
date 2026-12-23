@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 界面通用部件：dp 换算、主题颜色与卡片样式，两个 Activity 共用。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 import android.content.Context;
 import android.graphics.Color;

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 配件识别与蓝牙 UUID 常量：名称归类、广播摘要与标准 16 位 UUID 匹配。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 import android.bluetooth.le.ScanRecord;
 import android.os.ParcelUuid;
@@ -12,14 +11,12 @@ import java.util.Map;
 import java.util.UUID;
 
 final class AccessoryCatalog {
-    // 标准 Bluetooth Base UUID 的低位固定部分，16 位短号位于高位字的最高 16 位。
     private static final long BASE_UUID_LSB = 0x800000805f9b34fbL;
 
     static final UUID BATTERY_SERVICE = shortUuid(0x180f);
     static final UUID BATTERY_LEVEL = shortUuid(0x2a19);
     static final UUID CCCD = shortUuid(0x2902);
     static final int VENDOR_KEEPALIVE_SHORT = 0xfe42;
-    // 笔的厂商 GATT 树使用私有基 UUID：服务 fe40、写特征 fe41、通知特征 fe42。
     static final UUID VENDOR_SERVICE =
             UUID.fromString("0000fe40-cc7a-482a-984a-7f2ed5b3e512");
     static final UUID VENDOR_WRITE =
@@ -27,7 +24,6 @@ final class AccessoryCatalog {
     static final UUID VENDOR_KEEPALIVE =
             UUID.fromString("0000fe42-cc7a-482a-984a-7f2ed5b3e512");
 
-    // 笔连接后向 fe41 写入的三帧 HPP 能力协商序列，字节内容来自笔连接抓包。
     static final byte[][] PEN_HANDSHAKE = {
         {0x2d, 0x06, 0x01, 0x01, 0x01},
         {0x53, 0x0f, (byte) 0xfe, 0x01, (byte) 0xfe, 0x01, (byte) 0xf1,

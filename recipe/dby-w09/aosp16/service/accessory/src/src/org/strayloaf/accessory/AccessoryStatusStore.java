@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 进程内共享的配件状态表：服务写入，界面订阅刷新。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;

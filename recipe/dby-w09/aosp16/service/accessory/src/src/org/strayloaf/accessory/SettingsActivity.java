@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 配件设置页：接入提示开关、压力曲线预设与键盘映射骨架。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 import android.app.Activity;
 import android.app.AlertDialog;

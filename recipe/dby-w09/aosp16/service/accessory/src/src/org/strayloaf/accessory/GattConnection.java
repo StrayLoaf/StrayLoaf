@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 单个已绑定配件的辅助 GATT 连接：枚举服务、订阅电量与厂商保活特征，断线后自动重建。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
@@ -524,8 +523,6 @@ final class GattConnection {
         }
     }
 
-    // 笔若没有标准 0x180F 服务，厂商通知的解析在此处集中处理。
-    // 目前只保留标准电量通道，抓到厂商电量报文后再补充字节布局。
     private int decodeVendorBattery(byte[] value) {
         return -1;
     }

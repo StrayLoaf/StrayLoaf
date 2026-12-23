@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 单个配件的界面快照：连接状态、电量与 GATT 枚举结果。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 final class AccessoryStatus {
     final String address;

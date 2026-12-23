@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 配件主界面：已有配件的连接与电量状态，BLE 扫描发现，调用系统配对流程。
 
-package org.strayloaf.dby.accessory;
+package org.strayloaf.accessory;
 
 import android.Manifest;
 import android.app.Activity;
@@ -148,7 +147,6 @@ public class MainActivity extends Activity {
         super.onStart();
         AccessoryStatusStore.addListener(statusListener);
         AccessoryService.start(this);
-        // 蓝牙广播由 com.android.bluetooth 进程发出，动态接收方须声明 EXPORTED。
         IntentFilter filter = new IntentFilter();
         filter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
         filter.addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED);
