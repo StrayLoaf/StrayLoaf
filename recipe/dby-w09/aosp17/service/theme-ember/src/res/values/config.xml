@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<resources>
+    <string name="theme_name">StrayLoaf 余烬</string>
+    <color name="accent_device_default_light">#B8541B</color>
+    <color name="accent_device_default_dark">#FFB68E</color>
+    <color name="accent_primary_device_default">#FFB68E</color>
+    <color name="accent_primary_variant_light_device_default">#B8541B</color>
+    <color name="accent_primary_variant_dark_device_default">#FF9A5C</color>
+</resources>

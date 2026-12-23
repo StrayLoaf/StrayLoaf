@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: theme-ember
+version: "1.0"
+kind: overlay
+description: 余烬橙主题覆盖包
+depends: []
+load_order: 171
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/theme-ember"
+build:
+  apk:
+    to: overlay/StrayLoafThemeEmber.apk
+vendor:
+  lists: [vendor.list]
