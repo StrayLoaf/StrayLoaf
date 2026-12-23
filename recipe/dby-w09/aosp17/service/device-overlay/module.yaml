@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: device-overlay
+version: "1.0"
+kind: overlay
+description: 通知灯、充电灯颜色、自动时区与电源键双击手势的设备侧框架配置覆盖包
+depends: []
+load_order: 150
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/device-overlay"
+build:
+  apk:
+    to: overlay/StrayLoafDeviceConfig.apk
+vendor:
+  lists: [vendor.list]
