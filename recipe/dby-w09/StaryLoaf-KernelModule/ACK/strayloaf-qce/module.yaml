@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-qce
+version: "1.0"
+kind: kernel
+description: Qualcomm QCE 硬件加解密驱动，含 AES、3DES、SHA 与 AEAD
+load_order: 154
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [qcrypto]
