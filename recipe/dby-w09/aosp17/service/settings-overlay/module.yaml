@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: settings-overlay
+version: "1.0"
+kind: overlay
+description: 设置应用的平滑刷新率资源覆盖包
+depends: []
+load_order: 160
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/settings-overlay"
+build:
+  apk:
+    to: overlay/StrayLoafSettings.apk
+vendor:
+  lists: [vendor.list]
