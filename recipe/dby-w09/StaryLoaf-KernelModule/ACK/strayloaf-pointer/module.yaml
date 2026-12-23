@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-pointer
+version: "1.0"
+kind: kernel
+description: 触摸与手写笔驱动组，含 Novatek N9Z 触摸与 HPP3.0 手写笔 HID 桥
+load_order: 216
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [novatek-n9z, hpp-hid-pencil]
