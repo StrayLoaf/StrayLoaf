@@ -1,8 +1,0 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
-# gnss：Airoha AG3335 的 AIDL V6 GNSS HAL。可执行文件读 /dev/airoha_gps 与
-# /dev/ttyHS1，直接发送 $PAIR 命令并解析 NMEA。rc、VINTF 片段与权限清单由
-# 配方目录提供；AIDL 接口库不是 LLNDK，必须随本单元落进 /vendor/lib64。
-#
-# 三列与 vendor-hal.list 一致：镜像内路径、SELinux 标签、导入来源根。
-bin/hw/android.hardware.gnss-service.dby	hal_gnss_default_exec	gnss-root
-lib64/android.hardware.gnss-V6-ndk.so	vendor_file	gnss-root

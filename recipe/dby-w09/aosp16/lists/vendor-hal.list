@@ -1,0 +1,89 @@
+lib64/android.hardware.security.keymint-V1-ndk.so	vendor_file
+lib64/android.hardware.security.secureclock-V1-ndk.so	vendor_file
+lib64/libbase.so	same_process_hal_file	gsi-runtime
+lib64/libc++.so	same_process_hal_file	gsi-runtime
+lib64/libcrypto.so	vendor_file
+lib64/libcutils.so	same_process_hal_file
+lib64/libhardware.so	same_process_hal_file
+lib64/libhidlbase.so	same_process_hal_file
+lib64/libutils.so	same_process_hal_file
+lib64/libz.so	same_process_hal_file
+bin/hw/android.hardware.audio.service	hal_audio_default_exec
+etc/init/android.hardware.audio.service.rc	vendor_configs_file
+etc/vintf/manifest/android.hardware.audio@7.1-impl.ranchu.xml	vendor_configs_file
+lib64/hw/android.hardware.audio@7.1-impl.ranchu.so	vendor_file
+lib64/hw/android.hardware.audio.legacy@7.1-impl.ranchu.so	vendor_file
+lib64/hw/android.hardware.audio.effect@7.0-impl.so	vendor_file
+lib64/hw/audio.r_submix.default.so	vendor_file
+lib64/hw/audio.bluetooth.default.so	vendor_file
+lib64/android.hardware.audio.common-V4-ndk.so	vendor_file
+lib64/android.hardware.audio.common-util.so	vendor_file
+lib64/android.hardware.audio.common@5.0.so	vendor_file
+lib64/android.hardware.audio.common@7.0-enums.so	vendor_file
+lib64/android.hardware.audio.common@7.0-util.so	vendor_file
+lib64/android.hardware.audio.common@7.0.so	vendor_file
+lib64/android.hardware.audio.common@7.1-enums.so	vendor_file
+lib64/android.hardware.audio.common@7.1-util.so	vendor_file
+lib64/android.hardware.audio.effect@7.0-util.so	vendor_file
+lib64/android.hardware.audio.effect@7.0.so	vendor_file
+lib64/android.hardware.audio@7.0-util.so	vendor_file
+lib64/android.hardware.audio@7.0.so	vendor_file
+lib64/android.hardware.audio@7.1-util.so	vendor_file
+lib64/android.hardware.audio@7.1.so	vendor_file
+lib64/android.hardware.bluetooth.audio-V5-ndk.so	vendor_file
+lib64/android.hardware.bluetooth.audio@2.0.so	vendor_file
+lib64/android.hardware.bluetooth.audio@2.1.so	vendor_file
+lib64/android.hardware.common-V2-ndk.so	same_process_hal_file
+lib64/android.hardware.common.fmq-V1-ndk.so	same_process_hal_file
+lib64/android.hidl.memory.token@1.0.so	vendor_file
+lib64/android.hidl.memory@1.0.so	vendor_file
+lib64/android.hidl.safe_union@1.0.so	vendor_file
+lib64/android.media.audio.common.types-V4-ndk.so	vendor_file
+lib64/libaconfig_storage_read_api_cc.so	vendor_file
+lib64/libaudioutils.so	vendor_file
+lib64/libbluetooth_audio_session.so	vendor_file
+lib64/libclang_rt.ubsan_standalone-aarch64-android.so	vendor_file
+lib64/libeffects.so	vendor_file
+lib64/libeffectsconfig.so	vendor_file
+lib64/libflatbuffers-cpp.so	vendor_file
+lib64/libfmq.so	vendor_file	media@36-root
+lib64/libhidlmemory.so	vendor_file
+lib64/libmedia_helper.so	vendor_file
+lib64/libmediautils_vendor.so	vendor_file
+lib64/libmemunreachable.so	vendor_file
+lib64/libnbaio_mono.so	vendor_file
+lib64/libprocessgroup.so	vendor_file
+lib64/libspeexresampler.so	vendor_file
+lib64/libtinyalsav2.so	vendor_file
+lib64/libtinyxml2.so	vendor_file
+lib64/libxml2.so	vendor_file
+lib64/server_configurable_flags.so	vendor_file
+lib64/libbinder.so	vendor_file
+bin/hw/android.hardware.power-service.example	hal_power_default_exec	power-apex
+bin/hw/android.hardware.power.stats-service.example	hal_power_stats_default_exec	power-apex
+lib64/android.hardware.power-V6-ndk.so	vendor_file	power-apex
+lib64/android.hardware.power.stats-V2-ndk.so	vendor_file	power-apex
+bin/hw/android.hardware.wifi-service	hal_wifi_default_exec
+bin/hw/wpa_supplicant	hal_wifi_supplicant_default_exec
+etc/init/android.hardware.wifi-service.rc	vendor_configs_file
+etc/vintf/manifest/android.hardware.wifi-service.xml	vendor_configs_file
+etc/vintf/manifest/android.hardware.wifi.supplicant.xml	vendor_configs_file
+etc/wifi/wpa_supplicant.conf	vendor_configs_file
+lib64/libwifi-hal.so	vendor_file
+lib64/libwifi-system-iface.so	vendor_file
+lib64/libnl.so	vendor_file
+lib64/libkeystore-engine-wifi-hidl.so	vendor_file
+lib64/android.hardware.wifi-V3-ndk.so	vendor_file
+lib64/android.hardware.wifi.common-V2-ndk.so	vendor_file
+lib64/android.hardware.wifi.supplicant-V4-ndk.so	vendor_file
+lib64/libssl.so	vendor_file
+lib64/android.system.keystore2-V1-ndk.so	vendor_file
+bin/hw/android.hardware.bluetooth-service.default	hal_bluetooth_default_exec	bluetooth-root
+etc/init/bluetooth-service-default.rc	vendor_configs_file	bluetooth-root
+etc/vintf/manifest/bluetooth-service-default.xml	vendor_configs_file	bluetooth-root
+lib64/android.hardware.bluetooth-V1-ndk.so	vendor_file	bluetooth-root
+bin/toolbox	vendor_toolbox_exec	aosp16-toolbox
+etc/aconfig/flag.info	vendor_configs_file
+etc/aconfig/flag.map	vendor_configs_file
+etc/aconfig/flag.val	vendor_configs_file
+etc/aconfig/package.map	vendor_configs_file

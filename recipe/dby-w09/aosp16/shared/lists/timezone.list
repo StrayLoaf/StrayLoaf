@@ -1,7 +1,0 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
-# timezone：定位时区 provider（android.service.timezone.TimeZoneProviderService）。
-# 普通系统应用 APK，源码在 shared/apps/timezone；/vendor/app 下的文件使用平台的
-# vendor_app_file 标签，PackageManager 扫描与 app 进程读取都有现成许可。
-app/	vendor_app_file	timezone-root
-app/StrayLoafTimeZone/	vendor_app_file	timezone-root
-app/StrayLoafTimeZone/StrayLoafTimeZone.apk	vendor_app_file	timezone-root
