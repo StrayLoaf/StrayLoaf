@@ -1,13 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-    定位时区 provider（android.service.timezone.TimeZoneProviderService）。
-    包签名使用 AOSP 平台测试密钥，与 GSI 的 framework-res 相同；
-    INSTALL_LOCATION_TIME_ZONE_PROVIDER_SERVICE 为 signature|privileged，
-    签名匹配即可获授。ACCESS_*_LOCATION 由 /vendor/etc/default-permissions 的
-    例外表在首次启动时授予，后台定位用于系统绑定期间读取单次定位。
--->
+
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.strayloaf.dby.timezone"
+    package="org.strayloaf.timezone"
     android:versionCode="1"
     android:versionName="1.0">
     <uses-sdk android:minSdkVersion="36" android:targetSdkVersion="36" />

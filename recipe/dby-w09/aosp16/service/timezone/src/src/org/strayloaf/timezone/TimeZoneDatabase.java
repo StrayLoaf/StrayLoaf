@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 离线时区边界数据库：按经纬度在紧凑的多边形表里查找 TZDB 时区 ID。
 
-package org.strayloaf.dby.timezone;
+package org.strayloaf.timezone;
 
 import android.content.Context;
 
@@ -14,7 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class TimeZoneDatabase {
-    private static final int MAGIC = 0x5a544c53;  // "SLTZ" 小端
+    private static final int MAGIC = 0x5a544c53;
     private static final int VERSION = 1;
     private static final int SCALE = 1_000_000;
 

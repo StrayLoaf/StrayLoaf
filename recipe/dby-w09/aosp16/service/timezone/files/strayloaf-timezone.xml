@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 定位时区 provider 需要后台读取单次 GPS 定位，首次启动时授予三项定位权限。 -->
+
 <exceptions>
-    <exception package="org.strayloaf.dby.timezone">
+    <exception package="org.strayloaf.timezone">
         <permission name="android.permission.ACCESS_FINE_LOCATION" fixed="false" />
         <permission name="android.permission.ACCESS_COARSE_LOCATION" fixed="false" />
         <permission name="android.permission.ACCESS_BACKGROUND_LOCATION" fixed="false" />

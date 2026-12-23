@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 定位时区 provider：周期性做一次单次 GPS 定位，按离线边界表上报时区建议。
 
-package org.strayloaf.dby.timezone;
+package org.strayloaf.timezone;
 
 import android.Manifest;
 import android.content.pm.PackageManager;
@@ -21,11 +20,9 @@ import java.util.Collections;
 
 public final class TimeZoneProvider extends TimeZoneProviderService {
     private static final String TAG = "StrayLoafTz";
-    // 时区只在跨区移动之后变化，周期定位控制在半小时一次，避免 GNSS HAL 常驻耗电。
     private static final long CYCLE_INTERVAL_MILLIS = 30 * 60 * 1000L;
     private static final long FIX_TIMEOUT_MILLIS = 2 * 60 * 1000L;
     private static final long LAST_KNOWN_MAX_AGE_NANOS = 10 * 60 * 1_000_000_000L;
-    // 权限由 init 在 sys.boot_completed 授予，provider 启动早于它，短间隔重试到权限就位。
     private static final long PERMISSION_RETRY_MILLIS = 5_000L;
     private static final int PERMISSION_RETRY_LIMIT = 12;
 
