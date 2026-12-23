@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 全部设置页：画幅、延时、水平参考、动态照片与 JPEG 质量。
 
 package org.strayloaf.camera;
 

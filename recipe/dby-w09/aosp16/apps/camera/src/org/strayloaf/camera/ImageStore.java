@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 照片目录、JPEG 方向处理、画幅裁剪与缩放裁剪。
 
 package org.strayloaf.camera;
 
@@ -127,7 +126,6 @@ final class ImageStore {
                     ExifInterface.ORIENTATION_NORMAL);
             bitmap = orient(bitmap, orientation);
         } catch (IOException ignored) {
-            // 缺少 EXIF 时按正常方向显示
         }
         return bitmap;
     }

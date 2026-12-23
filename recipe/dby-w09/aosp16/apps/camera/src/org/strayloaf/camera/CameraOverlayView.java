@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 取景覆盖层：焦点反馈、水平参考线与快门倒计时。
 
 package org.strayloaf.camera;
 

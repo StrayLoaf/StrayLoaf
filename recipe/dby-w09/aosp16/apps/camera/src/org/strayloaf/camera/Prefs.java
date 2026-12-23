@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 相机应用共享偏好与常量。
 
 package org.strayloaf.camera;
 

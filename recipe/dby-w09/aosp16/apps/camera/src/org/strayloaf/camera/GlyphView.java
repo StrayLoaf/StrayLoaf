@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 只绘制图标的静态视图，用于设置行与提示。
 
 package org.strayloaf.camera;
 

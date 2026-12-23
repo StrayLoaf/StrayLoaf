@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 取景框与底栏之间的缩放滑杆，数值仅在手势期间显示。
 
 package org.strayloaf.camera;
 

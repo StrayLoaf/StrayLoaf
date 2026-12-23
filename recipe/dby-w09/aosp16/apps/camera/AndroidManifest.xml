@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!--
-    StrayLoaf 相机调试应用。平台签名，通过 Camera2 使用自编相机后端；
-    无启动图标资源，界面全部由源码绘制。
--->
+
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.strayloaf.camera"
     android:versionCode="1"

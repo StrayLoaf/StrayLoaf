@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 相册：网格缩略图与全屏查看、删除。
 
 package org.strayloaf.camera;
 

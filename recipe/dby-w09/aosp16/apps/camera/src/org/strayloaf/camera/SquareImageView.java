@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 方形缩略图单元，用于相册网格。
 
 package org.strayloaf.camera;
 

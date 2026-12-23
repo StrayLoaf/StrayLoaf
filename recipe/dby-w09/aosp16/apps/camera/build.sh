@@ -1,9 +1,5 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# 编译相机调试应用 APK。使用宿主 JDK、Android SDK 的 d8、aapt2、
-# zipalign 与 apksigner，android.jar 取 AOSP 的 system SDK，签名沿用
-# AOSP 平台测试密钥。
 set -euo pipefail
 export TZ=UTC
 
@@ -38,7 +34,6 @@ aapt2 link -o "$WORK/unsigned.apk" \
     --manifest AndroidManifest.xml \
     -I "$SYSTEM_JAR"
 
-# APK 内条目的时间戳固定，重复构建得到相同字节
 touch -d '1980-01-01 00:00:00 UTC' "$WORK/dex/classes.dex"
 zip -q -j -X "$WORK/unsigned.apk" "$WORK/dex/classes.dex"
 zipalign -f 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"

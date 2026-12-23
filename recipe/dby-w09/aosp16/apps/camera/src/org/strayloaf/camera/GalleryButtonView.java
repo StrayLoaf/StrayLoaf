@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 左下角相册入口：显示最新照片缩略图，没有照片时绘制相册图标。
 
 package org.strayloaf.camera;
 

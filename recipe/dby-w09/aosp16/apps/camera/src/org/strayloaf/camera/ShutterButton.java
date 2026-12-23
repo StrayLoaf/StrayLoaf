@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 底部中央快门按钮：外环加内圆，按下时内圆缩小。
 
 package org.strayloaf.camera;
 

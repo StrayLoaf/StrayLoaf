@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 线条图标统一用 Canvas 绘制，避免引入资源与图标依赖。
 
 package org.strayloaf.camera;
 

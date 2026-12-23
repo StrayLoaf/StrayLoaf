@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 透明底的图标按钮，按下时显示轻微圆形反馈。
 
 package org.strayloaf.camera;
 

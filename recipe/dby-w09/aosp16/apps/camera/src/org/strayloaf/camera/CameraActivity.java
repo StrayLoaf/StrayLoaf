@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 相机主页：全幅取景、快门与切换、缩放、顶栏入口、快捷设置抽屉与 Camera2 控制。
 
 package org.strayloaf.camera;
 
