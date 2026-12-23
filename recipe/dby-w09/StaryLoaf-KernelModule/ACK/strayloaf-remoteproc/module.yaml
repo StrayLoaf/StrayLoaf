@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-remoteproc
+version: "1.0"
+kind: kernel
+description: 远端处理器与 PIL 加载，含 qcom_common、qcom_pil_info、qcom_q6v5、mdt_loader 与 qcom_q6v5_pas
+load_order: 35
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [qcom_common, qcom_pil_info, qcom_q6v5, qcom_q6v5_pas, mdt_loader]
