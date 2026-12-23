@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-socinfo
+version: "1.0"
+kind: kernel
+description: Qualcomm SoC 信息驱动，导出平台属性到 soc0
+load_order: 5
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [socinfo]
