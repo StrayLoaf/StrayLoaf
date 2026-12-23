@@ -1,0 +1,40 @@
+
+/(vendor|system/vendor)/bin/hw/android\.hardware\.power-service\.example	u:object_r:hal_power_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.power\.stats-service\.example	u:object_r:hal_power_stats_default_exec:s0
+
+/(vendor|system/vendor)/bin/hw/android\.hardware\.composer\.hwc3-service\.drm	u:object_r:hal_graphics_composer_default_exec:s0
+/(vendor|system/vendor)/bin/hw/android\.hardware\.graphics\.allocator-service\.minigbm	u:object_r:hal_graphics_allocator_default_exec:s0
+
+/(vendor|system/vendor)/lib64/hw/vulkan\.pastel\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/hw/mapper\.minigbm\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libminigbm_gralloc\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libdrm\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libdmabufheap\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libgralloctypes\.so		u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libhardware\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libhidlbase\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libbase\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libcutils\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libutils\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/libc\+\+\.so			u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/android\.hardware\.common-V2-ndk\.so	u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/android\.hardware\.common\.fmq-V1-ndk\.so	u:object_r:same_process_hal_file:s0
+/(vendor|system/vendor)/lib64/android\.hardware\.graphics\.[^/]+\.so	u:object_r:same_process_hal_file:s0
+
+/dev/dri		u:object_r:gpu_device:s0
+/dev/dri/card0		u:object_r:gpu_device:s0
+/dev/dri/renderD128	u:object_r:gpu_device:s0
+
+/(vendor|system/vendor)/firmware(/.*)?	u:object_r:vendor_firmware_file:s0
+
+/(vendor|system/vendor)/bin/hw/android\.hardware\.wifi-service	u:object_r:hal_wifi_default_exec:s0
+/(vendor|system/vendor)/bin/hw/wpa_supplicant	u:object_r:hal_wifi_supplicant_default_exec:s0
+
+/data/vendor/wifi(/.*)?		u:object_r:wpa_data_file:s0
+
+/(vendor|system/vendor)/bin/hw/android\.hardware\.bluetooth-service\.default	u:object_r:hal_bluetooth_default_exec:s0
+/dev/rfkill	u:object_r:strayloaf_rfkill_device:s0
+
+/dev/msm_npu	u:object_r:strayloaf_npu_device:s0
+
+/(vendor|system/vendor)/overlay(/.*)?	u:object_r:vendor_overlay_file:s0
