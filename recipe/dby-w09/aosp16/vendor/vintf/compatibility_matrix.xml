@@ -1,0 +1,5 @@
+<compatibility-matrix version="9.0" type="device">
+    <system-sdk>
+        <version>36</version>
+    </system-sdk>
+</compatibility-matrix>

@@ -1,9 +1,0 @@
-<!--
-    定位能力清单。GSI 的 system 分区不带 vendor 侧的这份文件，缺它时
-    PackageManager 看不到定位特性，LocationManager 的服务都会按特性关闭；
-    内容与 AOSP frameworks/native/data/etc/android.hardware.location.gps.xml 一致。
--->
-<permissions>
-    <feature name="android.hardware.location" />
-    <feature name="android.hardware.location.gps" />
-</permissions>
