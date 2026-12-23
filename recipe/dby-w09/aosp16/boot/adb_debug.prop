@@ -10,3 +10,5 @@ ro.debuggable=1
 
 # Introduce this property to indicate that init has loaded adb_debug.prop
 ro.force.debuggable=1
+
+ro.logd.auditd=false
