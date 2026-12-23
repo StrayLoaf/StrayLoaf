@@ -1,0 +1,5 @@
+0001-button-gpio-reapply-pinctrl.patch
+0002-qcom-pmic-gpio-support-bias.patch
+0003-button-kbd-initial-state.patch
+0004-fastboot-report-host-command.patch
+0005-fastboot-add-bootmenu-wait.patch

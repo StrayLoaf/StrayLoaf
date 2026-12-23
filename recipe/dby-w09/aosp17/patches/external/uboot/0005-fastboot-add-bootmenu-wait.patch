@@ -1,0 +1,352 @@
+--- a/cmd/fastboot.c
++++ b/cmd/fastboot.c
+@@ -59,7 +59,8 @@
+ #endif
+ 
+ static int do_fastboot_usb(int argc, char *const argv[],
+-			   uintptr_t buf_addr, size_t buf_size)
++			   uintptr_t buf_addr, size_t buf_size,
++			   int menu_delay)
+ {
+ 	int controller_index;
+ 	char *usb_controller;
+@@ -100,6 +101,36 @@
+ 		goto exit;
+ 	}
+ 
++	/*
++	 * -m 给出的等待窗口：先由菜单接管控制台与按键，同时轮询 gadget。
++	 * 主机发来命令就转入下面的服务循环；倒计时到期或选中菜单项就执行
++	 * 对应命令，失败返回时菜单重新显示。gadget 在 bootm 期间保持注册，
++	 * 避免引导失败后重新枚举 USB。
++	 */
++	if (IS_ENABLED(CONFIG_FASTBOOT_MENU) && menu_delay >= 0) {
++		fastboot_host_seen_clear();
++
++		for (;;) {
++			int choice = fastboot_menu_wait(udc, menu_delay);
++
++			if (choice == FASTBOOT_MENU_HOST)
++				break;
++			if (choice == FASTBOOT_MENU_EXIT) {
++				ret = CMD_RET_SUCCESS;
++				goto exit;
++			}
++
++			choice = fastboot_menu_run(choice);
++			if (choice == FASTBOOT_MENU_EXIT) {
++				ret = CMD_RET_SUCCESS;
++				goto exit;
++			}
++
++			/* 命令返回说明没引导起来，停在菜单里让人选。 */
++			menu_delay = -1;
++		}
++	}
++
+ 	while (1) {
+ 		if (g_dnl_detach())
+ 			break;
+@@ -131,6 +162,7 @@
+ {
+ 	uintptr_t buf_addr = (uintptr_t)NULL;
+ 	size_t buf_size = 0;
++	int menu_delay = -1;
+ 
+ 	if (argc < 2)
+ 		return CMD_RET_USAGE;
+@@ -153,6 +185,14 @@
+ 				buf_size = hextoul(*++argv, NULL);
+ 				goto NXTARG;
+ 
++			case 'm':
++				if (!IS_ENABLED(CONFIG_FASTBOOT_MENU))
++					return CMD_RET_USAGE;
++				if (--argc <= 0)
++					return CMD_RET_USAGE;
++				menu_delay = (int)simple_strtoul(*++argv, NULL, 10);
++				goto NXTARG;
++
+ 			default:
+ 				return CMD_RET_USAGE;
+ 			}
+@@ -180,15 +220,16 @@
+ 		argc--;
+ 	}
+ 
+-	return do_fastboot_usb(argc, argv, buf_addr, buf_size);
++	return do_fastboot_usb(argc, argv, buf_addr, buf_size, menu_delay);
+ }
+ 
+ U_BOOT_CMD(
+ 	fastboot, CONFIG_SYS_MAXARGS, 1, do_fastboot,
+ 	"run as a fastboot usb or udp device",
+-	"[-l addr] [-s size] usb <controller> | udp\n"
++	"[-l addr] [-s size] [-m secs] usb <controller> | udp\n"
+ 	"\taddr - address of buffer used during data transfers ("
+ 	__stringify(CONFIG_FASTBOOT_BUF_ADDR) ")\n"
+ 	"\tsize - size of buffer used during data transfers ("
+-	__stringify(CONFIG_FASTBOOT_BUF_SIZE) ")"
++	__stringify(CONFIG_FASTBOOT_BUF_SIZE) ")\n"
++	"\tsecs - show the bootmenu while waiting for host commands"
+ );
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -1215,6 +1215,18 @@
+ 	  Allow interruption of USB fastboot mode by any key presses,
+ 	  rather than just Ctrl-c.
+ 
++config FASTBOOT_MENU
++	bool "show the bootmenu while waiting for fastboot commands"
++	depends on CMD_FASTBOOT && USB_FUNCTION_FASTBOOT && MENU
++	help
++	  Add ``-m <secs>`` to the fastboot command. While the fastboot USB
++	  gadget is registered, the bootmenu entries from the ``bootmenu_N``
++	  environment variables are shown on the console and the keys are read.
++	  Any command from the host cancels the menu and hands the console over
++	  to the fastboot service loop; if no command arrives within <secs>
++	  seconds, the first entry is run. Selecting an entry with an empty
++	  command returns to the U-Boot console.
++
+ config CMD_FLASH
+ 	bool "flinfo, erase, protect"
+ 	default y
+--- a/cmd/Makefile
++++ b/cmd/Makefile
+@@ -207,6 +207,7 @@
+ obj-$(CONFIG_CMD_VIDCONSOLE) += video.o
+ 
+ obj-$(CONFIG_CMD_FASTBOOT) += fastboot.o
++obj-$(CONFIG_FASTBOOT_MENU) += fastboot_menu.o
+ obj-$(CONFIG_CMD_FS_UUID) += fs_uuid.o
+ 
+ obj-$(CONFIG_CMD_USB_MASS_STORAGE) += usb_mass_storage.o
+--- /dev/null
++++ b/cmd/fastboot_menu.c
+@@ -0,0 +1,226 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * 等待 fastboot 主机命令期间显示的启动菜单。
++ *
++ * U-Boot 是单线程的：fastboot 命令自身在 do_fastboot_usb() 里死循环轮询 gadget，
++ * bootmenu 的倒计时在 common/menu.c 里，两者不能同时运行。这里把菜单放进
++ * fastboot 的等待窗口：注册 gadget 之后先由本文件接管控制台与按键，每轮同时
++ * 轮询 USB gadget 与 stdin。
++ *
++ * 三种结果：
++ *   - 主机发来任何 fastboot 命令（fastboot_host_seen() 置位）→ 交回 fastboot；
++ *   - 倒计时到期 → 执行第一项；
++ *   - 选择空命令的菜单项或按 ESC → 返回 U-Boot 控制台。
++ *
++ * 菜单项直接读 bootmenu_N 环境变量，与 bootmenu 命令同一套约定，标题与命令
++ * 以第一个 '=' 分隔。选中项的命令在 gadget 仍注册的情况下执行：bootm 不要求
++ * 卸载 gadget，失败返回时菜单可以重新显示，避免反复插拔 USB 枚举。
++ */
++
++#include <ansi.h>
++#include <cli.h>
++#include <command.h>
++#include <dm.h>
++#include <env.h>
++#include <fastboot.h>
++#include <linux/delay.h>
++#include <linux/string.h>
++#include <linux/usb/gadget.h>
++#include <menu.h>
++#include <time.h>
++#include <u-boot/schedule.h>
++#include <vsprintf.h>
++
++#define MENU_MAX_ENTRIES	10
++#define MENU_TITLE_MAX		48
++
++struct fbmenu_entry {
++	char title[MENU_TITLE_MAX];
++	const char *value;	/* bootmenu_N 的原值，环境不变期间有效 */
++};
++
++/**
++ * fbmenu_load() - 从环境读入菜单项
++ *
++ * @entries: 输出数组，长度 MENU_MAX_ENTRIES
++ *
++ * Return: 菜单项数量，0 表示环境里没有 bootmenu_N
++ */
++static int fbmenu_load(struct fbmenu_entry *entries)
++{
++	int i;
++
++	for (i = 0; i < MENU_MAX_ENTRIES; i++) {
++		char name[16];
++		const char *opt;
++		const char *sep;
++		int len;
++
++		snprintf(name, sizeof(name), "bootmenu_%d", i);
++		opt = env_get(name);
++		if (!opt)
++			break;
++
++		sep = strchr(opt, '=');
++		if (!sep)
++			break;
++
++		len = sep - opt;
++		if (len >= MENU_TITLE_MAX)
++			len = MENU_TITLE_MAX - 1;
++		memcpy(entries[i].title, opt, len);
++		entries[i].title[len] = '\0';
++		entries[i].value = opt;
++	}
++
++	return i;
++}
++
++/**
++ * fbmenu_draw() - 重画整个菜单
++ *
++ * @entries: 菜单项
++ * @count:   菜单项数量
++ * @active:  当前高亮项
++ * @delay:   剩余秒数，负数表示倒计时已停止
++ */
++static void fbmenu_draw(const struct fbmenu_entry *entries, int count,
++			int active, int delay)
++{
++	int i;
++
++	printf(ANSI_CURSOR_HIDE);
++	printf(ANSI_CLEAR_CONSOLE);
++	printf(ANSI_CURSOR_POSITION, 1, 1);
++	printf("*** U-Boot Boot Menu ***\n\n");
++
++	for (i = 0; i < count; i++) {
++		if (i == active)
++			printf(ANSI_COLOR_REVERSE);
++		printf(" %d. %s", i + 1, entries[i].title);
++		if (i == active)
++			printf(ANSI_COLOR_RESET);
++		printf("\n");
++	}
++
++	printf("\nfastboot: waiting for host commands\n");
++	if (delay >= 0)
++		printf("Hit any key to stop boot: %d ", delay);
++	else
++		printf("UP/DOWN to move, ENTER to select, ESC to exit ");
++	printf("\n");
++}
++
++int fastboot_menu_wait(struct udevice *udc, int delay)
++{
++	struct fbmenu_entry entries[MENU_MAX_ENTRIES];
++	struct cli_ch_state cch;
++	int count;
++	int active = 0;
++	int left;
++	ulong start;
++
++	count = fbmenu_load(entries);
++	if (!count)
++		return FASTBOOT_MENU_HOST;
++
++	/* 0 秒与负数都表示只显示菜单、不自动启动。 */
++	left = delay > 0 ? delay : -1;
++	start = get_timer(0);
++	cli_ch_init(&cch);
++
++	fbmenu_draw(entries, count, active, left);
++
++	for (;;) {
++		enum bootmenu_key key;
++		int c;
++
++		c = cli_ch_process(&cch, 0);
++		if (!c && !tstc()) {
++			/* 空闲轮询：主机命令优先于倒计时。 */
++			dm_usb_gadget_handle_interrupts(udc);
++			if (fastboot_host_seen()) {
++				puts(ANSI_CURSOR_SHOW);
++				printf("\nfastboot: host command received\n");
++				return FASTBOOT_MENU_HOST;
++			}
++
++			if (left > 0) {
++				int now = delay - (int)(get_timer(start) / 1000);
++
++				if (now != left) {
++					left = now;
++					if (left <= 0) {
++						puts(ANSI_CURSOR_SHOW);
++						printf("\nAutoboot: %s\n",
++						       entries[0].title);
++						return 0;
++					}
++					fbmenu_draw(entries, count, active, left);
++				}
++			}
++
++			schedule();
++			mdelay(10);
++			continue;
++		}
++
++		if (!c) {
++			c = getchar();
++			c = cli_ch_process(&cch, c);
++		}
++		/* 转义序列还没收完，下一轮继续。 */
++		if (!c)
++			continue;
++
++		key = bootmenu_conv_key(c);
++		switch (key) {
++		case BKEY_UP:
++			if (active > 0)
++				active--;
++			break;
++		case BKEY_DOWN:
++			if (active < count - 1)
++				active++;
++			break;
++		case BKEY_SELECT:
++			puts(ANSI_CURSOR_SHOW);
++			return active;
++		case BKEY_QUIT:
++			puts(ANSI_CURSOR_SHOW);
++			return FASTBOOT_MENU_EXIT;
++		default:
++			break;
++		}
++
++		/* 任意键停住倒计时，之后停在菜单里等选择。 */
++		if (left > 0)
++			left = -1;
++		fbmenu_draw(entries, count, active, left);
++	}
++}
++
++int fastboot_menu_run(int index)
++{
++	struct fbmenu_entry entries[MENU_MAX_ENTRIES];
++	const char *cmd;
++	int count;
++
++	count = fbmenu_load(entries);
++	if (index < 0 || index >= count)
++		return FASTBOOT_MENU_EXIT;
++
++	cmd = strchr(entries[index].value, '=');
++	if (!cmd)
++		return FASTBOOT_MENU_EXIT;
++	cmd++;
++
++	/* 空命令的菜单项就是“退出菜单”。 */
++	if (!*cmd) {
++		puts(ANSI_CURSOR_SHOW);
++		return FASTBOOT_MENU_EXIT;
++	}
++
++	printf("Booting: %s\n", entries[index].title);
++	return run_command(cmd, 0);
++}

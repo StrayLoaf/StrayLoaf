@@ -1,0 +1,17 @@
+diff --git a/drm/DrmDisplayPipeline.cpp b/drm/DrmDisplayPipeline.cpp
+--- a/drm/DrmDisplayPipeline.cpp
++++ b/drm/DrmDisplayPipeline.cpp
+@@ -176,12 +176,7 @@
+           planes.emplace_back(op);
+         }
+       } else if (plane->GetType() == DRM_PLANE_TYPE_CURSOR) {
+-        if (cursor) {
+-          ALOGW(
+-              "Encountered multiple cursor planes for CRTC %d. Ignoring "
+-              "plane %d",
+-              crtc->Get()->GetId(), plane->GetId());
+-        } else {
++        if (!cursor) {
+           cursor = plane->BindPipeline(this, true);
+         }
+       }
