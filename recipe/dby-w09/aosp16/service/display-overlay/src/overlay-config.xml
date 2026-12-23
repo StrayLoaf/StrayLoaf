@@ -1,0 +1,4 @@
+<config>
+    <overlay package="org.strayloaf.autobrightness" mutable="false" enabled="true" />
+    <overlay package="org.strayloaf.deviceconfig" mutable="false" enabled="true" />
+</config>
