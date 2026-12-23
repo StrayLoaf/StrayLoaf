@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: strayloaf-usb-phy
+version: "1.0"
+kind: kernel
+description: Qualcomm SNPS femto USB HS PHY 驱动，带 dpdm 调节器
+load_order: 30
+source: local
+path: src
+build:
+  kbuild:
+    kernel: kernel
+    modules: [phy-qcom-snps-femto-v2]
