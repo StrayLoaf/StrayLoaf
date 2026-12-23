@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+on init
+    exec_start strayloaf-dlkm
+
+service strayloaf-dlkm /system/bin/sh /vendor/etc/strayloaf-dlkm.sh
+    user root
+    group root
+    seclabel u:r:init:s0
+    oneshot
