@@ -1,0 +1,4 @@
+overlay/ vendor_overlay_file
+overlay/config/ vendor_overlay_file
+overlay/StrayLoafAutoBrightness.apk vendor_overlay_file
+overlay/config/config.xml vendor_overlay_file

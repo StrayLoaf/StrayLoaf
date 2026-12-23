@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: display-overlay
+version: "1.0"
+kind: overlay
+description: 自动亮度与亮度映射的资源覆盖包
+depends: []
+load_order: 140
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/display-overlay"
+build:
+  apk:
+    to: overlay/StrayLoafAutoBrightness.apk
+    files:
+      - {from: overlay-config.xml, to: overlay/config/config.xml}
+vendor:
+  lists: [vendor.list]
