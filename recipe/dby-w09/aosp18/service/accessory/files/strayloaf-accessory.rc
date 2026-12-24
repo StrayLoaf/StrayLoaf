@@ -1,0 +1,5 @@
+on property:sys.boot_completed=1
+    exec u:r:shell:s0 shell shell -- /system/bin/cmd package grant org.strayloaf.accessory android.permission.BLUETOOTH_SCAN
+    exec u:r:shell:s0 shell shell -- /system/bin/cmd package grant org.strayloaf.accessory android.permission.BLUETOOTH_CONNECT
+    exec u:r:shell:s0 shell shell -- /system/bin/cmd package grant org.strayloaf.accessory android.permission.ACCESS_FINE_LOCATION
+    exec u:r:shell:s0 shell shell -- /system/bin/cmd package grant org.strayloaf.accessory android.permission.POST_NOTIFICATIONS

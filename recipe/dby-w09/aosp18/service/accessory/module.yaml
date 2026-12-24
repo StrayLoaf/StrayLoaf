@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: accessory
+version: "1.0"
+kind: app
+description: M-Pencil 3 与磁吸键盘配件伴随应用 APK
+depends: []
+load_order: 130
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/accessory"
+build:
+  script: src/build.sh
+  outputs:
+    - {from: out/StrayLoafAccessory.apk, to: app/StrayLoafAccessory/StrayLoafAccessory.apk}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/strayloaf-accessory.rc, to: etc/init/strayloaf-accessory.rc, label: vendor_configs_file}
+    - {from: files/strayloaf-accessory.xml, to: etc/default-permissions/strayloaf-accessory.xml, label: vendor_configs_file}
