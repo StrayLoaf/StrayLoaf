@@ -1,65 +1,10 @@
 From: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 Subject: [PATCH] power: supply: add MT5727 transmitter and PM8150B battery
 
-Applied to Linux 7.3.4.
+Applied to Linux 7.3.10.
 
 Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 
---- a/drivers/power/supply/Kconfig
-+++ b/drivers/power/supply/Kconfig
-@@ -103,6 +103,18 @@
- 	  This driver can be built as a module. If so, the module will be
- 	  called adp5061.
- 
-+config CHARGER_MT5727
-+	tristate "MediaTek MT5727 wireless power transmitter"
-+	depends on I2C
-+	depends on OF
-+	help
-+	  Say Y here to enable the MT5727 wireless power transmitter used
-+	  on the Huawei MatePad 11 to charge the magnetic keyboard and the
-+	  M-Pencil through separate coils.
-+
-+	  This driver can be built as a module. If so, the module will be
-+	  called mt5727.
-+
- config BATTERY_ACT8945A
- 	tristate "Active-semi ACT8945A charger driver"
- 	depends on MFD_ACT8945A || COMPILE_TEST
-@@ -217,6 +229,15 @@
- 	  which is used on modern Qualcomm platforms to provide battery and
- 	  power supply information.
- 
-+config BATTERY_PM8150B
-+	tristate "Qualcomm PM8150B battery and charger"
-+	depends on MFD_SPMI_PMIC && IIO
-+	help
-+	  Say Y here to expose the battery and charger inside the Qualcomm
-+	  PM8150B PMIC. The driver reads the SMB5 charger state, the FG gen4
-+	  monotonic state of charge, the RRADC battery temperature and the
-+	  VADC battery voltage.
-+
- config BATTERY_OLPC
- 	tristate "One Laptop Per Child battery"
- 	depends on OLPC_EC
---- a/drivers/power/supply/Makefile
-+++ b/drivers/power/supply/Makefile
-@@ -21,6 +21,7 @@
- 
- obj-$(CONFIG_BATTERY_88PM860X)	+= 88pm860x_battery.o
- obj-$(CONFIG_CHARGER_ADP5061)	+= adp5061.o
-+obj-$(CONFIG_CHARGER_MT5727)	+= mt5727.o
- obj-$(CONFIG_BATTERY_ACT8945A)	+= act8945a_charger.o
- obj-$(CONFIG_BATTERY_AXP20X)	+= axp20x_battery.o
- obj-$(CONFIG_CHARGER_AXP20X)	+= axp20x_ac_power.o
-@@ -36,6 +37,7 @@
- obj-$(CONFIG_BATTERY_HUAWEI_GAOKUN)	+= huawei-gaokun-battery.o
- obj-$(CONFIG_BATTERY_LEGO_EV3)	+= lego_ev3_battery.o
- obj-$(CONFIG_BATTERY_LENOVO_YOGA_C630) += lenovo_yoga_c630_battery.o
-+obj-$(CONFIG_BATTERY_PM8150B)	+= pm8150b_battery.o
- obj-$(CONFIG_BATTERY_PMU)	+= pmu_battery.o
- obj-$(CONFIG_BATTERY_QCOM_BATTMGR)	+= qcom_battmgr.o
- obj-$(CONFIG_BATTERY_OLPC)	+= olpc_battery.o
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/power/supply/mediatek,mt5727.yaml
 @@ -0,0 +1,156 @@
@@ -285,10 +230,65 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +    };
 +
 +...
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -103,6 +103,18 @@ config CHARGER_ADP5061
+ 	  This driver can be built as a module. If so, the module will be
+ 	  called adp5061.
+ 
++config CHARGER_MT5727
++	tristate "MediaTek MT5727 wireless power transmitter"
++	depends on I2C
++	depends on OF
++	help
++	  Say Y here to enable the MT5727 wireless power transmitter used
++	  on the Huawei MatePad 11 to charge the magnetic keyboard and the
++	  M-Pencil through separate coils.
++
++	  This driver can be built as a module. If so, the module will be
++	  called mt5727.
++
+ config BATTERY_ACT8945A
+ 	tristate "Active-semi ACT8945A charger driver"
+ 	depends on MFD_ACT8945A || COMPILE_TEST
+@@ -217,6 +229,15 @@ config BATTERY_QCOM_BATTMGR
+ 	  which is used on modern Qualcomm platforms to provide battery and
+ 	  power supply information.
+ 
++config BATTERY_PM8150B
++	tristate "Qualcomm PM8150B battery and charger"
++	depends on MFD_SPMI_PMIC && IIO
++	help
++	  Say Y here to expose the battery and charger inside the Qualcomm
++	  PM8150B PMIC. The driver reads the SMB5 charger state, the FG gen4
++	  monotonic state of charge, the RRADC battery temperature and the
++	  VADC battery voltage.
++
+ config BATTERY_OLPC
+ 	tristate "One Laptop Per Child battery"
+ 	depends on OLPC_EC
+--- a/drivers/power/supply/Makefile
++++ b/drivers/power/supply/Makefile
+@@ -21,6 +21,7 @@ obj-$(CONFIG_TEST_POWER)	+= test_power.o
+ 
+ obj-$(CONFIG_BATTERY_88PM860X)	+= 88pm860x_battery.o
+ obj-$(CONFIG_CHARGER_ADP5061)	+= adp5061.o
++obj-$(CONFIG_CHARGER_MT5727)	+= mt5727.o
+ obj-$(CONFIG_BATTERY_ACT8945A)	+= act8945a_charger.o
+ obj-$(CONFIG_BATTERY_AXP20X)	+= axp20x_battery.o
+ obj-$(CONFIG_CHARGER_AXP20X)	+= axp20x_ac_power.o
+@@ -36,6 +37,7 @@ obj-$(CONFIG_BATTERY_GOLDFISH)	+= goldfish_battery.o
+ obj-$(CONFIG_BATTERY_HUAWEI_GAOKUN)	+= huawei-gaokun-battery.o
+ obj-$(CONFIG_BATTERY_LEGO_EV3)	+= lego_ev3_battery.o
+ obj-$(CONFIG_BATTERY_LENOVO_YOGA_C630) += lenovo_yoga_c630_battery.o
++obj-$(CONFIG_BATTERY_PM8150B)	+= pm8150b_battery.o
+ obj-$(CONFIG_BATTERY_PMU)	+= pmu_battery.o
+ obj-$(CONFIG_BATTERY_QCOM_BATTMGR)	+= qcom_battmgr.o
+ obj-$(CONFIG_BATTERY_OLPC)	+= olpc_battery.o
 --- /dev/null
 +++ b/drivers/power/supply/mt5727.c
-@@ -0,0 +1,1421 @@
-+// SPDX-License-Identifier: GPL-2.0-only
+@@ -0,0 +1,1458 @@
++// SPDX-License-Identifier: GPL-2.0
 +/*
 + * MediaTek MT5727 wireless power transmitter.
 + *
@@ -296,7 +296,11 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 + * wireless power transmitter.  A single power stage feeds two coils
 + * through an analog switch: one coil charges the magnetic keyboard, the
 + * other one the M-Pencil.  The accessories talk Bluetooth for data, so
-+ * this driver only has to keep the receiver side powered.
++ * this driver only has to keep the selected receiver side powered.
++ *
++ * Coil selection follows the vendor driver: each hall approach switches
++ * to that accessory's coil, and the last approaching side wins when both
++ * accessories stay attached.
 + *
 + * The chip runs the Qi transmitter state machine in its own firmware.
 + * The driver configures the power limits, ping parameters and FOD
@@ -474,6 +478,8 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	bool vin_reported;
 +
 +	enum mt5727_coil coil;
++	bool pen_online;
++	bool kb_online;
 +	unsigned long start_jiffies;
 +	bool retried;
 +	int mode_errors;
@@ -1180,7 +1186,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +static void mt5727_hall_work(struct work_struct *work)
 +{
 +	struct mt5727 *mt = container_of(work, struct mt5727, hall_work.work);
-+	enum mt5727_coil coil = MT5727_COIL_KEYBOARD;
++	enum mt5727_coil coil = mt->coil;
 +	bool notify = false;
 +	bool kb;
 +	bool pen;
@@ -1199,26 +1205,57 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	if (!mt->auto_enabled)
 +		goto out;
 +
-+	if (!kb && !pen) {
-+		if (mt->tx_on)
-+			mt5727_stop_locked(mt);
-+		goto out;
++	/*
++	 * 跟随原厂 wireless_tx_pen_kb 的事件顺序：笔霍尔先处理，
++	 * 键盘霍尔后处理。哪一侧靠近就切到哪一侧线圈；两件都
++	 * 在位时，后靠近的一侧占用线圈，单侧离开不停止发射。
++	 */
++	if (pen != mt->pen_online) {
++		if (pen) {
++			int ret;
++
++			mt->pen_online = true;
++			coil = MT5727_COIL_PEN;
++			if (!mt->tx_on || mt->coil != coil) {
++				dev_info(&mt->client->dev,
++					 "pen hall active\n");
++				ret = mt5727_start_locked(mt, coil);
++				if (ret)
++					dev_err(&mt->client->dev,
++						"cannot start transmitter: %d\n",
++						ret);
++				else
++					notify = true;
++			}
++		} else {
++			if (!(mt->pen_online && mt->kb_online) && mt->tx_on)
++				mt5727_stop_locked(mt);
++			mt->pen_online = false;
++		}
 +	}
 +
-+	/* 键盘是主要用途；笔优先会令常驻的笔让键盘永远等不到供电 */
-+	coil = kb ? MT5727_COIL_KEYBOARD : MT5727_COIL_PEN;
++	if (kb != mt->kb_online) {
++		if (kb) {
++			int ret;
 +
-+	if (!mt->tx_on || mt->coil != coil) {
-+		int ret;
-+
-+		dev_info(&mt->client->dev, "%s hall active\n",
-+			 kb ? "keyboard" : "pen");
-+		ret = mt5727_start_locked(mt, coil);
-+		if (ret)
-+			dev_err(&mt->client->dev,
-+				"cannot start transmitter: %d\n", ret);
-+		else
-+			notify = true;
++			mt->kb_online = true;
++			coil = MT5727_COIL_KEYBOARD;
++			if (!mt->tx_on || mt->coil != coil) {
++				dev_info(&mt->client->dev,
++					 "keyboard hall active\n");
++				ret = mt5727_start_locked(mt, coil);
++				if (ret)
++					dev_err(&mt->client->dev,
++						"cannot start transmitter: %d\n",
++						ret);
++				else
++					notify = true;
++			}
++		} else {
++			if (!(mt->pen_online && mt->kb_online) && mt->tx_on)
++				mt5727_stop_locked(mt);
++			mt->kb_online = false;
++		}
 +	}
 +
 +out:
@@ -1711,7 +1748,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +MODULE_LICENSE("GPL");
 --- /dev/null
 +++ b/drivers/power/supply/pm8150b_battery.c
-@@ -0,0 +1,816 @@
+@@ -0,0 +1,1194 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Qualcomm PM8150B 电池与充电器驱动。
@@ -1719,13 +1756,15 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 + * PM8150B 内含 SMB5 充电器、FG gen4 电量计与 RRADC。下行内核把这三部分
 + * 拆成 qpnp-smb5、qpnp-fg-gen4 与 fg-core，依赖 battery profile 解析、
 + * SDAM 与 IMA 访问；主线没有对应框架。本驱动只实现设备当前需要的最小
-+ * 集合：SMB5 的充电状态与输入检测、FG 的硬件单调 SOC、RRADC 的电池
-+ * 温度，以及 VADC 的电池电压。容量优先使用 FG 的单调 SOC，FG 未运行
++ * 集合：SMB5 的充电状态与输入检测、FG 的硬件单调 SOC，以及 VADC 的
++ * 电池电压与电池温度。容量优先使用 FG 的单调 SOC，FG 未运行
 + * 时退回开路电压查表。
 + *
 + * 固件在插件时启动 SMB5 看门狗，bite 动作配置为关闭充电；原厂驱动在
-+ * bark 中断里写 PET 寄存器喂狗。本驱动没有接入中断，改为定时喂狗，并在
-+ * probe 时补写充电使能位，避免上一次 bite 留下的关闭状态继续生效。
++ * bark 中断里写 PET 寄存器喂狗。本驱动不给 bark 单独接线，改为定时喂狗，
++ * 并在 probe 时补写充电使能位，避免上一次 bite 留下的关闭状态继续生效。
++ * 输入侧的两个中断（USBIN 与 DCIN 的插件）照常申请，插入与拔出时通知订阅
++ * 者立即重读；属性值本身仍由 pm8150b_input_present() 现算。
 + */
 +
 +#include <linux/bitops.h>
@@ -1733,17 +1772,18 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +#include <linux/delay.h>
 +#include <linux/devm-helpers.h>
 +#include <linux/iio/consumer.h>
++#include <linux/interrupt.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
 +#include <linux/of.h>
 +#include <linux/platform_device.h>
 +#include <linux/power_supply.h>
-+
-+/* 电池电压走 IIO 通道，消费端须显式声明符号命名空间，否则 modpost 拒绝加载 */
-+MODULE_IMPORT_NS("IIO_CONSUMER");
 +#include <linux/regmap.h>
 +#include <linux/slab.h>
 +#include <linux/workqueue.h>
++
++/* 电池电压走 IIO 通道，消费端须显式声明符号命名空间，否则 modpost 拒绝加载 */
++MODULE_IMPORT_NS("IIO_CONSUMER");
 +
 +/* SMB5 子外设基址 */
 +#define SMB5_CHGR_BASE		0x1000
@@ -1830,9 +1870,24 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +#define FG_IMA_ADDR_MSB		(FG_MEM_IF_BASE + 0x62)
 +#define FG_IMA_RD_DATA0		(FG_MEM_IF_BASE + 0x67)
 +#define FG_IMA_RD_DATA1		(FG_MEM_IF_BASE + 0x68)
++#define FG_IMA_BYTE_EN		(FG_MEM_IF_BASE + 0x60)
++#define FG_IMA_WR_DATA0		(FG_MEM_IF_BASE + 0x63)
++#define FG_IMA_WR_DATA1		(FG_MEM_IF_BASE + 0x64)
++#define FG_IMA_WR_EN		BIT(6)
++
++/* RRADC 的电池热敏配置 */
++#define FG_RRADC_BATT_THERM_CFG1	(FG_RRADC_BASE + 0x81)
++#define FG_RRADC_BATT_THERM_FREQ	(FG_RRADC_BASE + 0x82)
++#define FG_RRADC_PULL_UP_MASK		GENMASK(1, 0)
++#define FG_RRADC_PULL_UP_30K		1
++#define FG_RRADC_THERM_FREQ		8
 +
 +/* FG SRAM 字地址 */
-+#define FG_SRAM_BATT_TEMP	328
++#define FG_SRAM_BATT_THERM_CONFIG	3
++#define FG_SRAM_BATT_THERM_COEFF	4
++#define FG_SRAM_BATT_TEMP		328
++#define FG_THERM_CENTER_OFFSET		1
++#define FG_THERM_NUM_COEFFS		5
 +
 +#define FG_SOC_RAW_MAX		255
 +
@@ -1846,10 +1901,15 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	struct device *dev;
 +	struct regmap *regmap;
 +	struct iio_channel *vbat_chan;
++	struct iio_channel *batt_therm_chan;
 +	struct power_supply *battery_psy;
 +	struct power_supply *usb_psy;
 +	struct mutex ima_lock;
 +	struct delayed_work wdog_work;
++	u32 therm_coeffs[FG_THERM_NUM_COEFFS];
++	u32 therm_center_offset;
++	u32 *therm_ir;
++	int therm_ir_len;
 +};
 +
 +/*
@@ -1967,6 +2027,96 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +
 +	*value = lo | (hi << 8);
 +	ret = 0;
++
++release:
++	regmap_write(batt->regmap, FG_MEM_INTF_CFG, 0);
++out:
++	mutex_unlock(&batt->ima_lock);
++	return ret;
++}
++
++/*
++ * 写 FG SRAM 的一个字。总线申请与地址设置都与读一致，区别是 IMA 控制位
++ * 选写入、数据经 WR_DATA 寄存器下发。GEN4 的一个字两个字节，写完高字节
++ * 才算整次事务；高字节未使能时按原厂做法写一个哑元来触发。
++ */
++static int pm8150b_ima_write_word(struct pm8150b_battery *batt, u16 word,
++				  u8 offset, const u8 *data, size_t len)
++{
++	unsigned int val;
++	u8 byte_en = 0;
++	size_t i;
++	int ret;
++
++	if (offset + len > 2)
++		return -EINVAL;
++
++	mutex_lock(&batt->ima_lock);
++
++	for (i = 0; i < 8; i++) {
++		ret = pm8150b_read(batt, FG_MEM_INTF_CFG, &val);
++		if (ret)
++			goto out;
++		if (!(val & FG_MEM_ACCESS_REQ))
++			break;
++		usleep_range(2000, 2500);
++	}
++	if (i == 8) {
++		ret = -EBUSY;
++		goto out;
++	}
++
++	ret = regmap_write(batt->regmap, FG_MEM_INTF_CFG,
++			   FG_MEM_ACCESS_REQ | FG_MEM_IACS_SLCT);
++	if (ret)
++		goto out;
++
++	ret = regmap_update_bits(batt->regmap, FG_IMA_CTL, FG_IMA_CTL_MASK,
++				 FG_IMA_WR_EN);
++	if (ret)
++		goto release;
++
++	ret = pm8150b_ima_wait_ready(batt);
++	if (ret)
++		goto release;
++
++	ret = regmap_write(batt->regmap, FG_IMA_ADDR_LSB, word & 0xff);
++	if (ret)
++		goto release;
++	ret = regmap_write(batt->regmap, FG_IMA_ADDR_MSB, word >> 8);
++	if (ret)
++		goto release;
++
++	for (i = 0; i < len; i++)
++		byte_en |= BIT(offset + i);
++	ret = regmap_write(batt->regmap, FG_IMA_BYTE_EN, byte_en);
++	if (ret)
++		goto release;
++
++	for (i = 0; i < len; i++) {
++		ret = regmap_write(batt->regmap, FG_IMA_WR_DATA0 + offset + i,
++				   data[i]);
++		if (ret)
++			goto release;
++	}
++	if (!(byte_en & BIT(1))) {
++		ret = regmap_write(batt->regmap, FG_IMA_WR_DATA1, 0);
++		if (ret)
++			goto release;
++	}
++
++	ret = pm8150b_ima_wait_ready(batt);
++	if (ret)
++		goto release;
++
++	ret = pm8150b_read(batt, FG_IMA_EXP_STS, &val);
++	if (ret)
++		goto release;
++	if (val) {
++		dev_warn_ratelimited(batt->dev, "IMA write error: 0x%02x\n", val);
++		ret = -EIO;
++		goto release;
++	}
 +
 +release:
 +	regmap_write(batt->regmap, FG_MEM_INTF_CFG, 0);
@@ -2122,23 +2272,6 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	return 0;
 +}
 +
-+/*
-+ * 电池温度只保存在 FG SRAM 的 BATT_TEMP 字中：10 位有符号数，
-+ * 每个 LSB 代表 0.25 摄氏度。
-+ */
-+static int pm8150b_read_temperature(struct pm8150b_battery *batt, int *temp)
-+{
-+	u16 raw;
-+	int ret;
-+
-+	ret = pm8150b_ima_read_word(batt, FG_SRAM_BATT_TEMP, &raw);
-+	if (ret)
-+		return ret;
-+
-+	*temp = sign_extend32(raw, 9) * 100 / 40;
-+	return 0;
-+}
-+
 +static int pm8150b_input_present(struct pm8150b_battery *batt, bool *present)
 +{
 +	unsigned int usbin, dcin, path;
@@ -2159,12 +2292,191 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	return 0;
 +}
 +
++/*
++ * 电芯 NTC 接在 PM8150B 的 BAT_THERM 引脚，原厂用 30k 上拉。表来自原厂
++ * vadc 的 30k LUT（vendor 内核 lut_index 1，MLP356477 电芯）：X 为通道
++ * 电压（mV），Y 为 0.1 摄氏度。
++ */
++static const struct {
++	int mv;
++	int tenths;
++} pm8150b_therm_curve[] = {
++	{ 1626, -400 }, { 1600, -380 }, { 1573, -360 }, { 1545, -340 },
++	{ 1514, -320 }, { 1483, -300 }, { 1449, -280 }, { 1414, -260 },
++	{ 1378, -240 }, { 1341, -220 }, { 1302, -200 }, { 1263, -180 },
++	{ 1223, -160 }, { 1182, -140 }, { 1141, -120 }, { 1099, -100 },
++	{ 1057, -80 }, { 1015, -60 }, { 974, -40 }, { 933, -20 },
++	{ 892, 0 }, { 852, 20 }, { 813, 40 }, { 775, 60 },
++	{ 737, 80 }, { 701, 100 }, { 666, 120 }, { 632, 140 },
++	{ 600, 160 }, { 568, 180 }, { 538, 200 }, { 510, 220 },
++	{ 482, 240 }, { 456, 260 }, { 431, 280 }, { 407, 300 },
++	{ 384, 320 }, { 363, 340 }, { 343, 360 }, { 323, 380 },
++	{ 305, 400 }, { 288, 420 }, { 272, 440 }, { 256, 460 },
++	{ 242, 480 }, { 228, 500 }, { 216, 520 }, { 203, 540 },
++	{ 192, 560 }, { 181, 580 }, { 171, 600 }, { 162, 620 },
++	{ 153, 640 }, { 145, 660 }, { 137, 680 }, { 130, 700 },
++	{ 123, 720 }, { 116, 740 }, { 110, 760 }, { 104, 780 },
++	{ 99, 800 }, { 94, 820 }, { 89, 840 }, { 84, 860 },
++	{ 80, 880 }, { 76, 900 }, { 72, 920 }, { 69, 940 },
++	{ 65, 960 }, { 62, 980 },
++};
++
++static int pm8150b_therm_mv_to_tenths(int mv)
++{
++	const size_t n = ARRAY_SIZE(pm8150b_therm_curve);
++	size_t i = 0;
++
++	while (i < n && pm8150b_therm_curve[i].mv > mv)
++		i++;
++
++	if (i == 0)
++		return pm8150b_therm_curve[0].tenths;
++	if (i == n)
++		return pm8150b_therm_curve[n - 1].tenths;
++
++	/* 与原厂 vadc 的 fixp_linear_interpolate 同一插值式 */
++	return pm8150b_therm_curve[i - 1].tenths +
++	       (pm8150b_therm_curve[i].tenths - pm8150b_therm_curve[i - 1].tenths) *
++	       (mv - pm8150b_therm_curve[i - 1].mv) /
++	       (pm8150b_therm_curve[i].mv - pm8150b_therm_curve[i - 1].mv);
++}
++
++/*
++ * 原厂按放电电流给采样温度再加一段 IR 抬升，表内成对存放「电流 mA、
++ * 0.1 摄氏度」，第一条门槛低于实测电流的项。原厂只在充电器在线时补偿，
++ * 这里用同一判据。
++ */
++static int pm8150b_compensate_ir(struct pm8150b_battery *batt, int *temp)
++{
++	int current_ua, i, ret;
++	bool input;
++
++	ret = pm8150b_input_present(batt, &input);
++	if (ret || !input)
++		return ret;
++
++	ret = pm8150b_read_current_ua(batt, &current_ua);
++	if (ret)
++		return ret;
++
++	/* IBATT 放电时为负，用放电幅值与正门槛比较 */
++	for (i = 0; i + 1 < batt->therm_ir_len; i += 2) {
++		if (-current_ua > (int)batt->therm_ir[i] * 1000) {
++			*temp += batt->therm_ir[i + 1];
++			break;
++		}
++	}
++
++	return 0;
++}
++
++/*
++ * FG 自己算出的电池温度，同样按 10 位有符号数、0.25 摄氏度每 LSB 解码。
++ * 它依赖 SRAM 里的热敏系数与 RRADC 配置，本驱动开机时按原厂 profile
++ * 写入；上报给系统的温度采用 VADC，这里只用于对照。
++ */
++static int pm8150b_read_fg_temperature(struct pm8150b_battery *batt, int *temp)
++{
++	u16 raw;
++	int ret;
++
++	ret = pm8150b_ima_read_word(batt, FG_SRAM_BATT_TEMP, &raw);
++	if (ret)
++		return ret;
++
++	*temp = sign_extend32(raw, 9) * 100 / 40;
++	return 0;
++}
++
++/*
++ * 电池温度由 VADC 的 BAT_THERM 通道给出。原厂 DBY 设备树给 FG 节点挂了
++ * batt_therm 通道，FG 驱动在通道存在时改用 ADC 读数，SRAM 的 BATT_TEMP
++ * 字只在没有通道时使用。
++ */
++static int pm8150b_read_temperature(struct pm8150b_battery *batt, int *temp)
++{
++	int voltage_uv, fg_temp, ret;
++
++	ret = iio_read_channel_processed(batt->batt_therm_chan, &voltage_uv);
++	if (ret)
++		return ret;
++
++	*temp = pm8150b_therm_mv_to_tenths(voltage_uv / 1000);
++
++	/* 方便用 dynamic debug 对照两路温度，正式运行时不打印 */
++	if (!pm8150b_read_fg_temperature(batt, &fg_temp))
++		dev_dbg(batt->dev, "电池温度：VADC %d.%d，FG %d.%d\n",
++			*temp / 10, *temp % 10, fg_temp / 10, fg_temp % 10);
++
++	return pm8150b_compensate_ir(batt, temp);
++}
++
++/*
++ * 把原厂电池 profile 里的热敏系数写进 FG SRAM，并配置 RRADC 的上拉与
++ * 采样频率。FG 的 BATT_TEMP 字由这组系数把 NTC 电压换算成温度，缺了
++ * 它就只能得到固定偏置的读数。
++ */
++static int pm8150b_program_therm(struct pm8150b_battery *batt)
++{
++	u8 center = batt->therm_center_offset;
++	int i, ret;
++
++	for (i = 0; i < FG_THERM_NUM_COEFFS; i++) {
++		u8 coeff[2] = { batt->therm_coeffs[i] & 0xff,
++				batt->therm_coeffs[i] >> 8 };
++
++		ret = pm8150b_ima_write_word(batt, FG_SRAM_BATT_THERM_COEFF + i,
++					     0, coeff, sizeof(coeff));
++		if (ret)
++			return ret;
++	}
++
++	ret = pm8150b_ima_write_word(batt, FG_SRAM_BATT_THERM_CONFIG,
++				     FG_THERM_CENTER_OFFSET, &center, 1);
++	if (ret)
++		return ret;
++
++	ret = regmap_update_bits(batt->regmap, FG_RRADC_BATT_THERM_CFG1,
++				 FG_RRADC_PULL_UP_MASK, FG_RRADC_PULL_UP_30K);
++	if (ret)
++		return ret;
++
++	return regmap_write(batt->regmap, FG_RRADC_BATT_THERM_FREQ,
++			    FG_RRADC_THERM_FREQ);
++}
++
++static bool pm8150b_supplier_fast_charge(struct pm8150b_battery *batt)
++{
++	struct power_supply *psy;
++	union power_supply_propval val;
++	bool fast = false;
++
++	if (!batt->battery_psy)
++		return false;
++	psy = power_supply_get_by_name("pm8150b-fast-charge");
++	if (!psy)
++		return false;
++	if (!power_supply_get_property(psy, POWER_SUPPLY_PROP_CHARGE_TYPE,
++				       &val) &&
++	    val.intval == POWER_SUPPLY_CHARGE_TYPE_FAST)
++		fast = true;
++	power_supply_put(psy);
++	return fast;
++}
++
 +static int pm8150b_get_status(struct pm8150b_battery *batt)
 +{
 +	unsigned int chgr_status, chgr_enable;
 +	int capacity;
 +	bool input;
 +	int ret;
++
++	if (pm8150b_supplier_fast_charge(batt)) {
++		if (pm8150b_read_capacity(batt, &capacity))
++			return POWER_SUPPLY_STATUS_UNKNOWN;
++		return capacity >= 99 ? POWER_SUPPLY_STATUS_FULL :
++				POWER_SUPPLY_STATUS_CHARGING;
++	}
 +
 +	ret = pm8150b_input_present(batt, &input);
 +	if (ret)
@@ -2232,18 +2544,16 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	return POWER_SUPPLY_HEALTH_GOOD;
 +}
 +
-+static int pm8150b_get_capacity_level(struct pm8150b_battery *batt, int capacity)
-+{
-+	if (capacity >= 95)
-+		return POWER_SUPPLY_CAPACITY_LEVEL_FULL;
-+	if (capacity >= 70)
-+		return POWER_SUPPLY_CAPACITY_LEVEL_HIGH;
-+	if (capacity >= 40)
-+		return POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
-+	if (capacity >= 15)
-+		return POWER_SUPPLY_CAPACITY_LEVEL_LOW;
-+	return POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL;
-+}
++/*
++ * 不在 ABI 里暴露 capacity_level。Android 的 BatteryService 只看
++ * HealthInfo.batteryCapacityLevel：该值等于 CRITICAL 就排一次关机，与是否
++ * 正在充电无关（BatteryCapacityLevel.aidl 的原文是「The Android framework
++ * must schedule a shutdown when it sees this value」，HAL 直接读 sysfs 的
++ * capacity_level 字符串转成该枚举）。内核这个属性按容量阈值给出，15% 以下
++ * 即 CRITICAL，于是电量 4% 时系统一开机完成就关机，插着 USB 也无法在运行
++ * 状态补电。去掉该属性后 HAL 报 UNSUPPORTED，框架退回电量与充电状态的判定：
++ * 电量到 0 且没在充电才关机。
++ */
 +
 +static int pm8150b_battery_get_property(struct power_supply *psy,
 +					enum power_supply_property psp,
@@ -2272,12 +2582,6 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		if (ret)
 +			return ret;
 +		val->intval = capacity;
-+		return 0;
-+	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
-+		ret = pm8150b_read_capacity(batt, &capacity);
-+		if (ret)
-+			return ret;
-+		val->intval = pm8150b_get_capacity_level(batt, capacity);
 +		return 0;
 +	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 +		ret = pm8150b_read_voltage_uv(batt, &voltage_uv);
@@ -2357,6 +2661,10 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	switch (psp) {
 +	case POWER_SUPPLY_PROP_ONLINE:
 +	case POWER_SUPPLY_PROP_PRESENT:
++		if (pm8150b_supplier_fast_charge(batt)) {
++			val->intval = 1;
++			return 0;
++		}
 +		ret = pm8150b_input_present(batt, &input);
 +		if (ret)
 +			return ret;
@@ -2372,7 +2680,6 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	POWER_SUPPLY_PROP_PRESENT,
 +	POWER_SUPPLY_PROP_TECHNOLOGY,
 +	POWER_SUPPLY_PROP_CAPACITY,
-+	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
 +	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 +	POWER_SUPPLY_PROP_CURRENT_NOW,
 +	POWER_SUPPLY_PROP_POWER_NOW,
@@ -2407,6 +2714,25 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	.properties		= pm8150b_usb_props,
 +	.num_properties		= ARRAY_SIZE(pm8150b_usb_props),
 +	.get_property		= pm8150b_usb_get_property,
++};
++
++/*
++ * 输入侧中断：USBIN 与 DCIN 的插件状态变化。两个属性在读取时现算，中断里
++ * 不保存任何状态，只通知订阅者重读。power_supply_changed() 把工作排进工作
++ * 队列，可以在硬中断上下文调用。
++ */
++static irqreturn_t pm8150b_input_isr(int irq, void *data)
++{
++	struct pm8150b_battery *batt = data;
++
++	power_supply_changed(batt->usb_psy);
++	power_supply_changed(batt->battery_psy);
++	return IRQ_HANDLED;
++}
++
++static const char *const pm8150b_input_irqs[] = {
++	"usbin-plugin",
++	"dc-in",
 +};
 +
 +static void pm8150b_pet_wdog(struct pm8150b_battery *batt)
@@ -2454,18 +2780,68 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +			      msecs_to_jiffies(WDOG_PET_INTERVAL_MS));
 +}
 +
++static int pm8150b_parse_therm_dt(struct pm8150b_battery *batt)
++{
++	struct device *dev = batt->dev;
++	u32 pull_up_kohm;
++	int ret, len;
++
++	ret = of_property_read_u32_array(dev->of_node, "qcom,therm-coefficients",
++					 batt->therm_coeffs,
++					 FG_THERM_NUM_COEFFS);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "缺少 qcom,therm-coefficients\n");
++
++	ret = of_property_read_u32(dev->of_node, "qcom,therm-center-offset",
++				   &batt->therm_center_offset);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "缺少 qcom,therm-center-offset\n");
++
++	ret = of_property_read_u32(dev->of_node, "qcom,therm-pull-up",
++				   &pull_up_kohm);
++	if (ret)
++		return dev_err_probe(dev, ret, "缺少 qcom,therm-pull-up\n");
++	if (pull_up_kohm != 30)
++		return dev_err_probe(dev, -EINVAL,
++				     "qcom,therm-pull-up 只实现了 30k\n");
++
++	len = of_property_count_u32_elems(dev->of_node,
++					  "qcom,fg-temp-ir-for-current");
++	if (len <= 0 || len % 2)
++		return dev_err_probe(dev, len < 0 ? len : -EINVAL,
++				     "qcom,fg-temp-ir-for-current 需为成对列表\n");
++
++	batt->therm_ir = devm_kmalloc_array(dev, len, sizeof(*batt->therm_ir),
++					    GFP_KERNEL);
++	if (!batt->therm_ir)
++		return -ENOMEM;
++
++	ret = of_property_read_u32_array(dev->of_node,
++					 "qcom,fg-temp-ir-for-current",
++					 batt->therm_ir, len);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "读取 qcom,fg-temp-ir-for-current 失败\n");
++
++	batt->therm_ir_len = len;
++	return 0;
++}
++
 +static int pm8150b_battery_probe(struct platform_device *pdev)
 +{
 +	struct device *dev = &pdev->dev;
 +	struct power_supply_config psy_cfg = { };
 +	struct pm8150b_battery *batt;
-+	int ret;
++	int i, ret;
 +
 +	batt = devm_kzalloc(dev, sizeof(*batt), GFP_KERNEL);
 +	if (!batt)
 +		return -ENOMEM;
 +
 +	batt->dev = dev;
++	platform_set_drvdata(pdev, batt);
 +	mutex_init(&batt->ima_lock);
 +	batt->regmap = dev_get_regmap(dev->parent, NULL);
 +	if (!batt->regmap)
@@ -2475,6 +2851,24 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	if (IS_ERR(batt->vbat_chan))
 +		return dev_err_probe(dev, PTR_ERR(batt->vbat_chan),
 +				     "cannot get vbat channel\n");
++
++	batt->batt_therm_chan = devm_iio_channel_get(dev, "batt_therm");
++	if (IS_ERR(batt->batt_therm_chan))
++		return dev_err_probe(dev, PTR_ERR(batt->batt_therm_chan),
++				     "cannot get batt_therm channel\n");
++
++	ret = pm8150b_parse_therm_dt(batt);
++	if (ret)
++		return ret;
++
++	/*
++	 * 先把热敏系数与 RRADC 配置写进 FG，FG 自己算的温度才有对照值。
++	 * 上报给系统的温度采用 VADC，这一步失败时只影响那一路对照，不让电池
++	 * 设备缺席把框架带进「无电池」的处理分支。
++	 */
++	ret = pm8150b_program_therm(batt);
++	if (ret)
++		dev_err(dev, "写入 FG 热敏配置失败：%d\n", ret);
 +
 +	psy_cfg.drv_data = batt;
 +	psy_cfg.fwnode = dev_fwnode(dev);
@@ -2491,6 +2885,28 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		return dev_err_probe(dev, PTR_ERR(batt->usb_psy),
 +				     "failed to register USB power_supply\n");
 +
++	/*
++	 * 两个输入中断属于 SMB5 的 USBIN 与 DCIN 子外设，中断号由设备树按 SPMI
++	 * 外围中断给出。它们只影响通知的及时性：属性值仍由 get_property 现算，
++	 * 因此缺一条就把告警记下继续 probe，让用户态的心跳承担收敛；probe 失败
++	 * 反而会让看门狗没人喂，SMB5 的 bite 动作会把充电关掉。
++	 */
++	for (i = 0; i < ARRAY_SIZE(pm8150b_input_irqs); i++) {
++		int irq;
++
++		irq = platform_get_irq_byname(pdev, pm8150b_input_irqs[i]);
++		if (irq < 0) {
++			dev_warn(dev, "no %s irq: %d, falling back to polling\n",
++				 pm8150b_input_irqs[i], irq);
++			continue;
++		}
++		ret = devm_request_irq(dev, irq, pm8150b_input_isr, 0,
++				       pm8150b_input_irqs[i], batt);
++		if (ret)
++			dev_warn(dev, "cannot request %s irq: %d\n",
++				 pm8150b_input_irqs[i], ret);
++	}
++
 +	ret = devm_delayed_work_autocancel(dev, &batt->wdog_work,
 +					   pm8150b_wdog_work);
 +	if (ret)
@@ -2506,7 +2922,6 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	schedule_delayed_work(&batt->wdog_work,
 +			      msecs_to_jiffies(WDOG_PET_INTERVAL_MS));
 +
-+	platform_set_drvdata(pdev, batt);
 +	dev_info(dev, "PM8150B battery and charger registered\n");
 +	return 0;
 +}

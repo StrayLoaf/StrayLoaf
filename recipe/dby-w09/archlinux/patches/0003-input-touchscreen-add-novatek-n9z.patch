@@ -1,52 +1,13 @@
 From: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 Subject: [PATCH] input: touchscreen: add Novatek N9Z SPI touchscreen
 
-Applied to Linux 7.3.4.
+Applied to Linux 7.3.10.
 
 Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 
---- a/drivers/input/touchscreen/Kconfig
-+++ b/drivers/input/touchscreen/Kconfig
-@@ -701,6 +701,25 @@
- 	  To compile this driver as a module, choose M here: the
- 	  module will be called novatek-nvt-ts.
- 
-+config TOUCHSCREEN_NOVATEK_N9Z
-+	tristate "Novatek N9Z series SPI touchscreen support"
-+	# Needs drm_panel follower; depends on DRM so DRM=m limits this driver to m
-+	depends on DRM
-+	depends on SPI
-+	select INPUT_MT
-+	help
-+	  Say Y here if you have a Novatek N9Z series touch controller
-+	  connected over SPI. The controller has no firmware of its own;
-+	  the driver downloads the AFE firmware whenever the attached
-+	  panel is enabled, reads raw capacitive frames from the interrupt
-+	  handler, and reports multitouch coordinates. If the device tree
-+	  links the controller to a DRM panel through the "panel" property,
-+	  the driver follows the panel power state and reinitializes the
-+	  controller after every screen-on.
-+
-+	  To compile this driver as a module, choose M here: the
-+	  module will be called novatek-n9z.
-+
- config TOUCHSCREEN_IMAGIS
- 	tristate "Imagis touchscreen support"
- 	depends on I2C
---- a/drivers/input/touchscreen/Makefile
-+++ b/drivers/input/touchscreen/Makefile
-@@ -69,6 +69,8 @@
- obj-$(CONFIG_TOUCHSCREEN_MSG2638)	+= msg2638.o
- obj-$(CONFIG_TOUCHSCREEN_MTOUCH)	+= mtouch.o
- obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS)	+= novatek-nvt-ts.o
-+obj-$(CONFIG_TOUCHSCREEN_NOVATEK_N9Z)	+= novatek-n9z.o
-+novatek-n9z-y := novatek-n9z-core.o novatek-n9z-fw.o novatek-n9z-afe.o
- obj-$(CONFIG_TOUCHSCREEN_HP600)		+= hp680_ts_input.o
- obj-$(CONFIG_TOUCHSCREEN_HP7XX)		+= jornada720_ts.o
- obj-$(CONFIG_TOUCHSCREEN_IPAQ_MICRO)	+= ipaq-micro-ts.o
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/input/touchscreen/novatek,n9z.yaml
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,80 @@
 +# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 +%YAML 1.2
 +---
@@ -91,25 +52,10 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +  touchscreen-size-x: true
 +  touchscreen-size-y: true
 +
-+  novatek,x-calibration:
-+    $ref: /schemas/types.yaml#/definitions/uint32-array
-+    minItems: 4
-+    maxItems: 20
-+    description: |
-+      Piecewise linear mapping from raw X coordinates to panel pixels,
-+      given as raw/panel pairs. Raw values shall be strictly increasing.
-+      When absent the driver maps the raw axis linearly onto the
-+      touchscreen size.
-+
-+  novatek,y-calibration:
-+    $ref: /schemas/types.yaml#/definitions/uint32-array
-+    minItems: 4
-+    maxItems: 20
-+    description: |
-+      Piecewise linear mapping from raw Y coordinates to panel pixels,
-+      given as raw/panel pairs. Raw values shall be strictly increasing.
-+      When absent the driver maps the raw axis linearly onto the
-+      touchscreen size.
++  panel:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: DSI panel whose power state and orientation the touch
++      controller follows.
 +
 +required:
 +  - compatible
@@ -131,7 +77,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +        touchscreen@0 {
 +            compatible = "novatek,n9z-spi";
 +            reg = <0>;
-+            spi-max-frequency = <16000000>;
++            spi-max-frequency = <19200000>;
 +
 +            interrupt-parent = <&tlmm>;
 +            interrupts = <39 IRQ_TYPE_EDGE_FALLING>;
@@ -139,291 +85,1520 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +
 +            touchscreen-size-x = <1600>;
 +            touchscreen-size-y = <2560>;
-+            novatek,x-calibration = <0 0 794 799 1600 1599>;
-+            novatek,y-calibration = <0 0 687 677 2560 2559>;
 +        };
 +    };
 +
-+...
---- /dev/null
-+++ b/drivers/input/touchscreen/novatek-n9z.h
-@@ -0,0 +1,272 @@
-+/* SPDX-License-Identifier: GPL-2.0-only */
-+/*
-+ * Novatek N9Z 系列 SPI 触摸控制器驱动共享定义。
-+ *
-+ * 控制器不保存固件，每次面板上电后由主机把 AFE 固件写入 SRAM。
-+ * AFE 帧由 2 字节 SPI 前导、4 字节状态字和 1598 个 16 位节点组成；
-+ * 状态字不占用电容节点，节点流从帧偏移 6 开始。
-+ *
-+ * 行列数来自厂商算法参数 W2599Z1300_caplimit_default.csv 的
-+ * row_col_num 段：50 行、32 列。
-+ */
+--- a/drivers/input/touchscreen/Kconfig
++++ b/drivers/input/touchscreen/Kconfig
+@@ -701,6 +701,25 @@ config TOUCHSCREEN_NOVATEK_NVT_TS
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called novatek-nvt-ts.
+ 
++config TOUCHSCREEN_NOVATEK_N9Z
++	tristate "Novatek N9Z series SPI touchscreen support"
++	# Needs drm_panel follower; depends on DRM so DRM=m limits this driver to m
++	depends on DRM
++	depends on SPI
++	select INPUT_MT
++	help
++	  Say Y here if you have a Novatek N9Z series touch controller
++	  connected over SPI. The controller has no firmware of its own;
++	  the driver downloads the AFE firmware whenever the attached
++	  panel is enabled, reads raw capacitive frames from the interrupt
++	  handler, and reports multitouch coordinates. If the device tree
++	  links the controller to a DRM panel through the "panel" property,
++	  the driver follows the panel power state and reinitializes the
++	  controller after every screen-on.
 +
-+#ifndef _NOVATEK_N9Z_H
-+#define _NOVATEK_N9Z_H
++	  To compile this driver as a module, choose M here: the
++	  module will be called novatek-n9z.
++
+ config TOUCHSCREEN_IMAGIS
+ 	tristate "Imagis touchscreen support"
+ 	depends on I2C
+--- a/drivers/input/touchscreen/Makefile
++++ b/drivers/input/touchscreen/Makefile
+@@ -69,6 +69,8 @@ obj-$(CONFIG_TOUCHSCREEN_MMS114)	+= mms114.o
+ obj-$(CONFIG_TOUCHSCREEN_MSG2638)	+= msg2638.o
+ obj-$(CONFIG_TOUCHSCREEN_MTOUCH)	+= mtouch.o
+ obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS)	+= novatek-nvt-ts.o
++obj-$(CONFIG_TOUCHSCREEN_NOVATEK_N9Z)	+= novatek-n9z.o
++novatek-n9z-y := novatek-n9z-core.o novatek-n9z-fw.o novatek-n9z-afe.o
+ obj-$(CONFIG_TOUCHSCREEN_HP600)		+= hp680_ts_input.o
+ obj-$(CONFIG_TOUCHSCREEN_HP7XX)		+= jornada720_ts.o
+ obj-$(CONFIG_TOUCHSCREEN_IPAQ_MICRO)	+= ipaq-micro-ts.o
+--- /dev/null
++++ b/drivers/input/touchscreen/novatek-n9z-afe.c
+@@ -0,0 +1,1465 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Novatek N9Z 系列 AFE 帧解算与输入上报。
++ *
++ * 每个 AFE 帧包含 1598 个电容节点，按 32 列 × 50 行排列。驱动逐节点
++ * 相对基线求差，按阈值划分连通区域，用信号强度加权质心得到触点
++ * 位置，再换算成面板像素坐标、按面板安装方向旋转到逻辑显示方向，
++ * 最后通过多点触控接口上报。
++ *
++ * 帧前 4 字节状态字不属于节点流。早期实现把它当作节点 0、1，导致所有
++ * 坐标整体偏移约两列，表现为触摸区域偏向右下；这里从帧偏移 6 开始
++ * 读取节点，节点位置即为物理列行。
++ */
 +
 +#include <linux/bitmap.h>
-+#include <linux/mutex.h>
-+#include <linux/types.h>
-+#include <linux/workqueue.h>
++#include <linux/device.h>
++#include <linux/input.h>
++#include <linux/input/mt.h>
++#include <linux/jiffies.h>
++#include <linux/math.h>
++#include <linux/math64.h>
++#include <linux/module.h>
++#include <linux/property.h>
++#include <linux/spi/spi.h>
++#include <linux/string.h>
++#include <linux/unaligned.h>
 +
-+#include <drm/drm_panel.h>
++#include "novatek-n9z.h"
 +
-+struct gpio_desc;
-+struct input_dev;
-+struct spi_device;
-+struct device;
++static unsigned int threshold = 0x400;
++module_param(threshold, uint, 0644);
++MODULE_PARM_DESC(threshold, "触点判定阈值，节点相对基线的偏移量");
 +
-+#define NVT_ROWS		50
-+#define NVT_COLS		32
-+#define NVT_NODE_COUNT		(NVT_ROWS * NVT_COLS)
++static unsigned int pen_amp_enter = NVT_PEN_AMP_ENTER;
++module_param(pen_amp_enter, uint, 0644);
++MODULE_PARM_DESC(pen_amp_enter, "笔悬浮进入门限，高出动态噪声底的节点差值");
 +
-+/*
-+ * AFE 帧布局。厂商帧长表为 0xC80，单次传输再加 3 字节：
-+ * 2 字节 SPI 前导、4 字节状态字、1598 个节点、1 字节尾部数据。
-+ * 状态字占据帧偏移 2..5，节点流从偏移 6 开始，不能当作两个电容
-+ * 节点参与解算，否则坐标会整体偏移约两列。
-+ */
-+#define NVT_FRAME_PREAMBLE	2
-+#define NVT_FRAME_STATUS_BYTES	4
-+#define NVT_FRAME_NODE_OFFSET	(NVT_FRAME_PREAMBLE + NVT_FRAME_STATUS_BYTES)
-+#define NVT_FRAME_NODES		(NVT_NODE_COUNT - NVT_FRAME_STATUS_BYTES / 2)
-+#define NVT_FRAME_LEN		0xC83
-+
-+#define NVT_CMD_GET_FRAME	0x20
-+#define NVT_PAGE_WRITE		0xFF
++static unsigned int pen_amp_hold = NVT_PEN_AMP_HOLD;
++module_param(pen_amp_hold, uint, 0644);
++MODULE_PARM_DESC(pen_amp_hold, "已悬浮时的保持门限");
 +
 +/*
-+ * 帧长表的其他表项：厂商 HAL 同时记录 0xC80、0xC8E、0xCB6 与 0x310。
-+ * 0xC80 是手指电容帧，笔扫描模式下的帧长可能切换到更大的表项，
-+ * 调试时通过 frame_len 参数读取更长的数据观察尾部。最大值 0xCB9
-+ * 即 3257 字节，是完整笔扫描帧的长度。
++ * 手掌与握持抑制。整掌按在面板上时固件会把它拆成多个小区域，
++ * 单个面积与手指接近，因此用“同时触点数量”作为主要判据。
 + */
-+#define NVT_FRAME_MAX_LEN	(0xCB6 + 3)
++static unsigned int palm_area = 16;
++module_param(palm_area, uint, 0644);
++MODULE_PARM_DESC(palm_area, "单个区域达到该节点数即判为手掌，0 关闭");
++
++static unsigned int palm_edge_area = 20;
++module_param(palm_edge_area, uint, 0644);
++MODULE_PARM_DESC(palm_edge_area, "位于边缘附近时判为手掌的节点数，0 关闭");
++
++static unsigned int palm_edge_margin = 4;
++module_param(palm_edge_margin, uint, 0644);
++MODULE_PARM_DESC(palm_edge_margin, "边缘判定的行列节点距离");
++
++static unsigned int palm_max_contacts = 5;
++module_param(palm_max_contacts, uint, 0644);
++MODULE_PARM_DESC(palm_max_contacts, "同时触点超过该数量时整帧丢弃，0 关闭");
 +
 +/*
-+ * 主动笔扫描帧在节点流开头的同步字。笔帧的线数据布局与手指电容帧
-+ * 完全不同，进入手指解算会产生错误坐标；驱动识别并跳过这些帧，
-+ * 坐标解码与笔 input 设备另行处理。
++ * 上报值平滑。位置只在慢速时收窄步长：单帧位移小于 freeze_dist 时完全不动，
++ * 超过 still_dist 直接透传，避免划动时增加延迟。尺寸变化本来就慢，用固定权重。
++ * 权重为 256 表示关闭。
 + */
-+#define NVT_PEN_SYNC0		0xa5
-+#define NVT_PEN_SYNC1		0x5a
-+#define NVT_PEN_SYNC_LEN	4
++static unsigned int pos_alpha = 128;
++module_param(pos_alpha, uint, 0644);
++MODULE_PARM_DESC(pos_alpha, "慢速段的位置平滑权重，256 关闭");
++
++static unsigned int size_alpha = 64;
++module_param(size_alpha, uint, 0644);
++MODULE_PARM_DESC(size_alpha, "接触尺寸的平滑权重，256 关闭");
++
++static unsigned int freeze_dist = 8;
++module_param(freeze_dist, uint, 0644);
++MODULE_PARM_DESC(freeze_dist, "单帧位移低于该值时位置不再更新，上报单位，1 单位 1/8 px");
++
++static unsigned int still_dist = 48;
++module_param(still_dist, uint, 0644);
++MODULE_PARM_DESC(still_dist, "单帧位移超过该值时位置透传，上报单位");
 +
 +/*
-+ * 笔扫描帧布局：帧偏移 6 起为同步字，随后 2 字节序号，节点数据从
-+ * 偏移 12 开始。节点编号以偏移 12 为 0，与 HarmonyOS 侧采集的
-+ * pen_XXXX.bin（以同步字开头、节点从 6 开始）一致。
-+ *
-+ * X 轴为 893..924 连续 32 线。厂商标定脚本使用 896 作为窗口起点，
-+ * 该偏移在中部被线性截距吸收，左边缘的峰值落到窗口之外，实测
-+ * 峰值出现在节点 893/894，因此以 893 为起点。
-+ *
-+ * Y 轴为两组 4 相位跨步数组，基址 989 与 1385，每相位读
-+ * base+p, base+p+4, ... 共 50 线，选择幅度最大的相位。
++ * 接触尺寸增益，Q11 定点。二阶矩给出的是标准差，乘多少倍当直径属于
++ * 口径问题：2048 相当于 2σ，默认 4096 相当 4σ，按本板实测落在 9 mm
++ * 手指的 100 px 附近。可通过参数现场调，不必重建内核。
 + */
-+#define NVT_PEN_NODE_OFFSET	(NVT_FRAME_NODE_OFFSET + NVT_PEN_SYNC_LEN + 2)
-+#define NVT_PEN_X_OFF		893
-+#define NVT_PEN_X_LINES		32
-+#define NVT_PEN_Y_BASE0		989
-+#define NVT_PEN_Y_BASE1		1385
-+#define NVT_PEN_Y_PHASES	4
-+#define NVT_PEN_Y_SLOTS		50
-+#define NVT_PEN_Y_STRIDE	4
-+
-+/* 第二组 Y 数组的最后一条线，以及覆盖它的最短帧长 */
-+#define NVT_PEN_NODE_MAX	(NVT_PEN_Y_BASE1 + NVT_PEN_Y_PHASES - 1 + \
-+				 (NVT_PEN_Y_SLOTS - 1) * NVT_PEN_Y_STRIDE)
-+#define NVT_PEN_FRAME_LEN	(NVT_PEN_NODE_OFFSET + (NVT_PEN_NODE_MAX + 1) * 2)
-+
-+/* 笔离开后保持悬浮坐标的时间，超过后上报 BTN_TOOL_PEN=0 */
-+#define NVT_PEN_RELEASE_MS	100
-+
-+/* 单帧坐标跳变门限，超过视为信号衰减时的噪声峰值 */
-+#define NVT_PEN_JUMP_LIMIT	300
-+
-+#define NVT_SW_RESET_ADDR	0x3F0FE
-+#define NVT_SW_RESET_IDLE	0xAA
-+#define NVT_BOOTLOADER_ENTER	0x69
-+
-+#define NVT_NODE_BASELINE	0x8000
-+#define NVT_MAX_TOUCH		10
-+#define NVT_TRACK_DIST		8	/* 同一触点跨帧匹配上限，单位节点 */
-+#define NVT_DEFAULT_WIDTH	1600
-+#define NVT_DEFAULT_HEIGHT	2560
-+
-+/* 分段线性校准最多支持的节点对数 */
-+#define NVT_CAL_MAX		10
-+
-+/* 检测到大面积手掌后抑制碎片的持续时间 */
-+#define NVT_PALM_LOCK_MS	300
++static unsigned int size_gain = 4096;
++module_param(size_gain, uint, 0644);
++MODULE_PARM_DESC(size_gain, "接触尺寸增益，Q11 定点：2048 为 2σ，4096 为 4σ");
 +
 +/*
-+ * AFE 有效性判定。固件未启动 AFE 时，0x20 命令回落到 SRAM，返回的数据
-+ * 相对基线的分布与电容帧完全不同：正常帧有 99% 以上的节点落在基线附近，
-+ * 回落数据只有 20% 左右。用该比例区分两种状态，避免把 SRAM 内容当作
-+ * 触点上报。
++ * 触摸右边缘时固件会在第 0 列产生一个单节点鬼影，与真实触点同一行。
++ * 该区域位于显示区之外，按面积与列号直接丢弃。
 + */
-+#define NVT_AFE_WINDOW		0x1000
-+#define NVT_AFE_VALID_PCT	70
++static unsigned int edge_ghost_area = 6;
++module_param(edge_ghost_area, uint, 0644);
++MODULE_PARM_DESC(edge_ghost_area, "第 0 列鬼影触点的最大节点数，0 关闭");
 +
 +/*
-+ * 连续无效帧达到上限后重新初始化。面板上电后 AFE 需要一段启动时间，
-+ * 因此恢复流程先轮询有效帧，再打开中断。
++ * 逐节点动态基线。节点零点会随温度与面板老化缓慢漂移，固定基线会把
++ * 这种漂移读成压力与触点。预热阶段取多帧平均，之后每个节点独立向
++ * 静默采样靠近；只冻结强触点及其邻域，避免一个坏点拖住整帧跟踪。
 + */
-+#define NVT_AFE_LOST_FRAMES	4
-+#define NVT_BAD_FRAME_LIMIT	32
-+#define NVT_SETTLE_MAX_MS	10000	/* 启动校准暂态的最长等待时间 */
-+#define NVT_AFE_POLL_TRIES	25	/* 每次 20 ms，最长等待 500 ms */
-+#define NVT_AFE_POLL_MS		20
-+#define NVT_INIT_RETRIES	3
-+#define NVT_INIT_RETRY_MS	200
++static unsigned int touch_baseline = 1;
++module_param(touch_baseline, uint, 0644);
++MODULE_PARM_DESC(touch_baseline, "逐节点建立电容基线，0 使用固定 0x8000");
 +
-+/* 固件下载寄存器与分段格式，来自厂商 AFE HAL 的下载流程 */
-+#define NVT_FW_TX_BLOCK		0x13FD
-+#define NVT_FW_SEG_MAX		16
-+#define NVT_FW_MAX_SIZE		0x30000
-+#define NVT_REG_TX_AUTO_COPY	0x3F7E8
-+#define NVT_REG_BOOT_READY	0x3F10D
-+#define NVT_REG_BLD_CRC_EN	0x3F30E
-+#define NVT_REG_CMD		0x2FE50
-+#define NVT_REG_FW_STAMP	0x2FE77
-+#define NVT_REG_FW_STATUS	0x2FE60
++static unsigned int baseline_frames = 16;
++module_param(baseline_frames, uint, 0644);
++MODULE_PARM_DESC(baseline_frames, "动态基线预热帧数");
 +
 +/*
-+ * 笔扫描固件命令。载荷为 6 字节：命令、子命令、两个参数、stamp 与
-+ * 校验和，写入 0x2FE50 后轮询 0x2FE77 回读 stamp 确认固件已处理。
-+ * 命令含义来自厂商 HAL。
++ * 峰值窗口质心。连通区域只负责面积、手掌与鬼影判定，坐标改为在峰
++ * 值节点周围 2r+1 方窗内重新加权，低幅节点以较低门限参与。
 + */
-+#define NVT_FW_CMD_STYLUS_STATUS	0xC2
-+#define NVT_FW_CMD_STYLUS_PARAM		0xCA
-+#define NVT_FW_CMD_STYLUS_CFG		0x2A
-+#define NVT_FW_CMD_AFE_MODE		0x1D
-+#define NVT_FW_CMD_KEEPALIVE		0x3B
-+#define NVT_FW_HANDSHAKE		0xBB
-+#define NVT_FW_CMD_RETRIES		5
-+#define NVT_STYLUS_CMD_DISABLE		0x00
-+#define NVT_STYLUS_CMD_ENABLE		0x01
-+#define NVT_STYLUS_CMD_STATUS		0x02
-+#define NVT_STYLUS_PARAM_FREQ		0x00
-+#define NVT_STYLUS_PARAM_ID		0x04
-+#define NVT_STYLUS_PARAM_PRESS		0x05
-+#define NVT_REG_FW_DMA_INFO	0x3F7F1
-+#define NVT_FW_START_CMD	0xAE
++static unsigned int threshold_low = 220;
++module_param(threshold_low, uint, 0644);
++MODULE_PARM_DESC(threshold_low, "峰值窗口质心参与加权的低门限");
 +
-+struct nvt_contact {
-+	bool used;	/* 槽位占用标记，仅对 prev[] 有意义 */
-+	int id;
-+	int x;
-+	int y;
-+	int row;	/* 质心，单位 1/16 行 */
-+	int col;	/* 质心，单位 1/16 列 */
-+	int area;	/* 连通区域内的节点数 */
-+	int pressure;
-+	int major;
++static unsigned int centroid_radius = 2;
++module_param(centroid_radius, uint, 0644);
++MODULE_PARM_DESC(centroid_radius, "峰值窗口半径，单位节点，最大 4");
++
++/*
++ * 阵列边缘截断修正。接触中心落在感应阵列边界附近时，高斯峰的半侧
++ * 落在阵列之外，加权质心向阵列内部偏移。修正表由峰值窗口模型反演，
++ * 两个表分别对应手指与笔的实测峰宽，强度参数便于实机分级校准。
++ */
++static unsigned int touch_edge_strength = 256;
++module_param(touch_edge_strength, uint, 0644);
++MODULE_PARM_DESC(touch_edge_strength, "触控边缘截断修正强度，0..256");
++
++static unsigned int pen_edge_strength = 256;
++module_param(pen_edge_strength, uint, 0644);
++MODULE_PARM_DESC(pen_edge_strength, "手写笔边缘截断修正强度，0..256");
++
++#define NVT_EDGE_TABLE_STEP_BITS	5	/* 表步长 1/32 节点 */
++#define NVT_EDGE_TABLE_ENTRIES		49	/* 覆盖 0..1.5 节点 */
++#define NVT_EDGE_TABLE_SHIFT		(8 - NVT_EDGE_TABLE_STEP_BITS)
++
++/* 手指峰宽 sigma=1.0 节点，输出为反演后的节点坐标，单位 1/256 节点 */
++static const u16 nvt_touch_edge_tab[NVT_EDGE_TABLE_ENTRIES] = {
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 28, 44,
++	60, 75, 90, 104, 119, 133, 147, 161, 172, 183, 193, 204, 214, 224,
++	234, 244, 253, 263, 273, 282, 292, 301, 310, 320, 329, 338, 347,
++	357, 366, 375, 384,
 +};
 +
-+struct nvt_fw_seg {
-+	u32 bin_off;
-+	u32 sram;
-+	u32 size;
-+	u32 crc;
++/* 笔迹峰宽 sigma=0.92 节点，输出为反演后的线号坐标，单位 1/256 节点 */
++static const u16 nvt_pen_edge_tab[NVT_EDGE_TABLE_ENTRIES] = {
++	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 11, 29, 46,
++	62, 78, 93, 108, 123, 128, 137, 149, 161, 173, 184, 195, 206, 217,
++	228, 238, 248, 259, 269, 279, 289, 298, 308, 318, 327, 337, 346,
++	356, 365, 375, 384,
 +};
 +
-+struct nvt_data {
-+	struct spi_device *spi;
-+	struct input_dev *input;
-+	struct input_dev *pen_input;
-+	struct gpio_desc *reset_gpio;
++/*
++ * 把阵列边缘附近的质心从截断坐标还原为真实位置。输入坐标以节点
++ * 索引为单位，frac_bits 为小数位数；两端对称处理，距边界超过表
++ * 覆盖范围时不改动。
++ */
++static s64 nvt_edge_unfold(s64 v, unsigned int lines, unsigned int frac_bits,
++			   const u16 *tab, unsigned int strength)
++{
++	s64 max, margin, side, m_q8, mu_q8, delta_q8;
++	unsigned int idx, frac, shift;
++	bool high_side;
 +
-+	u8 *tx_buf;
-+	u8 *rx_buf;
-+	s16 delta[NVT_NODE_COUNT];
-+	u16 stack[NVT_NODE_COUNT];
-+	unsigned long visited[BITS_TO_LONGS(NVT_NODE_COUNT)];
-+	struct nvt_contact prev[NVT_MAX_TOUCH];
-+	unsigned int next_id;
-+	bool touch_active;
-+	u32 x_max;
-+	u32 y_max;
++	if (!strength || lines < 2 || frac_bits < 8)
++		return v;
++	if (strength > 256)
++		strength = 256;
 +
-+	/* 悬浮笔状态：坐标与最近一次收到笔帧的时刻 */
-+	bool pen_active;
-+	int pen_x;
-+	int pen_y;
-+	unsigned long pen_last;
++	max = (s64)(lines - 1) << frac_bits;
++	if (v < 0)
++		v = 0;
++	if (v > max)
++		v = max;
++	margin = (s64)(NVT_EDGE_TABLE_ENTRIES - 1) <<
++		 (frac_bits - NVT_EDGE_TABLE_STEP_BITS);
++	if (v >= margin && v <= max - margin)
++		return v;
 +
-+	/* 设备树给出的 raw -> 面板像素分段线性校准节点 */
-+	u16 cal_x_raw[NVT_CAL_MAX];
-+	u16 cal_x_map[NVT_CAL_MAX];
-+	u16 cal_y_raw[NVT_CAL_MAX];
-+	u16 cal_y_map[NVT_CAL_MAX];
-+	unsigned int ncal_x;
-+	unsigned int ncal_y;
++	high_side = v > max - margin;
++	side = high_side ? max - v : v;
++	shift = frac_bits - 8;
++	m_q8 = side;
++	if (shift)
++		m_q8 = (side + ((s64)1 << (shift - 1))) >> shift;
++	idx = m_q8 >> NVT_EDGE_TABLE_SHIFT;
++	if (idx >= NVT_EDGE_TABLE_ENTRIES - 1) {
++		mu_q8 = m_q8;
++	} else {
++		frac = m_q8 & ((1 << NVT_EDGE_TABLE_SHIFT) - 1);
++		mu_q8 = tab[idx] +
++			div_s64((s64)((s32)tab[idx + 1] - (s32)tab[idx]) *
++				frac, 1 << NVT_EDGE_TABLE_SHIFT);
++	}
++	delta_q8 = div_s64((mu_q8 - m_q8) * (s64)strength, 256);
++	side += delta_q8 << shift;
++	if (side < 0)
++		side = 0;
++	if (side > max)
++		side = max;
++	return high_side ? max - side : side;
++}
 +
-+	/* 手掌大块检测与碎片抑制窗口 */
-+	bool palm_blob_seen;
-+	unsigned long palm_lock_until;
++/*
++ * 状态字是否表明 AFE 正在输出电容帧。固件处于 bootloader 或 AFE 任务
++ * 尚未启动时，读命令由 SRAM 通路应答，状态字为 40 00 00 00 一类数据，
++ * 过不了校验和。
++ */
++bool nvt_status_valid(const u8 *buf)
++{
++	/*
++	 * 前 2 字节为 SPI 哑字节，随后是 4 字节状态字。byte2 的 bit6
++	 * 是 AFE 帧标志，其余位随扫描状态变化；手指按下时实测首字节
++	 * 从 0x40 变为 0x44，不能按固定值比较。
++	 */
++	if (buf[0] != 0xff || buf[1] != 0xff || !(buf[2] & 0x40))
++		return false;
++
++	/* 状态字校验：byte2 的 bit6 为帧类型标志，四字节求和低 8 位为 0 */
++	return (u8)((buf[2] & 0xBF) + buf[3] + buf[4] + buf[5]) == 0;
++}
++
++/*
++ * 判定一次 0x20 读取的数据能否直接用于解算。状态字有效但节点整体
++ * 偏离基线时，IC 正处于启动校准阶段，暂态在数秒内自行结束。
++ */
++bool nvt_frame_valid(const u8 *buf)
++{
++	unsigned int i, near = 0;
++
++	if (!nvt_status_valid(buf))
++		return false;
++
++	for (i = 0; i < NVT_FRAME_NODES; i++) {
++		s16 delta = (s16)(get_unaligned_le16(buf +
++						     NVT_FRAME_NODE_OFFSET +
++						     i * 2) -
++				  NVT_NODE_BASELINE);
++
++		if (delta >= -NVT_AFE_WINDOW && delta <= NVT_AFE_WINDOW)
++			near++;
++	}
++
++	return near * 100 >= NVT_FRAME_NODES * NVT_AFE_VALID_PCT;
++}
++
++/*
++ * 笔扫描帧判定。状态字校验通过只说明 AFE 正在输出帧，手指电容帧与
++ * 笔扫描帧都会通过；笔帧在节点流开头带 a5 5a 5a a5 同步字，手指帧
++ * 不带。读取长度不足时无法检查同步字，按手指帧处理。
++ *
++ * 早期实现用状态字第 5 字节等于 0x06 判定，手指帧与笔帧该字节相同，
++ * 导致所有帧进入笔路径、手指触摸整体失效，不得沿用。
++ */
++bool nvt_pen_frame(const u8 *buf, unsigned int len)
++{
++	/* 先确认长度覆盖状态字与同步字，再读取缓冲区 */
++	if (len < NVT_FRAME_NODE_OFFSET + NVT_PEN_SYNC_LEN)
++		return false;
++
++	if (!nvt_status_valid(buf))
++		return false;
++
++	return buf[NVT_FRAME_NODE_OFFSET] == NVT_PEN_SYNC0 &&
++	       buf[NVT_FRAME_NODE_OFFSET + 1] == NVT_PEN_SYNC1 &&
++	       buf[NVT_FRAME_NODE_OFFSET + 2] == NVT_PEN_SYNC1 &&
++	       buf[NVT_FRAME_NODE_OFFSET + 3] == NVT_PEN_SYNC0;
++}
++
++/* 笔帧节点按节点编号读取，节点 0 位于帧偏移 12。 */
++static u16 nvt_pen_node(const u8 *buf, unsigned int node)
++{
++	return get_unaligned_le16(buf + NVT_PEN_NODE_OFFSET + node * 2);
++}
++
++/*
++ * 线阵列的动态噪声底。峰值之外选四个等距槽求平均，再留固定余量，
++ * 避免相邻区域串扰或整体抬高时把噪声峰值当成笔信号。
++ */
++static u16 nvt_pen_floor(const u16 *vals, unsigned int count,
++			 unsigned int peak, unsigned int start,
++			 unsigned int step)
++{
++	unsigned int i, sum = 0;
++
++	for (i = 0; i < 4; i++)
++		sum += vals[(peak + start + i * step) % count];
++
++	return sum / 4 + NVT_PEN_FLOOR_MARGIN;
++}
++
++/*
++ * 峰位附近五点质心，权重取高出噪声底的部分。返回线号索引坐标的
++ * q16（1/16384 线），半条线的电极中心偏移在像素换算时统一加入，
++ * 避免与边缘窗口修正重复计入。旧实现只比较相邻两线，五点窗口把
++ * 离散误差压到 1/16384 线。
++ */
++static s64 nvt_pen_centroid_q16(const u16 *vals, unsigned int count,
++				unsigned int peak, u16 floor)
++{
++	unsigned int lo = peak > 2 ? peak - 2 : 0;
++	unsigned int hi = min(peak + 2, count - 1);
++	s64 sum_w = 0, sum_pos = 0;
++	unsigned int i;
++
++	for (i = lo; i <= hi; i++) {
++		int w = vals[i] > floor ? (int)vals[i] - (int)floor : 0;
++
++		if (w <= 0)
++			continue;
++		sum_w += w;
++		sum_pos += (s64)i * w;
++	}
++
++	if (!sum_w)
++		return (s64)peak << 14;
++
++	return div_s64(sum_pos << 14, sum_w);
++}
++
++/*
++ * X 轴取自块 1 的 6×32 阵列。先定位整组峰值列，再按每行自己的远端
++ * 噪声底计算峰高；选中强行及相邻超过峰值 25% 的行，逐行扣除底噪后
++ * 合并成 32 列剖面，最后对剖面求五点质心。幅度取最强行的峰高，
++ * 与单行解算时的门限量级一致。
++ */
++static bool nvt_pen_x_track(const u8 *buf, s64 *q16, unsigned int *amp)
++{
++	u16 rows[NVT_PEN_X_ZONES][NVT_PEN_X_LINES];
++	u16 profile[NVT_PEN_X_LINES] = { 0 };
++	u16 floors[NVT_PEN_X_ZONES];
++	unsigned int scores[NVT_PEN_X_ZONES];
++	bool use[NVT_PEN_X_ZONES] = { 0 };
++	unsigned int zone, col, peak_col = 0;
++	unsigned int best_val = 0, best_col = 0;
++	unsigned int strong_zone = 0, strong_score = 0;
++
++	for (zone = 0; zone < NVT_PEN_X_ZONES; zone++) {
++		for (col = 0; col < NVT_PEN_X_LINES; col++) {
++			u16 v = nvt_pen_node(buf, NVT_PEN_X_BASE +
++					     zone * NVT_PEN_X_LINES + col);
++
++			rows[zone][col] = v;
++			if (v > best_val) {
++				best_val = v;
++				best_col = col;
++			}
++		}
++	}
++
++	for (zone = 0; zone < NVT_PEN_X_ZONES; zone++) {
++		floors[zone] = nvt_pen_floor(rows[zone], NVT_PEN_X_LINES,
++					     best_col, 10, 4);
++		scores[zone] = rows[zone][best_col] > floors[zone] ?
++			       rows[zone][best_col] - floors[zone] : 0;
++		if (scores[zone] > strong_score) {
++			strong_score = scores[zone];
++			strong_zone = zone;
++		}
++	}
++	if (!strong_score) {
++		*amp = 0;
++		*q16 = 0;
++		return false;
++	}
++
++	use[strong_zone] = true;
++	if (strong_zone > 0 &&
++	    scores[strong_zone - 1] * 4 >= strong_score)
++		use[strong_zone - 1] = true;
++	if (strong_zone + 1 < NVT_PEN_X_ZONES &&
++	    scores[strong_zone + 1] * 4 >= strong_score)
++		use[strong_zone + 1] = true;
++
++	for (zone = 0; zone < NVT_PEN_X_ZONES; zone++) {
++		if (!use[zone])
++			continue;
++		for (col = 0; col < NVT_PEN_X_LINES; col++) {
++			u16 v = rows[zone][col];
++			u32 sum;
++
++			if (v <= floors[zone])
++				continue;
++			sum = profile[col] + v - floors[zone];
++			profile[col] = (u16)min(sum, 0xffffu);
++		}
++	}
++	for (col = 1; col < NVT_PEN_X_LINES; col++)
++		if (profile[col] > profile[peak_col])
++			peak_col = col;
++	if (!profile[peak_col]) {
++		*amp = 0;
++		*q16 = 0;
++		return false;
++	}
++
++	*amp = strong_score;
++	*q16 = nvt_pen_centroid_q16(profile, NVT_PEN_X_LINES, peak_col, 0);
++	return true;
++}
++
++/*
++ * 在 Y 轴的 4 列子通道中选择信号最强的一列。每列按自己的噪声底
++ * 计算峰高，避免列间底噪不同造成的误选；选中列后再求五点质心。
++ */
++static bool nvt_pen_y_track(const u8 *buf, unsigned int base,
++			    s64 *q16, unsigned int *amp)
++{
++	u16 vals[NVT_PEN_Y_SLOTS], best_vals[NVT_PEN_Y_SLOTS];
++	unsigned int phase, i;
++	unsigned int best_slot = 0, best_score = 0;
++	u16 best_floor = 0;
++	bool found = false;
++
++	for (phase = 0; phase < NVT_PEN_Y_PHASES; phase++) {
++		unsigned int slot = 0;
++		u16 floor, score;
++
++		for (i = 0; i < NVT_PEN_Y_SLOTS; i++)
++			vals[i] = nvt_pen_node(buf, base + phase +
++					       i * NVT_PEN_Y_STRIDE);
++		for (i = 1; i < NVT_PEN_Y_SLOTS; i++)
++			if (vals[i] > vals[slot])
++				slot = i;
++
++		floor = nvt_pen_floor(vals, NVT_PEN_Y_SLOTS, slot, 15, 5);
++		score = vals[slot] > floor ? vals[slot] - floor : 0;
++		if (score > best_score) {
++			best_score = score;
++			best_slot = slot;
++			best_floor = floor;
++			memcpy(best_vals, vals, sizeof(best_vals));
++			found = true;
++		}
++	}
++
++	if (!found) {
++		*amp = 0;
++		*q16 = 0;
++		return false;
++	}
++
++	*amp = best_score;
++	*q16 = nvt_pen_centroid_q16(best_vals, NVT_PEN_Y_SLOTS,
++				    best_slot, best_floor);
++	return true;
++}
++
++/*
++ * 逻辑显示的宽高。面板按 90 度或 270 度安装时，DRM 上报的逻辑显示是
++ * 原生分辨率交换长边后的结果，输入设备的上报范围要与之保持一致。
++ */
++void nvt_logical_size(const struct nvt_data *ts, u32 *width, u32 *height)
++{
++	switch (ts->orientation) {
++	case DRM_MODE_PANEL_ORIENTATION_RIGHT_UP:
++	case DRM_MODE_PANEL_ORIENTATION_LEFT_UP:
++		*width = ts->y_max;
++		*height = ts->x_max;
++		break;
++	default:
++		*width = ts->x_max;
++		*height = ts->y_max;
++		break;
++	}
++}
++
++/*
++ * 面板原生像素到逻辑显示像素的旋转。
++ *
++ * 本板的面板是 1600 x 2560 的竖屏面板，以 90 度装在横屏设备上，设备树
++ * panel 节点因此写 rotation = <90>。DRM 把逻辑显示报成 2560 x 1600，
++ * SurfaceFlinger 按同一方向旋转合成；InputReader 只在逻辑显示范围内按
++ * 比例缩放原始坐标，不补这层旋转。驱动如果直接上报原生坐标，手指向上
++ * 的滑动会落到逻辑的 +X，表现为整体偏转 90 度、滑动方向全错。这里按
++ * 面板方向对调两根轴并翻转对应方向，再上报逻辑显示坐标。
++ */
++static void nvt_rotate(const struct nvt_data *ts, int *x, int *y)
++{
++	int nx = *x;
++	int ny = *y;
++	u32 x_span = ts->x_max * NVT_COORD_SCALE;
++	u32 y_span = ts->y_max * NVT_COORD_SCALE;
++
++	switch (ts->orientation) {
++	case DRM_MODE_PANEL_ORIENTATION_RIGHT_UP:
++		*x = ny;
++		*y = x_span - 1 - nx;
++		break;
++	case DRM_MODE_PANEL_ORIENTATION_LEFT_UP:
++		*x = y_span - 1 - ny;
++		*y = nx;
++		break;
++	case DRM_MODE_PANEL_ORIENTATION_BOTTOM_UP:
++		*x = x_span - 1 - nx;
++		*y = y_span - 1 - ny;
++		break;
++	default:
++		break;
++	}
++}
++
++/*
++ * 线号换算面板像素。笔阵列与手指电极铺在同一块显示有效区上，
++ * 32 条 X 线与 50 条 Y 线等间距，线 i 的中心位于 (i + 0.5) / n 处。
++ * q16 以 1/16384 线号为单位，这里并入半条线的电极中心偏移。
++ */
++static int nvt_pen_px(s64 q16, unsigned int lines, u32 max)
++{
++	s64 span = (s64)max * NVT_COORD_SCALE;
++	s64 px = div_s64(q16 * span + (s64)8192 * span, 16384LL * lines);
++
++	return clamp_val(px, 0, span - 1);
++}
++
++/*
++ * 解算一帧笔扫描数据并上报悬浮坐标。笔帧与手指帧在中断中二选一，
++ * 这里只做坐标与 BTN_TOOL_PEN，压力与按键由蓝牙链路在合并层提供。
++ *
++ * 悬浮状态用幅度迟滞维护：进入要求峰高超过 220，已进入时降到 140
++ * 仍保持；连续多帧低于保持门限才上报离开，避免笔尖轻微倾斜或信号
++ * 抖动造成光标闪烁。坐标经零滞后自适应滤波，低速抑抖，快速透传。
++ */
++bool nvt_process_pen_frame(struct nvt_data *ts, unsigned int len)
++{
++	const u8 *buf = ts->rx_buf;
++	unsigned int amp0 = 0, amp1 = 0, amp_x = 0, amp_y;
++	unsigned int th;
++	s64 xq, yq0 = 0, yq1 = 0, yq;
++	bool ok0, ok1, x_ok;
++	int x, y;
++
++	if (len < NVT_PEN_FRAME_LEN || !ts->pen_input)
++		return false;
++
++	x_ok = nvt_pen_x_track(buf, &xq, &amp_x);
++	ok0 = nvt_pen_y_track(buf, NVT_PEN_Y_BASE0, &yq0, &amp0);
++	ok1 = nvt_pen_y_track(buf, NVT_PEN_Y_BASE1, &yq1, &amp1);
 +
 +	/*
-+	 * 笔扫描固件命令。stamp 为固件命令序号；applied 记录已经下发
-+	 * 成功的参数，AFE 重新初始化后清零以便重新下发。
++	 * 两组 Y 数组的线距相差约 3%，同一位置的线号也偏移将近一条线。
++	 * 按幅度加权等于混合两套标尺，权重随笔的横向位置变化时 Y 会
++	 * 漂移近一个线距。整组使用并留两倍余量，避免在两组间来回跳。
 +	 */
-+	struct delayed_work pen_cmd_work;
-+	u8 pen_stamp;
-+	unsigned int pen_enable_applied;
-+	unsigned int pen_status_applied;
-+	unsigned long pen_heartbeat_until;
++	if (ok1 && (!ok0 || amp1 > amp0 * 2)) {
++		yq = yq1;
++		amp_y = amp1;
++	} else {
++		yq = yq0;
++		amp_y = amp0;
++	}
++
++	th = ts->pen_in_range ? READ_ONCE(pen_amp_hold) :
++				READ_ONCE(pen_amp_enter);
++	if (!x_ok || !(ok0 || ok1) || amp_x < th || amp_y < th) {
++		if (!ts->pen_in_range)
++			return true;
++		ts->pen_lost_frames++;
++		if (ts->pen_lost_frames >= (ts->pen_pressure ?
++					    NVT_PEN_LOST_FRAMES :
++					    NVT_PEN_HOVER_LOST_FRAMES)) {
++			nvt_release_pen(ts);
++			ts->pen_in_range = false;
++			ts->pen_lost_frames = 0;
++		}
++		return true;
++	}
++
++	ts->pen_in_range = true;
++	ts->pen_lost_frames = 0;
 +
 +	/*
-+	 * 面板电源状态机。面板通知回调可能与中断线程、恢复工作并发，
-+	 * power_lock 串行化初始化、挂起、AFE 状态变更以及固件命令通道。
++	 * 笔尖落在阵列边缘时峰形被边界截断，五点质心向屏内偏移。
++	 * 修正在线号坐标上进行，像素换算继续只加一次半线偏移。
 +	 */
-+	struct drm_panel_follower follower;
-+	/* 串行化初始化、挂起、AFE 状态变更与固件命令通道 */
-+	struct mutex power_lock;
-+	struct delayed_work resume_work;
-+	bool panel_on;
-+	bool afe_ready;
-+	bool irq_enabled;
-+	bool reinit_pending;
-+	unsigned int bad_frames;
-+	unsigned int dead_frames;
-+	unsigned long bad_since;
-+	unsigned int init_retries;
-+};
++	xq = nvt_edge_unfold(xq, NVT_PEN_X_LINES, 14, nvt_pen_edge_tab,
++			     READ_ONCE(pen_edge_strength));
++	yq = nvt_edge_unfold(yq, NVT_PEN_Y_SLOTS, 14, nvt_pen_edge_tab,
++			     READ_ONCE(pen_edge_strength));
 +
-+/* SPI 传输层，novatek-n9z-core.c */
-+int nvt_send_fw_cmd(struct nvt_data *ts, u8 cmd, u8 subcmd, u8 arg0, u8 arg1);
-+int nvt_page_write(struct spi_device *spi, u32 addr);
-+int nvt_write(struct spi_device *spi, u32 addr, u8 val);
-+int nvt_read(struct spi_device *spi, u32 addr, u8 *buf, size_t len);
-+int nvt_write_buf(struct spi_device *spi, u32 addr,
-+		  const u8 *data, size_t len);
-+int nvt_write_u24(struct spi_device *spi, u32 addr, u32 val);
-+int nvt_write_u32(struct spi_device *spi, u32 addr, u32 val);
-+int nvt_read_frame(struct nvt_data *ts);
++	x = nvt_pen_px(xq, NVT_PEN_X_LINES, ts->x_max);
++	y = nvt_pen_px(yq, NVT_PEN_Y_SLOTS, ts->y_max);
++	nvt_rotate(ts, &x, &y);
 +
-+/* 固件下载与芯片复位，novatek-n9z-fw.c */
-+int nvt_hw_init(struct nvt_data *ts);
++	/*
++	 * 笔快速离开时上行信号衰减，峰值可能跳到噪声线上，出现单帧
++	 * 数百像素的假跳变。以 130 Hz 以上的帧率，真实笔尖单帧不可能
++	 * 移动 300 像素；超过门限时按丢失帧计数，持续跳变则抬起悬浮。
++	 */
++	if (ts->pen_active &&
++	    (abs(x - ts->pen_x) > NVT_PEN_JUMP_LIMIT ||
++	     abs(y - ts->pen_y) > NVT_PEN_JUMP_LIMIT)) {
++		ts->pen_lost_frames++;
++		if (ts->pen_lost_frames >= NVT_PEN_LOST_FRAMES) {
++			nvt_release_pen(ts);
++			ts->pen_in_range = false;
++			ts->pen_lost_frames = 0;
++		}
++		return true;
++	}
 +
-+/* AFE 帧解算与输入上报，novatek-n9z-afe.c */
-+bool nvt_status_valid(const u8 *buf);
-+bool nvt_frame_valid(const u8 *buf);
-+bool nvt_pen_frame(const u8 *buf, unsigned int len);
-+bool nvt_process_pen_frame(struct nvt_data *ts, unsigned int len);
-+void nvt_release_pen(struct nvt_data *ts);
-+void nvt_dump_frame(const struct nvt_data *ts);
-+void nvt_process_frame(struct nvt_data *ts);
-+void nvt_release_contacts(struct nvt_data *ts);
-+void nvt_read_calibration(struct nvt_data *ts);
++	/*
++	 * 零滞后自适应滤波：低速时用 160/256 的权重压掉电极插值抖动，
++	 * 速度升高后线性过渡到直出，书写与悬停都不引入固定滞后。
++	 * 滤波在旋转后的逻辑坐标上进行，两轴速度门限含义一致。
++	 */
++	if (!ts->pen_active || !ts->pen_filter_valid) {
++		ts->pen_filt_x_q8 = (s32)x << 8;
++		ts->pen_filt_y_q8 = (s32)y << 8;
++		ts->pen_speed_q8 = 0;
++		ts->pen_filter_valid = true;
++	} else {
++		s32 tx = (s32)x << 8;
++		s32 ty = (s32)y << 8;
++		s32 dx = abs(tx - ts->pen_filt_x_q8);
++		s32 dy = abs(ty - ts->pen_filt_y_q8);
++		s32 spd, alpha;
 +
-+#endif /* _NOVATEK_N9Z_H */
++		ts->pen_speed_q8 += ((dx + dy - ts->pen_speed_q8) * 128) >> 8;
++		spd = ts->pen_speed_q8 >> 8;
++		if (spd <= 8)
++			alpha = 160;
++		else if (spd < 36)
++			alpha = 160 + ((spd - 8) * 96) / 28;
++		else
++			alpha = 256;
++		ts->pen_filt_x_q8 += ((tx - ts->pen_filt_x_q8) * alpha) >> 8;
++		ts->pen_filt_y_q8 += ((ty - ts->pen_filt_y_q8) * alpha) >> 8;
++	}
++	x = (ts->pen_filt_x_q8 + 128) >> 8;
++	y = (ts->pen_filt_y_q8 + 128) >> 8;
++
++	/*
++	 * 悬停期间坐标通常只在小范围内抖动，重复坐标不必刷新；离开
++	 * 后重新进入时必须重新上报 BTN_TOOL_PEN。
++	 */
++	if (!ts->pen_active || x != ts->pen_x || y != ts->pen_y) {
++		input_report_key(ts->pen_input, BTN_TOOL_PEN, 1);
++		input_report_abs(ts->pen_input, ABS_X, x);
++		input_report_abs(ts->pen_input, ABS_Y, y);
++
++		/*
++		 * 压力与橡皮来自蓝牙链路，它们的事件率低于扫描帧。
++		 * 每个坐标帧把当前状态重送一次，InputReader 才不会
++		 * 在只有坐标的帧里丢掉接触与工具类型。
++		 */
++		if (ts->pen_pressure)
++			input_report_abs(ts->pen_input, ABS_PRESSURE,
++					 ts->pen_pressure);
++		if (ts->pen_eraser)
++			input_report_key(ts->pen_input, BTN_TOOL_RUBBER, 1);
++		input_report_key(ts->pen_input, BTN_TOUCH,
++				 ts->pen_pressure > 0);
++		input_sync(ts->pen_input);
++		ts->pen_x = x;
++		ts->pen_y = y;
++		ts->pen_active = true;
++	}
++
++	ts->pen_last = jiffies;
++	return true;
++}
++
++/* 笔离开屏幕时清除悬浮、接触与工具按键状态，橡皮选择保留到会话断开。 */
++void nvt_release_pen(struct nvt_data *ts)
++{
++	ts->pen_in_range = false;
++	ts->pen_filter_valid = false;
++	ts->pen_lost_frames = 0;
++	ts->pen_tip_down = false;
++
++	if (!ts->pen_input)
++		return;
++	if (!ts->pen_active && !ts->pen_pressure)
++		return;
++
++	input_report_abs(ts->pen_input, ABS_PRESSURE, 0);
++	input_report_key(ts->pen_input, BTN_TOUCH, 0);
++	input_report_key(ts->pen_input, BTN_TOOL_PEN, 0);
++	input_report_key(ts->pen_input, BTN_TOOL_RUBBER, 0);
++	input_sync(ts->pen_input);
++	ts->pen_active = false;
++	ts->pen_pressure = 0;
++}
++
++/*
++ * 蓝牙 HID 侧的压力。坐标与压力来自两条链路，在同一个 input 设备
++ * 上合成：压力到达时沿用最近一帧笔扫描坐标，没有坐标就不上报，
++ * 以免压力挂在笔已经离开的旧位置上。
++ *
++ * 实测笔离开面板时只发一到两份零值报文就停止，接触期间压力回落
++ * 到零同样表示离开，因此任一低于退出门限的报文立即结束接触，不能
++ * 按报文个数等待。0x55 的 16 位压力满量程为 0x4000，按比例映射到
++ * ABS_PRESSURE 的 0..4095，进入 15、退出 10 的迟滞按原始值判断。
++ */
++void nvt_pen_hid_pressure(struct nvt_data *ts, unsigned int pressure)
++{
++	if (!ts->pen_input || !ts->pen_active)
++		return;
++
++	if (pressure >= NVT_PEN_TIP_DOWN_MIN) {
++		ts->pen_tip_down = true;
++	} else if (pressure < NVT_PEN_TIP_UP_MAX) {
++		ts->pen_tip_down = false;
++	} else if (!ts->pen_tip_down) {
++		pressure = 0;
++	}
++
++	if (!ts->pen_tip_down)
++		pressure = 0;
++	pressure = min(pressure, NVT_PEN_RAW_PRESSURE_MAX);
++	pressure = pressure * NVT_PEN_PRESSURE_MAX / NVT_PEN_RAW_PRESSURE_MAX;
++	if (pressure == ts->pen_pressure)
++		return;
++
++	input_report_abs(ts->pen_input, ABS_PRESSURE, pressure);
++	input_report_key(ts->pen_input, BTN_TOUCH, ts->pen_tip_down);
++	input_sync(ts->pen_input);
++	ts->pen_pressure = pressure;
++}
++
++/* 笔身轻点切换橡皮；HID 桥只在会话存在时调用，离开屏幕期间切换留给下一次入域。 */
++void nvt_pen_hid_tap(struct nvt_data *ts)
++{
++	if (!ts->pen_input)
++		return;
++
++	ts->pen_eraser = !ts->pen_eraser;
++	if (!ts->pen_active)
++		return;
++	input_report_key(ts->pen_input, BTN_TOOL_RUBBER, ts->pen_eraser);
++	input_sync(ts->pen_input);
++}
++
++/*
++ * 诊断输出：统计当前缓冲区里一帧相对基线的分布，用于判断异常帧究竟是
++ * SRAM 回落数据还是整体直流偏移。通过 dump_frames 参数按需开启。
++ */
++void nvt_dump_frame(const struct nvt_data *ts)
++{
++	const u8 *buf = ts->rx_buf;
++	unsigned int near = 0, below = 0, above = 0;
++	s64 sum = 0;
++	int min = INT_MAX, max = INT_MIN;
++	unsigned int i;
++
++	for (i = 0; i < NVT_FRAME_NODES; i++) {
++		s16 d = (s16)(get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET +
++						 i * 2) - NVT_NODE_BASELINE);
++
++		sum += d;
++		if (d < min)
++			min = d;
++		if (d > max)
++			max = d;
++		if (d < -NVT_AFE_WINDOW)
++			below++;
++		else if (d > NVT_AFE_WINDOW)
++			above++;
++		else
++			near++;
++	}
++
++	dev_info(&ts->spi->dev,
++		 "frame %02x%02x%02x%02x%02x%02x near=%u below=%u above=%u min=%d max=%d mean=%lld\n",
++		 buf[0], buf[1], buf[2], buf[3], buf[4], buf[5],
++		 near, below, above, min, max, div_s64(sum, NVT_FRAME_NODES));
++
++	dev_info(&ts->spi->dev, "nodes %04x %04x %04x %04x %04x %04x %04x %04x\n",
++		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET),
++		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 2),
++		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 4),
++		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 6),
++		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 8),
++		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 10),
++		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 12),
++		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 14));
++}
++
++/*
++ * 固件在触摸右边缘时会在第 0 列生成一个与真实触点同一行的小区域。
++ * 第 0 列同时也是真实左边缘所在列，因此不能无条件丢弃；只有同一行
++ * 右侧存在强节点时才判定为鬼影。
++ */
++static bool nvt_edge_ghost(const struct nvt_data *ts, int row_node)
++{
++	int row, col;
++
++	for (row = max(row_node - 2, 0);
++	     row <= min(row_node + 2, NVT_ROWS - 1); row++) {
++		for (col = NVT_COLS - 4; col < NVT_COLS; col++) {
++			int idx = row * NVT_COLS + col;
++
++			if (idx >= NVT_FRAME_NODES)
++				continue;
++			if (ts->delta[idx] > (int)threshold)
++				return true;
++		}
++	}
++
++	return false;
++}
++
++void nvt_reset_touch_baseline(struct nvt_data *ts)
++{
++	ts->baseline_ready = false;
++	ts->baseline_frames = 0;
++	memset(ts->baseline_acc, 0, sizeof(ts->baseline_acc));
++}
++
++/*
++ * 生成一帧的节点差值并更新动态基线。预热期间任何节点超过门限都说明
++ * 可能是指腹压在面板上，累加计数清零重新等待静置帧；基线就绪后，
++ * 把强节点及其 8 邻域排除在跟踪之外，其余节点每帧向原始值靠近 1。
++ * 返回 false 表示仍在预热，本帧不进入触点解算。
++ */
++static bool nvt_touch_prepare(struct nvt_data *ts, const u8 *p)
++{
++	unsigned int frames = max_t(unsigned int, READ_ONCE(baseline_frames), 1u);
++	unsigned int i;
++
++	if (!READ_ONCE(touch_baseline)) {
++		for (i = 0; i < NVT_FRAME_NODES; i++) {
++			s32 d = (s32)get_unaligned_le16(p + i * 2) -
++				NVT_NODE_BASELINE;
++
++			ts->delta[i] = clamp_val(d, -32768, 32767);
++		}
++		goto out;
++	}
++
++	if (!ts->baseline_ready) {
++		bool quiet = true;
++
++		for (i = 0; i < NVT_FRAME_NODES; i++) {
++			s32 raw = get_unaligned_le16(p + i * 2);
++
++			if (abs(raw - (s32)NVT_NODE_BASELINE) >
++			    (s32)threshold) {
++				quiet = false;
++				break;
++			}
++		}
++		if (!quiet) {
++			ts->baseline_frames = 0;
++			memset(ts->baseline_acc, 0, sizeof(ts->baseline_acc));
++			return false;
++		}
++
++		for (i = 0; i < NVT_FRAME_NODES; i++)
++			ts->baseline_acc[i] += get_unaligned_le16(p + i * 2);
++		ts->baseline_frames++;
++		if (ts->baseline_frames >= frames) {
++			for (i = 0; i < NVT_FRAME_NODES; i++)
++				ts->baseline[i] = DIV_ROUND_CLOSEST(ts->baseline_acc[i],
++								   frames);
++			ts->baseline_ready = true;
++		}
++		return false;
++	}
++
++	bitmap_zero(ts->baseline_hold, NVT_FRAME_NODES);
++	for (i = 0; i < NVT_FRAME_NODES; i++) {
++		s32 raw = get_unaligned_le16(p + i * 2);
++		int row, col;
++
++		if (raw - (s32)ts->baseline[i] <= (s32)threshold)
++			continue;
++		row = i / NVT_COLS;
++		col = i % NVT_COLS;
++		for (int dr = -1; dr <= 1; dr++) {
++			for (int dc = -1; dc <= 1; dc++) {
++				int nr = row + dr;
++				int nc = col + dc;
++				int nidx;
++
++				if (nr < 0 || nr >= NVT_ROWS ||
++				    nc < 0 || nc >= NVT_COLS)
++					continue;
++				nidx = nr * NVT_COLS + nc;
++				if (nidx < NVT_FRAME_NODES)
++					set_bit(nidx, ts->baseline_hold);
++			}
++		}
++	}
++
++	for (i = 0; i < NVT_FRAME_NODES; i++) {
++		s32 raw = get_unaligned_le16(p + i * 2);
++		s32 d = raw - (s32)ts->baseline[i];
++
++		ts->delta[i] = clamp_val(d, -32768, 32767);
++		if (test_bit(i, ts->baseline_hold))
++			continue;
++		if (raw > (s32)ts->baseline[i])
++			ts->baseline[i]++;
++		else if (raw < (s32)ts->baseline[i])
++			ts->baseline[i]--;
++	}
++
++out:
++	/* 帧尾两个位置没有对应节点，保持为 0 */
++	ts->delta[NVT_FRAME_NODES] = 0;
++	ts->delta[NVT_FRAME_NODES + 1] = 0;
++	return true;
++}
++
++/*
++ * 峰值方窗质心。窗口以最强节点为中心，权重取高出低门限的部分，返回
++ * 窗口内参与加权的节点数；低门限让边缘衰减到主门限以下的邻点仍能
++ * 贡献位置，窗口范围限制避免远处碎片或邻指把质心拖走。
++ */
++static int nvt_peak_window_centroid(const struct nvt_data *ts, int peak_idx,
++				    int *row_q8, int *col_q8)
++{
++	unsigned int low = READ_ONCE(threshold_low);
++	int radius = READ_ONCE(centroid_radius);
++	int peak_row = peak_idx / NVT_COLS;
++	int peak_col = peak_idx % NVT_COLS;
++	int r0, r1, c0, c1, support = 0;
++	s64 sum_w = 0, sum_x = 0, sum_y = 0;
++
++	if ((unsigned int)ts->delta[peak_idx] <= low)
++		return 0;
++	if (radius < 0)
++		radius = 0;
++	if (radius > 4)
++		radius = 4;
++	r0 = max(peak_row - radius, 0);
++	r1 = min(peak_row + radius, NVT_ROWS - 1);
++	c0 = max(peak_col - radius, 0);
++	c1 = min(peak_col + radius, NVT_COLS - 1);
++
++	for (int r = r0; r <= r1; r++) {
++		for (int c = c0; c <= c1; c++) {
++			int idx = r * NVT_COLS + c;
++			int d, w;
++
++			if (idx >= NVT_FRAME_NODES)
++				continue;
++			d = ts->delta[idx];
++			if (d <= (int)low)
++				continue;
++			w = d - (int)low;
++			support++;
++			sum_w += w;
++			sum_x += (s64)c * w * NVT_CENTROID_ONE;
++			sum_y += (s64)r * w * NVT_CENTROID_ONE;
++		}
++	}
++	if (!sum_w)
++		return 0;
++
++	*row_q8 = DIV_ROUND_CLOSEST(sum_y, sum_w);
++	*col_q8 = DIV_ROUND_CLOSEST(sum_x, sum_w);
++	return support;
++}
++
++/*
++ * 连通区域内部 8 邻域扩张。每个区域用信号强度加权计算质心，质心按
++ * 1/NVT_CENTROID_ONE 节点保存，跨帧匹配的阈值同单位换算。帧尾两个位置
++ * 没有节点，邻居索引越过 NVT_FRAME_NODES 时直接跳过。
++ */
++/*
++ * 定点 atan2，返回毫弧度。内核没有浮点三角函数，这里用 9 段折线
++ * 近似 atan(i/8)，误差小于 1 度，足够描述接触椭圆朝向。
++ */
++static int nvt_atan2_mrad(s64 y, s64 x)
++{
++	static const int atan_tab[9] = {
++		0, 124, 245, 359, 464, 559, 644, 719, 785,
++	};
++	u64 ax = x < 0 ? -x : x;
++	u64 ay = y < 0 ? -y : y;
++	u64 max, min, pos;
++	int idx, frac, angle;
++
++	if (ax == 0 && ay == 0)
++		return 0;
++	max = ax > ay ? ax : ay;
++	min = ax > ay ? ay : ax;
++	pos = min * 8000 / max;
++	idx = pos / 1000;
++	frac = pos % 1000;
++	if (idx >= 8)
++		angle = atan_tab[8];
++	else
++		angle = atan_tab[idx] +
++			(int)((atan_tab[idx + 1] - atan_tab[idx]) *
++			      (s64)frac / 1000);
++	if (ax < ay)
++		angle = 1571 - angle;
++	if (x < 0)
++		angle = 3141 - angle;
++	if (y < 0)
++		angle = -angle;
++
++	return angle;
++}
++
++/*
++ * 接触区域的二阶中心矩。以信号强度为权重求方差，主轴方差给出长轴，
++ * 次轴给出短轴，两者的协方差给出朝向。尺寸由标准差按 size_gain 换算成
++ * 直径，默认口径为 4σ；原实现固定 4σ 且包含全部外围节点，会把手指画成
++ * 两倍大并经常顶到 NVT_MAJOR_MAX。
++ *
++ * 长轴明显长于短轴时朝向才有意义，接近圆形时 cov 很小，atan2 的结果
++ * 由噪声决定，因此用 *eccentric 把可信度交给调用方判断。
++ */
++static void nvt_contact_size(const struct nvt_data *ts, s64 sum_w,
++			     s64 sum_xx, s64 sum_yy, s64 sum_xy,
++			     int row_c, int col_c, int *major, int *minor,
++			     int *orientation, bool *eccentric)
++{
++	s64 step_x = div64_s64((s64)ts->y_max * 256, NVT_ROWS);
++	s64 step_y = div64_s64((s64)ts->x_max * 256, NVT_COLS);
++	s64 ex2, ey2, exy, mx, my, vx, vy, cov;
++	s64 vsum, vdiff, disc, l1, l2;
++
++	if (sum_w <= 0) {
++		*major = 0;
++		*minor = 0;
++		*orientation = 0;
++		*eccentric = false;
++		return;
++	}
++
++	/* 质心按 1/NVT_CENTROID_ONE 节点存，二阶矩同步放大到平方倍数 */
++	ex2 = div64_s64(sum_xx * NVT_CENTROID_ONE * NVT_CENTROID_ONE, sum_w);
++	ey2 = div64_s64(sum_yy * NVT_CENTROID_ONE * NVT_CENTROID_ONE, sum_w);
++	exy = div64_s64(sum_xy * NVT_CENTROID_ONE * NVT_CENTROID_ONE, sum_w);
++	mx = col_c;
++	my = row_c;
++	vx = ex2 - mx * mx;
++	vy = ey2 - my * my;
++	cov = exy - mx * my;
++	if (vx < 0)
++		vx = 0;
++	if (vy < 0)
++		vy = 0;
++
++	/* 节点单位换算到像素，保留 Q8 精度 */
++	vx = (vx * step_x * step_x) >> (2 * NVT_CENTROID_BITS + 8);
++	vy = (vy * step_y * step_y) >> (2 * NVT_CENTROID_BITS + 8);
++	cov = (cov * step_x * step_y) >> (2 * NVT_CENTROID_BITS + 8);
++
++	vsum = vx + vy;
++	vdiff = vx - vy;
++	disc = int_sqrt64(vdiff * vdiff + 4 * cov * cov);
++	l1 = (vsum + disc) >> 1;
++	l2 = (vsum - disc) >> 1;
++	if (l2 < 0)
++		l2 = 0;
++
++	*major = min_t(u64, (int_sqrt64(l1) * (u64)size_gain) >> 11,
++		       NVT_MAJOR_MAX);
++	*minor = min_t(u64, (int_sqrt64(l2) * (u64)size_gain) >> 11,
++		       NVT_MAJOR_MAX);
++	/* 手指接触面接近圆形，次轴算成 0 会让应用端把椭圆画成一条线 */
++	if (*minor * 2 < *major)
++		*minor = *major / 2;
++	/* 轴长比不到 1.7 时椭圆形状由电极采样决定，朝向没有物理意义 */
++	*eccentric = (l1 - l2) * 2 > vsum;
++	*orientation = nvt_atan2_mrad(2 * cov, vdiff) / 2;
++}
++
++static int nvt_scan_contacts(struct nvt_data *ts, struct nvt_contact *out)
++{
++	int found = 0;
++	int i;
++
++	bitmap_zero(ts->visited, NVT_FRAME_NODES);
++
++	for (i = 0; i < NVT_FRAME_NODES; i++) {
++		s64 sum_w = 0, sum_x = 0, sum_y = 0;
++		s64 sum_xx = 0, sum_yy = 0, sum_xy = 0;
++		int head = 0, tail = 0;
++		int peak_idx, peak, area;
++		int row_c, col_c, row_s, col_s, row_node, col_node, edge;
++		int support, half;
++
++		if (test_bit(i, ts->visited))
++			continue;
++		if (ts->delta[i] <= (int)threshold)
++			continue;
++
++		ts->stack[tail++] = i;
++		set_bit(i, ts->visited);
++		peak_idx = i;
++
++		while (head < tail) {
++			int idx = ts->stack[head++];
++			int row = idx / NVT_COLS;
++			int col = idx % NVT_COLS;
++			int d = ts->delta[idx];
++
++			if (d > ts->delta[peak_idx])
++				peak_idx = idx;
++
++			for (int dr = -1; dr <= 1; dr++) {
++				for (int dc = -1; dc <= 1; dc++) {
++					int nr = row + dr;
++					int nc = col + dc;
++					int nidx;
++
++					if (nr < 0 || nr >= NVT_ROWS ||
++					    nc < 0 || nc >= NVT_COLS)
++						continue;
++					nidx = nr * NVT_COLS + nc;
++					if (nidx >= NVT_FRAME_NODES)
++						continue;
++					if (test_bit(nidx, ts->visited))
++						continue;
++					if (ts->delta[nidx] <= (int)threshold)
++						continue;
++					set_bit(nidx, ts->visited);
++					ts->stack[tail++] = nidx;
++				}
++			}
++		}
++
++		if (found >= NVT_MAX_TOUCH)
++			continue;
++
++		area = tail;
++		peak = ts->delta[peak_idx];
++		support = nvt_peak_window_centroid(ts, peak_idx, &row_c, &col_c);
++		if (!support)
++			continue;
++		row_node = row_c >> NVT_CENTROID_BITS;
++		col_node = col_c >> NVT_CENTROID_BITS;
++		edge = min(min(col_node, NVT_COLS - 1 - col_node),
++			   min(row_node, NVT_ROWS - 1 - row_node));
++
++		/* 右边缘触摸产生的第 0 列鬼影，仅在同一行右侧有触点时丢弃 */
++		if (col_node == 0 && area <= (int)edge_ghost_area &&
++		    nvt_edge_ghost(ts, row_node))
++			continue;
++
++		/* 大面积触点：整掌或大面积接触，同时启动碎片抑制窗口 */
++		if (palm_area && area >= (int)palm_area) {
++			ts->palm_blob_seen = true;
++			continue;
++		}
++
++		/* 边缘附近的中等面积触点：握持手掌 */
++		if (palm_edge_area && area >= (int)palm_edge_area &&
++		    edge <= (int)palm_edge_margin)
++			continue;
++
++		out[found].row = row_c;
++		out[found].col = col_c;
++		out[found].area = area;
++		out[found].support = support;
++		out[found].pressure = min(peak / 16, 255);
++
++		/*
++		 * 尺寸只用峰值一半以上的节点，并且用它们自己的质心：绝对阈值
++		 * 附近的外围节点会随信号强弱进出区域，带上它们会让二阶矩逐帧
++		 * 跳几十个百分点。峰值节点必然同时满足两个条件，sum_w 不会为 0。
++		 */
++		half = peak / 2;
++		sum_w = 0;
++		sum_x = 0;
++		sum_y = 0;
++		sum_xx = 0;
++		sum_yy = 0;
++		sum_xy = 0;
++		for (int k = 0; k < tail; k++) {
++			int idx = ts->stack[k];
++			int sc = idx % NVT_COLS;
++			int sr = idx / NVT_COLS;
++			int sd = ts->delta[idx];
++
++			if (sd < half || sd <= (int)threshold)
++				continue;
++			sum_w += sd;
++			sum_x += (s64)sc * sd * NVT_CENTROID_ONE;
++			sum_y += (s64)sr * sd * NVT_CENTROID_ONE;
++			sum_xx += (s64)sc * sc * sd;
++			sum_yy += (s64)sr * sr * sd;
++			sum_xy += (s64)sc * sr * sd;
++		}
++		row_s = DIV_ROUND_CLOSEST(sum_y, sum_w);
++		col_s = DIV_ROUND_CLOSEST(sum_x, sum_w);
++
++		out[found].major = 0;
++		out[found].minor = 0;
++		out[found].orientation = 0;
++		out[found].eccentric = false;
++		nvt_contact_size(ts, sum_w, sum_xx, sum_yy, sum_xy, row_s, col_s,
++				 &out[found].major, &out[found].minor,
++				 &out[found].orientation, &out[found].eccentric);
++		found++;
++	}
++
++	return found;
++}
++
++/*
++ * 电极中心到面板像素的映射。TDDI 面板的 Tx/Rx 电极等间距铺满显示
++ * 有效区，第 i 条电极的中心位于 (i + 0.5) / n 处，映射只由电极数量
++ * 与面板分辨率决定。输入是 1/NVT_CENTROID_ONE 节点单位，半条电极即
++ * NVT_CENTROID_ONE / 2 个单位。
++ */
++static u32 nvt_node_px(u64 v, unsigned int lines, u32 max)
++{
++	u64 span = (u64)max * NVT_COORD_SCALE;
++	u64 out = (v * span + (NVT_CENTROID_ONE / 2) * (u64)span) /
++		  ((u64)NVT_CENTROID_ONE * lines);
++
++	if (out >= span)
++		out = span - 1;
++
++	return out;
++}
++
++static void nvt_map_coords(struct nvt_data *ts, struct nvt_contact *c)
++{
++	s64 col = nvt_edge_unfold(c->col, NVT_COLS, NVT_CENTROID_BITS,
++				  nvt_touch_edge_tab,
++				  READ_ONCE(touch_edge_strength));
++	s64 row = nvt_edge_unfold(c->row, NVT_ROWS, NVT_CENTROID_BITS,
++				  nvt_touch_edge_tab,
++				  READ_ONCE(touch_edge_strength));
++	int x = nvt_node_px(col, NVT_COLS, ts->x_max);
++	int y = nvt_node_px(row, NVT_ROWS, ts->y_max);
++
++	nvt_rotate(ts, &x, &y);
++
++	c->x = x;
++	c->y = y;
++}
++
++/*
++ * 逐槽位的上报值平滑。单帧位移小于 freeze_dist 时位置不动，介于
++ * freeze_dist 与 still_dist 之间按比例收窄步长，超过 still_dist 直接透传：
++ * 静止时的格点跳动被压掉，快速划动不引入延迟。尺寸变化慢，用固定权重；
++ * 朝向只在椭圆显著为长条时更新，避免圆形接触面下朝向随噪声翻转。
++ */
++static void nvt_smooth_apply(struct nvt_data *ts, int slot,
++			     struct nvt_contact *c)
++{
++	struct nvt_smooth *s = &ts->smooth[slot];
++	s32 nx = (s32)((u32)c->x << 8);
++	s32 ny = (s32)((u32)c->y << 8);
++	s32 nmajor = (s32)((u32)c->major << 8);
++	s32 nminor = (s32)((u32)c->minor << 8);
++	s32 dist;
++	u32 alpha;
++	bool lift;
++
++	if (!s->valid) {
++		s->x = nx;
++		s->y = ny;
++		s->major = nmajor;
++		s->minor = nminor;
++		s->orientation = c->orientation;
++		s->area_ref = c->area;
++		s->lift_frames = 0;
++		s->valid = true;
++		return;
++	}
++
++	/* 本次按下的典型面积：抬手指的是比它明显小的最后几帧 */
++	if (c->area >= (int)s->area_ref) {
++		s->area_ref = c->area;
++		s->lift_frames = 0;
++	}
++
++	dist = max(abs(nx - s->x), abs(ny - s->y)) >> 8;
++	if (!still_dist || still_dist <= freeze_dist || dist >= (s32)still_dist) {
++		alpha = 256;
++	} else if (dist <= (s32)freeze_dist) {
++		alpha = 0;
++	} else {
++		alpha = (u32)pos_alpha * (u32)(dist - (s32)freeze_dist) /
++			(u32)(still_dist - freeze_dist);
++		if (alpha > 256)
++			alpha = 256;
++	}
++
++	/*
++	 * 抬手冻结。手指离开时接触面从中心向外收缩，剩下的节点偏向
++	 * 一侧，质心会跟着漂 5~9 px；这一帧的假位移在松手瞬间变成
++	 * 上千 px/s 的速度，系统把它读成轻扫，连点与拖拽因此误判。
++	 * 面积明显小于本次按下的典型值时，位置不再更新，只让压力
++	 * 继续下降，等固件给出无触点帧再抬起。面积只在变小时触发，
++	 * 不需要面积下限；上限 NVT_LIFT_HOLD_FRAMES 帧，避免反复明灭
++	 * 的轻按被永久冻结。
++	 */
++	lift = c->area * 3 < (int)s->area_ref * 2 &&
++	       s->lift_frames < NVT_LIFT_HOLD_FRAMES;
++	if (lift) {
++		s->lift_frames++;
++	} else {
++		s->x += ((nx - s->x) * (s32)alpha) >> 8;
++		s->y += ((ny - s->y) * (s32)alpha) >> 8;
++	}
++	s->major += ((nmajor - s->major) * (s32)size_alpha) >> 8;
++	s->minor += ((nminor - s->minor) * (s32)size_alpha) >> 8;
++	if (c->eccentric)
++		s->orientation = c->orientation;
++
++	c->x = (s->x + 128) >> 8;
++	c->y = (s->y + 128) >> 8;
++	c->major = (s->major + 128) >> 8;
++	c->minor = (s->minor + 128) >> 8;
++	c->orientation = s->orientation;
++}
++
++static void nvt_report_contacts(struct nvt_data *ts, struct nvt_contact *cur,
++				int count)
++{
++	bool taken[NVT_MAX_TOUCH] = { };
++	int slot_of[NVT_MAX_TOUCH] = { };
++	int i, j;
++
++	for (i = 0; i < count; i++) {
++		int best = -1, best_dist = INT_MAX;
++
++		slot_of[i] = -1;
++		for (j = 0; j < NVT_MAX_TOUCH; j++) {
++			int dist;
++
++			if (!ts->prev[j].used || taken[j])
++				continue;
++			dist = abs(ts->prev[j].row - cur[i].row) +
++			       abs(ts->prev[j].col - cur[i].col);
++			if (dist < best_dist) {
++				best_dist = dist;
++				best = j;
++			}
++		}
++
++		if (best >= 0 && best_dist <= NVT_TRACK_DIST * NVT_CENTROID_ONE) {
++			slot_of[i] = best;
++			taken[best] = true;
++			cur[i].id = ts->prev[best].id;
++		}
++	}
++
++	for (j = 0; j < NVT_MAX_TOUCH; j++) {
++		if (ts->prev[j].used && !taken[j]) {
++			input_mt_slot(ts->input, j);
++			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, false);
++			ts->prev[j].used = false;
++			ts->smooth[j].valid = false;
++		}
++	}
++
++	for (i = 0; i < count; i++) {
++		if (slot_of[i] >= 0)
++			continue;
++		/* 窗口支持节点不足时质心仍在成形，等下一帧再报 */
++		if (cur[i].support < NVT_LAND_AREA)
++			continue;
++		for (j = 0; j < NVT_MAX_TOUCH; j++) {
++			if (ts->prev[j].used || taken[j])
++				continue;
++			slot_of[i] = j;
++			taken[j] = true;
++			cur[i].id = ++ts->next_id;
++			break;
++		}
++	}
++
++	for (i = 0; i < count; i++) {
++		j = slot_of[i];
++		if (j < 0)
++			continue;
++
++		nvt_smooth_apply(ts, j, &cur[i]);
++
++		input_mt_slot(ts->input, j);
++		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
++		input_report_abs(ts->input, ABS_MT_POSITION_X, cur[i].x);
++		input_report_abs(ts->input, ABS_MT_POSITION_Y, cur[i].y);
++		input_report_abs(ts->input, ABS_MT_PRESSURE, cur[i].pressure);
++		input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, cur[i].major);
++		input_report_abs(ts->input, ABS_MT_TOUCH_MINOR, cur[i].minor);
++		input_report_abs(ts->input, ABS_MT_ORIENTATION, cur[i].orientation);
++
++		ts->prev[j] = cur[i];
++		ts->prev[j].used = true;
++	}
++
++	input_mt_sync_frame(ts->input);
++	input_sync(ts->input);
++}
++
++void nvt_process_frame(struct nvt_data *ts)
++{
++	struct nvt_contact contacts[NVT_MAX_TOUCH] = { };
++	const u8 *p = ts->rx_buf + NVT_FRAME_NODE_OFFSET;
++	int count, i;
++
++	if (!nvt_touch_prepare(ts, p))
++		return;
++
++	ts->palm_blob_seen = false;
++	count = nvt_scan_contacts(ts, contacts);
++
++	/*
++	 * 整掌会先形成一个较大的区域，随后碎裂成多个与手指面积相近
++	 * 的小区域。大块出现后的一小段时间内丢弃所有触点，避免碎片
++	 * 逐个被当成轻触上报。
++	 */
++	if (ts->palm_blob_seen) {
++		ts->palm_lock_until = jiffies +
++				      msecs_to_jiffies(NVT_PALM_LOCK_MS);
++		count = 0;
++	} else if (time_before(jiffies, ts->palm_lock_until)) {
++		count = 0;
++	}
++
++	/*
++	 * 触点数量异常多同样按手掌处理，并抑制随后的碎片。
++	 */
++	if (palm_max_contacts && count > (int)palm_max_contacts) {
++		dev_dbg_ratelimited(&ts->spi->dev,
++				    "palm rejected: %d contacts\n", count);
++		ts->palm_lock_until = jiffies +
++				      msecs_to_jiffies(NVT_PALM_LOCK_MS);
++		count = 0;
++	}
++
++	/* 静置时固件仍持续中断，没有触点变化时不再产生空帧事件 */
++	if (!count && !ts->touch_active)
++		return;
++	ts->touch_active = count > 0;
++
++	for (i = 0; i < count; i++)
++		nvt_map_coords(ts, &contacts[i]);
++
++	nvt_report_contacts(ts, contacts, count);
++}
++
++/* AFE 失效时主动抬起所有触点槽位，避免残留按压状态 */
++void nvt_release_contacts(struct nvt_data *ts)
++{
++	bool active = false;
++	int i;
++
++	for (i = 0; i < NVT_MAX_TOUCH; i++) {
++		if (!ts->prev[i].used)
++			continue;
++		input_mt_slot(ts->input, i);
++		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, false);
++		ts->prev[i].used = false;
++		ts->smooth[i].valid = false;
++		active = true;
++	}
++
++	if (!active)
++		return;
++
++	input_mt_sync_frame(ts->input);
++	input_sync(ts->input);
++	ts->touch_active = false;
++}
 --- /dev/null
 +++ b/drivers/input/touchscreen/novatek-n9z-core.c
-@@ -0,0 +1,1020 @@
-+// SPDX-License-Identifier: GPL-2.0-only
+@@ -0,0 +1,1424 @@
++// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Novatek N9Z 系列 SPI 触摸控制器驱动：总线、面板电源与中断。
 + *
@@ -448,6 +1623,8 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +#include <linux/kstrtox.h>
 +#include <linux/math.h>
 +#include <linux/module.h>
++#include <linux/of.h>
++#include <drm/drm_of.h>
 +#include <linux/printk.h>
 +#include <linux/property.h>
 +#include <linux/slab.h>
@@ -467,19 +1644,19 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +
 +/*
 + * 诊断参数：把接下来的 N 帧原始数据以十六进制写入内核日志，用于
-+ * 对比笔在场与手指触摸时的帧内容。连续采集会冲垮日志，只适合少量
-+ * 抽帧；连续采集需要另设二进制接口。
++ * 对比笔在场与手指触摸时的帧内容。连续采集时会冲垮日志，只适合
++ * 少量抽帧，连续采集在阶段 3 增加二进制接口。
 + */
 +static unsigned int dump_raw;
 +module_param(dump_raw, uint, 0644);
 +MODULE_PARM_DESC(dump_raw, "输出接下来 N 帧原始数据，包含无效帧");
 +
 +/*
-+ * 诊断参数：0x20 命令的读取长度。默认值覆盖完整笔扫描帧 3257 字节，
-+ * 手指电容帧为 3203 字节，多读的尾部数据不参与手指解算。写入范围
-+ * 由 nvt_frame_read_len() 收紧。
++ * 诊断参数：0x20 命令的读取长度。默认 0xC83 既覆盖手指电容帧，也覆盖
++ * 当前笔解算用到的全部节点；更长的尾部由 frame_len 参数按需打开。
++ * 写入范围由 nvt_frame_read_len() 收紧。
 + */
-+static unsigned int frame_len = NVT_FRAME_MAX_LEN;
++static unsigned int frame_len = NVT_FRAME_LEN;
 +module_param(frame_len, uint, 0644);
 +MODULE_PARM_DESC(frame_len, "0x20 命令的读取字节数");
 +
@@ -560,6 +1737,18 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +module_param_cb(pen_enable, &nvt_pen_uint_ops, &pen_enable, 0644);
 +MODULE_PARM_DESC(pen_enable, "HPP3.0 主动笔协议：0 关闭，1 使能");
 +
++/* 本机 M-Pencil 3 的笔 ID，来自 HarmonyOS aptouch_daemon 实测 */
++#define NVT_PEN_ID 6
++
++/*
++ * 笔检测频点。hpp-hid-pencil 从 0x55 报文的第 1、2 字节取得两个
++ * 频点索引后写入，固件经 CA 00 下发；0xFFFF 表示尚未取得。固件先
++ * 锁定笔的上行频率，才能稳定进入 HPP3.0 笔扫描并输出同步字帧。
++ */
++static unsigned int pen_freq = 0xFFFF;
++module_param(pen_freq, uint, 0444);
++MODULE_PARM_DESC(pen_freq, "笔检测频点，0xFFFF 未设置");
++
 +/*
 + * 诊断参数：直接下发一条 6 字节固件命令，格式为
 + * "cmd sub arg0 arg1"（十六进制）。用于在没有用户态工具的情况下做
@@ -574,6 +1763,9 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	.maxlen = sizeof(pen_raw),
 +	.string = pen_raw,
 +};
++
++static void nvt_irq_disable(struct nvt_data *ts);
++static void nvt_irq_enable(struct nvt_data *ts);
 +
 +static int nvt_pen_raw_set(const char *val, const struct kernel_param *kp)
 +{
@@ -601,10 +1793,13 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	 * 命令寄存器。
 +	 */
 +	mutex_lock(&ts->power_lock);
-+	if (!ts->panel_on || !ts->afe_ready)
++	if (!ts->panel_on || !ts->afe_ready) {
 +		ret = -EAGAIN;
-+	else
++	} else {
++		nvt_irq_disable(ts);
 +		ret = nvt_send_fw_cmd(ts, cmd, sub, arg0, arg1);
++		nvt_irq_enable(ts);
++	}
 +	mutex_unlock(&ts->power_lock);
 +
 +	dev_info(&ts->spi->dev, "pen raw %02x %02x %02x %02x: %d\n",
@@ -622,10 +1817,10 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +
 +/*
 + * AFE 心跳。0x3B(0x02,0) 让固件输出带 a5 5a 5a a5 同步字的笔扫描帧。
-+ * 参数为发送间隔毫秒，0 关闭。命令在 workqueue 中下发，不占用中断
-+ * 线程。
++ * 参数为发送间隔毫秒，缺省 500，0 关闭。命令在 workqueue 中下发，
++ * 不占用中断线程。
 + */
-+static unsigned int pen_heartbeat_ms;
++static unsigned int pen_heartbeat_ms = 500;
 +module_param_cb(pen_heartbeat_ms, &nvt_pen_uint_ops, &pen_heartbeat_ms, 0644);
 +MODULE_PARM_DESC(pen_heartbeat_ms, "笔扫描心跳间隔，毫秒，0 关闭");
 +
@@ -837,6 +2032,57 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	ts->irq_enabled = true;
 +}
 +
++static int nvt_spi_set_speed(struct nvt_data *ts, u32 hz)
++{
++	ts->spi->max_speed_hz = hz;
++	return spi_setup(ts->spi);
++}
++
++/* 连续多次读帧失败或状态字异常时，安排一次时钟回退。 */
++static void nvt_spi_note_fail(struct nvt_data *ts)
++{
++	if (!READ_ONCE(ts->spi_boosted))
++		return;
++
++	if (++ts->spi_fail_streak >= NVT_SPI_FAIL_LIMIT) {
++		ts->spi_fail_streak = 0;
++		schedule_delayed_work(&ts->spi_fallback_work, 0);
++	}
++}
++
++static void nvt_spi_note_ok(struct nvt_data *ts)
++{
++	ts->spi_fail_streak = 0;
++}
++
++static void nvt_spi_fallback_work(struct work_struct *work)
++{
++	struct nvt_data *ts = container_of(work, struct nvt_data,
++					   spi_fallback_work.work);
++	int ret;
++
++	mutex_lock(&ts->power_lock);
++	if (!ts->spi_boosted)
++		goto out;
++
++	nvt_irq_disable(ts);
++	ret = nvt_spi_set_speed(ts, NVT_SPI_DOWNLOAD_HZ);
++	if (!ret) {
++		ts->spi_boosted = false;
++		ts->spi_boost_disabled = true;
++		dev_warn(&ts->spi->dev,
++			 "SPI frame clock fallback to %u Hz\n",
++			 NVT_SPI_DOWNLOAD_HZ);
++	} else {
++		dev_err(&ts->spi->dev,
++			"SPI frame clock fallback failed: %d\n", ret);
++	}
++	if (ts->panel_on && ts->afe_ready)
++		nvt_irq_enable(ts);
++out:
++	mutex_unlock(&ts->power_lock);
++}
++
 +/*
 + * 固件下载完成后轮询一帧。IC 刚启动时可以读回 SRAM 内容，这里以
 + * nvt_frame_valid() 判定 AFE 是否真正开始输出电容帧。轮询期间中断
@@ -882,11 +2128,15 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	mutex_unlock(&ts->power_lock);
 +
 +	cancel_delayed_work_sync(&ts->resume_work);
++	cancel_delayed_work_sync(&ts->spi_fallback_work);
 +
 +	mutex_lock(&ts->power_lock);
 +	nvt_release_contacts(ts);
++	nvt_reset_touch_baseline(ts);
 +	nvt_release_pen(ts);
 +	ts->afe_ready = false;
++	ts->spi_boosted = false;
++	ts->spi_fail_streak = 0;
 +	ts->bad_frames = 0;
 +	ts->dead_frames = 0;
 +	ts->bad_since = 0;
@@ -929,7 +2179,11 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	}
 +
 +	ts->init_retries++;
-+	ret = nvt_hw_init(ts);
++	ret = nvt_spi_set_speed(ts, NVT_SPI_DOWNLOAD_HZ);
++	if (!ret) {
++		ts->spi_boosted = false;
++		ret = nvt_hw_init(ts);
++	}
 +	if (!ret)
 +		ret = nvt_afe_wait_ready(ts);
 +
@@ -942,7 +2196,25 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		/* 固件复位后恢复默认扫描配置，笔配置需要重新下发 */
 +		ts->pen_enable_applied = 0;
 +		ts->pen_status_applied = 0xFF;
++		ts->pen_freq_applied = 0xFFFF;
++		ts->pen_id_applied = 0;
 +		ts->pen_heartbeat_until = 0;
++		if (!ts->spi_boost_disabled) {
++			ret = nvt_spi_set_speed(ts, NVT_SPI_FRAME_HZ);
++			if (!ret) {
++				ts->spi_boosted = true;
++				dev_info(&ts->spi->dev,
++					 "SPI frame clock %u Hz\n",
++					 NVT_SPI_FRAME_HZ);
++			} else {
++				ts->spi_boost_disabled = true;
++				dev_warn(&ts->spi->dev,
++					 "SPI frame clock boost failed: %d\n",
++					 ret);
++				nvt_spi_set_speed(ts, NVT_SPI_DOWNLOAD_HZ);
++			}
++		}
++		nvt_reset_touch_baseline(ts);
 +		nvt_irq_enable(ts);
 +		dev_info(&ts->spi->dev, "AFE ready (attempt %u)\n",
 +			 ts->init_retries);
@@ -979,12 +2251,15 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +}
 +
 +/*
-+ * 下发 HPP3.0 使能或关闭序列。先写 C2 BB 00 00 清除旧状态，再连发两次
-+ * C2 BB 01 00 切换到 HPP3.0；关闭时只写第一条。
++ * 下发 HPP3.0 使能或关闭序列。命令顺序来自 HarmonyOS 侧
++ * aptouch_daemon 在笔连接时的实测 trace：先 C2 BB 00 00 清除旧状态，
++ * 再连发两次 C2 BB 01 00 切换到 HPP3.0。使能前先发 15 BB 00 00
++ * 让 AFE 强制退出空闲状态；参考项目记录这条命令能稳定进入带 A5 5A
++ * 同步字的笔扫描帧。
 + *
-+ * 厂商命令流中另有 2A BB 00 00、3B BB 02 00 与 1D 02 00 00。把这段尾部
-+ * 并入使能序列后，AFE 停在 40 00 状态并停止输出带同步字的笔帧，因此
-+ * 驱动只发送最小必要序列。
++ * 厂商 trace 中另有一次出现 2A BB 00 00、3B BB 02 00 与 1D 02 00 00，
++ * 但这些命令出现在吸附状态变化路径；实测把这段尾部并入使能序列后，
++ * AFE 停在 40 00 状态且不再输出带同步字的笔帧，因此不并入。
 + */
 +static int nvt_pen_set_hpp3(struct nvt_data *ts, bool enable)
 +{
@@ -997,6 +2272,11 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	if (!enable)
 +		return 0;
 +
++	ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_FORCE_IDLE,
++			      NVT_FW_HANDSHAKE, 0x00, 0x00);
++	if (ret)
++		return ret;
++
 +	ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_STYLUS_STATUS,
 +			      NVT_FW_HANDSHAKE, NVT_STYLUS_CMD_ENABLE, 0x00);
 +	if (ret)
@@ -1005,6 +2285,107 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	return nvt_send_fw_cmd(ts, NVT_FW_CMD_STYLUS_STATUS,
 +			       NVT_FW_HANDSHAKE, NVT_STYLUS_CMD_ENABLE, 0x00);
 +}
++
++/*
++ * 蓝牙笔会话。hpp-hid-pencil 在笔的 HID 设备出现与消失时调用：
++ * 固件只在笔的蓝牙会话建立后接受 HPP3.0 切换，因此会话建立时先
++ * 置位连接状态，收到 0x55 报文取得检测频点后再置位使能；断开时
++ * 撤回两项，固件回到手指扫描。
++ *
++ * 触摸驱动尚未 probe 时返回 -ENODEV，HID 侧据此重新排队 probe。
++ * 锁顺序与参数写入相同：nvt_cmd_lock 先行，不加 power_lock。
++ */
++int nvt_pen_link_attach(void)
++{
++	struct nvt_data *ts;
++	int ret = 0;
++
++	mutex_lock(&nvt_cmd_lock);
++	ts = nvt_cmd_ctx;
++	if (!ts) {
++		ret = -ENODEV;
++		goto out;
++	}
++
++	WRITE_ONCE(pen_status, 1);
++	schedule_delayed_work(&ts->pen_cmd_work, 0);
++out:
++	mutex_unlock(&nvt_cmd_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(nvt_pen_link_attach);
++
++void nvt_pen_link_detach(void)
++{
++	struct nvt_data *ts;
++
++	mutex_lock(&nvt_cmd_lock);
++	ts = nvt_cmd_ctx;
++	if (ts) {
++		WRITE_ONCE(pen_status, 0);
++		WRITE_ONCE(pen_enable, 0);
++		WRITE_ONCE(pen_freq, 0xFFFF);
++		schedule_delayed_work(&ts->pen_cmd_work, 0);
++		nvt_release_pen(ts);
++		ts->pen_eraser = false;
++	}
++	mutex_unlock(&nvt_cmd_lock);
++}
++EXPORT_SYMBOL_GPL(nvt_pen_link_detach);
++
++/*
++ * 收到笔的 0x55 报文后更新检测频点，并在会话存在时激活 HPP3.0。
++ * 频点保持不变时不重复排队，避免每条压力报文都触发固件命令。
++ */
++void nvt_pen_link_freq(unsigned int freq)
++{
++	struct nvt_data *ts;
++	bool changed = false;
++
++	mutex_lock(&nvt_cmd_lock);
++	ts = nvt_cmd_ctx;
++	if (ts && READ_ONCE(pen_status) == 1) {
++		if (READ_ONCE(pen_freq) != freq) {
++			bool first = READ_ONCE(pen_freq) == 0xFFFF;
++
++			WRITE_ONCE(pen_freq, freq);
++			changed = true;
++			/* 只在本次会话首次取得频点时自动使能，保留手工关闭入口 */
++			if (first && READ_ONCE(pen_enable) != 1) {
++				WRITE_ONCE(pen_enable, 1);
++				changed = true;
++			}
++		}
++		if (changed)
++			schedule_delayed_work(&ts->pen_cmd_work, 0);
++	}
++	mutex_unlock(&nvt_cmd_lock);
++}
++EXPORT_SYMBOL_GPL(nvt_pen_link_freq);
++
++void nvt_pen_link_pressure(unsigned int pressure)
++{
++	struct nvt_data *ts;
++
++	mutex_lock(&nvt_cmd_lock);
++	ts = nvt_cmd_ctx;
++	if (ts)
++		nvt_pen_hid_pressure(ts, pressure);
++	mutex_unlock(&nvt_cmd_lock);
++}
++EXPORT_SYMBOL_GPL(nvt_pen_link_pressure);
++
++void nvt_pen_link_tap(void)
++{
++	struct nvt_data *ts;
++
++	mutex_lock(&nvt_cmd_lock);
++	ts = nvt_cmd_ctx;
++	if (ts)
++		nvt_pen_hid_tap(ts);
++	mutex_unlock(&nvt_cmd_lock);
++}
++EXPORT_SYMBOL_GPL(nvt_pen_link_tap);
 +
 +/*
 + * 按参数把笔扫描配置下发给固件。中断线程只负责读帧，命令寄存器
@@ -1020,8 +2401,9 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +{
 +	struct nvt_data *ts = container_of(work, struct nvt_data,
 +					   pen_cmd_work.work);
-+	unsigned int enable, status, heartbeat_ms;
++	unsigned int enable, status, freq, heartbeat_ms;
 +	bool reschedule = false;
++	bool irq_paused = false;
 +	int ret;
 +
 +	mutex_lock(&ts->power_lock);
@@ -1035,18 +2417,15 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +
 +	enable = READ_ONCE(pen_enable);
 +	status = READ_ONCE(pen_status);
++	freq = READ_ONCE(pen_freq);
 +	heartbeat_ms = READ_ONCE(pen_heartbeat_ms);
 +
-+	if (enable <= 1 && enable != ts->pen_enable_applied) {
-+		ret = nvt_pen_set_hpp3(ts, enable == 1);
-+		dev_info(&ts->spi->dev, "pen hpp3.0 %s: %d\n",
-+			 enable ? "enable" : "disable", ret);
-+		if (!ret) {
-+			ts->pen_enable_applied = enable;
-+			/* 协议切换后固件重新扫描，连接状态需要重新下发 */
-+			ts->pen_status_applied = 0xFF;
-+		}
-+	}
++	/*
++	 * 固件命令由多次 SPI 传输组成，中断线程的帧读取会改变芯片
++	 * 页地址，必须暂停中断后再下发，避免命令载荷被帧读取打断。
++	 */
++	nvt_irq_disable(ts);
++	irq_paused = true;
 +
 +	if (status <= 2 && status != ts->pen_status_applied) {
 +		ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_STYLUS_STATUS,
@@ -1057,13 +2436,49 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +			ts->pen_status_applied = status;
 +	}
 +
-+	if (heartbeat_ms &&
++	if (enable == 1 && freq != 0xFFFF &&
++	    freq != ts->pen_freq_applied) {
++		ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_STYLUS_PARAM,
++				      NVT_STYLUS_PARAM_FREQ,
++				      freq >> 8, freq);
++		dev_info(&ts->spi->dev, "pen freq %04x: %d\n", freq, ret);
++		if (!ret)
++			ts->pen_freq_applied = freq;
++	}
++
++	if (enable == 1 && ts->pen_id_applied != NVT_PEN_ID) {
++		ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_STYLUS_PARAM,
++				      NVT_STYLUS_PARAM_ID, NVT_PEN_ID, 0);
++		dev_info(&ts->spi->dev, "pen id %u: %d\n", NVT_PEN_ID, ret);
++		if (!ret)
++			ts->pen_id_applied = NVT_PEN_ID;
++	}
++
++	if (enable == 1 && heartbeat_ms &&
 +	    time_after_eq(jiffies, ts->pen_heartbeat_until)) {
 +		ret = nvt_send_fw_cmd(ts, NVT_FW_CMD_KEEPALIVE,
 +				      NVT_FW_HANDSHAKE, 0x02, 0x00);
 +		if (!ret)
 +			ts->pen_heartbeat_until = jiffies +
 +						  msecs_to_jiffies(heartbeat_ms);
++	}
++
++	if (enable <= 1 && enable != ts->pen_enable_applied) {
++		ret = nvt_pen_set_hpp3(ts, enable == 1);
++		dev_info(&ts->spi->dev, "pen hpp3.0 %s: %d\n",
++			 enable ? "enable" : "disable", ret);
++		if (!ret) {
++			ts->pen_enable_applied = enable;
++			if (enable) {
++				/* 协议切换后固件重新扫描，连接状态需要重新下发 */
++				ts->pen_status_applied = 0xFF;
++			} else {
++				/* 断开后清理会话配置，下一次连接重新下发 */
++				ts->pen_freq_applied = 0xFFFF;
++				ts->pen_id_applied = 0;
++				ts->pen_heartbeat_until = 0;
++			}
++		}
 +	}
 +
 +	/*
@@ -1073,9 +2488,14 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	 */
 +	reschedule = (enable <= 1 && enable != ts->pen_enable_applied) ||
 +		     (status <= 2 && status != ts->pen_status_applied) ||
-+		     heartbeat_ms != 0;
++		     (enable == 1 && freq != 0xFFFF &&
++		      freq != ts->pen_freq_applied) ||
++		     (enable == 1 && ts->pen_id_applied != NVT_PEN_ID) ||
++		     (enable == 1 && heartbeat_ms != 0);
 +
 +out:
++	if (irq_paused)
++		nvt_irq_enable(ts);
 +	mutex_unlock(&ts->power_lock);
 +	if (reschedule)
 +		schedule_delayed_work(&ts->pen_cmd_work,
@@ -1101,6 +2521,23 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	ts->init_retries = 0;
 +}
 +
++/*
++ * 把刚读完的一帧发布到 frame_snapshot，供 last_frame 属性读取。
++ *
++ * 只在中断线程里调用，读者是任意进程的 read()，用 mutex 串行化即可；
++ * 拷一份 3 KB 的代价相对本次 SPI 传输可以忽略。
++ */
++static void nvt_frame_publish(struct nvt_data *ts, unsigned int len)
++{
++	len = min(len, (unsigned int)sizeof(ts->frame_snapshot));
++
++	mutex_lock(&ts->frame_lock);
++	memcpy(ts->frame_snapshot, ts->rx_buf, len);
++	ts->frame_snapshot_len = len;
++	ts->frame_seq++;
++	mutex_unlock(&ts->frame_lock);
++}
++
 +static irqreturn_t nvt_irq(int irq, void *data)
 +{
 +	struct nvt_data *ts = data;
@@ -1114,10 +2551,19 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	if (ret) {
 +		dev_err_ratelimited(&ts->spi->dev, "frame read failed: %d\n",
 +				    ret);
++		nvt_spi_note_fail(ts);
 +		goto bad;
 +	}
 +
++	if (nvt_status_valid(ts->rx_buf))
++		nvt_spi_note_ok(ts);
++	else
++		nvt_spi_note_fail(ts);
++
 +	len = nvt_frame_read_len();
++
++	/* 先发布原始帧，后面的有效性判定不影响导出 */
++	nvt_frame_publish(ts, len);
 +
 +	/*
 +	 * 原始导出放在有效性判定之前：笔扫描帧与手指电容帧的布局不同，
@@ -1263,10 +2709,110 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	.panel_unpreparing = nvt_panel_suspend,
 +};
 +
++static void nvt_panel_follower_remove(void *data)
++{
++	drm_panel_remove_follower(data);
++}
++
++
++/*
++ * 面板安装方向。驱动跟随设备树 panel 属性指向的面板，从它的 rotation
++ * 属性给出方向；DRM 用同一份信息决定逻辑显示方向，SurfaceFlinger 据此
++ * 旋转合成，触摸坐标按同一方向旋转后才与画面一致。没有该属性时方向
++ * 为未知，按面板原生坐标上报。
++ */
++static int nvt_read_orientation(struct nvt_data *ts)
++{
++	struct device_node *np;
++	int ret = 0;
++
++	ts->orientation = DRM_MODE_PANEL_ORIENTATION_UNKNOWN;
++
++	np = of_parse_phandle(ts->spi->dev.of_node, "panel", 0);
++	if (!np)
++		return 0;
++
++	ret = drm_of_get_panel_orientation(np, &ts->orientation);
++	of_node_put(np);
++	/* 未启用 CONFIG_DRM_PANEL 时该接口返回 -ENODEV，方向按未知处理 */
++	if (ret == -ENODEV)
++		ret = 0;
++
++	return ret;
++}
++
++/*
++ * 原始帧导出接口。
++ *
++ * frame_seq 是自增序号：用户态按毫秒级轮询它，序号变化后再读 last_frame，
++ * 读前读后各读一次序号，两次不同说明中间被中断线程改写，丢弃这次结果。
++ * last_frame 的长度随 frame_len 参数变化（手指帧 3203 字节，笔帧 3257），
++ * 每个 read() 从头开始，读完 lseek 回 0 或者重开文件。
++ */
++static ssize_t frame_seq_show(struct device *dev,
++			      struct device_attribute *attr, char *buf)
++{
++	struct nvt_data *ts = dev_get_drvdata(dev);
++	u64 seq;
++
++	mutex_lock(&ts->frame_lock);
++	seq = ts->frame_seq;
++	mutex_unlock(&ts->frame_lock);
++
++	return sysfs_emit(buf, "%llu\n", seq);
++}
++static DEVICE_ATTR_RO(frame_seq);
++
++static ssize_t last_frame_read(struct file *file, struct kobject *kobj,
++			       const struct bin_attribute *attr, char *buf,
++			       loff_t off, size_t count)
++{
++	struct nvt_data *ts = dev_get_drvdata(kobj_to_dev(kobj));
++	unsigned int len;
++	ssize_t ret = 0;
++
++	mutex_lock(&ts->frame_lock);
++	len = ts->frame_snapshot_len;
++	if (off < len) {
++		if (count > len - off)
++			count = len - off;
++		memcpy(buf, ts->frame_snapshot + off, count);
++		ret = count;
++	}
++	mutex_unlock(&ts->frame_lock);
++
++	return ret;
++}
++static BIN_ATTR_RO(last_frame, NVT_FRAME_MAX_LEN);
++
++static int nvt_frame_sysfs_init(struct nvt_data *ts)
++{
++	int error;
++
++	error = device_create_bin_file(&ts->spi->dev, &bin_attr_last_frame);
++	if (error)
++		return error;
++
++	error = device_create_file(&ts->spi->dev, &dev_attr_frame_seq);
++	if (error)
++		device_remove_bin_file(&ts->spi->dev, &bin_attr_last_frame);
++
++	return error;
++}
++
++static void nvt_frame_sysfs_exit(void *data)
++{
++	struct nvt_data *ts = data;
++
++	device_remove_file(&ts->spi->dev, &dev_attr_frame_seq);
++	device_remove_bin_file(&ts->spi->dev, &bin_attr_last_frame);
++}
++
 +static int nvt_probe(struct spi_device *spi)
 +{
 +	struct nvt_data *ts;
 +	struct input_dev *input, *pen;
++	u32 width, height;
 +	int error;
 +
 +	ts = devm_kzalloc(&spi->dev, sizeof(*ts), GFP_KERNEL);
@@ -1274,11 +2820,19 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		return -ENOMEM;
 +
 +	ts->spi = spi;
++	error = nvt_spi_set_speed(ts, NVT_SPI_DOWNLOAD_HZ);
++	if (error)
++		return dev_err_probe(&spi->dev, error,
++				     "set SPI download clock\n");
 +	mutex_init(&ts->power_lock);
++	mutex_init(&ts->frame_lock);
 +	INIT_DELAYED_WORK(&ts->resume_work, nvt_resume_work);
 +	INIT_DELAYED_WORK(&ts->pen_cmd_work, nvt_pen_cmd_work);
++	INIT_DELAYED_WORK(&ts->spi_fallback_work, nvt_spi_fallback_work);
 +	ts->pen_enable_applied = 0;
 +	ts->pen_status_applied = 0xFF;
++	ts->pen_freq_applied = 0xFFFF;
++	ts->pen_id_applied = 0;
 +
 +	ts->tx_buf = devm_kzalloc(&spi->dev, NVT_FRAME_MAX_LEN, GFP_KERNEL);
 +	ts->rx_buf = devm_kzalloc(&spi->dev, NVT_FRAME_MAX_LEN, GFP_KERNEL);
@@ -1302,10 +2856,14 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +				     "invalid touchscreen size %ux%u\n",
 +				     ts->x_max, ts->y_max);
 +
-+	nvt_read_calibration(ts);
-+
 +	if (spi->irq <= 0)
 +		return dev_err_probe(&spi->dev, -EINVAL, "missing interrupt\n");
++
++	error = nvt_read_orientation(ts);
++	if (error)
++		return dev_err_probe(&spi->dev, error, "panel orientation\n");
++
++	nvt_logical_size(ts, &width, &height);
 +
 +	input = devm_input_allocate_device(&spi->dev);
 +	if (!input)
@@ -1315,10 +2873,15 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	input->id.bustype = BUS_SPI;
 +	input->id.vendor = 0x0603;
 +	input->id.product = 0x9A09;
-+	input_set_abs_params(input, ABS_MT_POSITION_X, 0, ts->x_max - 1, 0, 0);
-+	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, ts->y_max - 1, 0, 0);
++	input_set_abs_params(input, ABS_MT_POSITION_X, 0,
++			     width * NVT_COORD_SCALE - 1, 0, 0);
++	input_set_abs_params(input, ABS_MT_POSITION_Y, 0,
++			     height * NVT_COORD_SCALE - 1, 0, 0);
 +	input_set_abs_params(input, ABS_MT_PRESSURE, 0, 255, 0, 0);
-+	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
++	input_set_abs_params(input, ABS_MT_TOUCH_MAJOR, 0, NVT_MAJOR_MAX, 0, 0);
++	input_set_abs_params(input, ABS_MT_TOUCH_MINOR, 0, NVT_MAJOR_MAX, 0, 0);
++	input_set_abs_params(input, ABS_MT_ORIENTATION, -NVT_ORIENTATION_MAX,
++			     NVT_ORIENTATION_MAX, 0, 0);
 +
 +	error = input_mt_init_slots(input, NVT_MAX_TOUCH,
 +				    INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
@@ -1330,9 +2893,9 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		return dev_err_probe(&spi->dev, error, "register input\n");
 +
 +	/*
-+	 * 笔悬浮设备只上报坐标与 BTN_TOOL_PEN。压力、接触与按键来自
-+	 * 笔的蓝牙 HID 报文，在合并层接入；这里先用 INPUT_PROP_DIRECT
-+	 * 让合成器按平板笔处理。
++	 * 笔悬浮设备：坐标来自 SPI 扫描帧，压力、接触与橡皮来自
++	 * 蓝牙 HID（hpp-hid-pencil），合成在同一个 input 设备上，
++	 * Android 的 TouchInputMapper 才能把它当成带压力的平板笔。
 +	 */
 +	pen = devm_input_allocate_device(&spi->dev);
 +	if (!pen)
@@ -1342,9 +2905,12 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	pen->id.bustype = BUS_SPI;
 +	pen->id.vendor = 0x0603;
 +	pen->id.product = 0x9A0A;
-+	input_set_abs_params(pen, ABS_X, 0, ts->x_max - 1, 0, 0);
-+	input_set_abs_params(pen, ABS_Y, 0, ts->y_max - 1, 0, 0);
++	input_set_abs_params(pen, ABS_X, 0, width * NVT_COORD_SCALE - 1, 0, 0);
++	input_set_abs_params(pen, ABS_Y, 0, height * NVT_COORD_SCALE - 1, 0, 0);
++	input_set_abs_params(pen, ABS_PRESSURE, 0, NVT_PEN_PRESSURE_MAX, 0, 0);
 +	input_set_capability(pen, EV_KEY, BTN_TOOL_PEN);
++	input_set_capability(pen, EV_KEY, BTN_TOUCH);
++	input_set_capability(pen, EV_KEY, BTN_TOOL_RUBBER);
 +	__set_bit(INPUT_PROP_DIRECT, pen->propbit);
 +
 +	error = input_register_device(pen);
@@ -1354,6 +2920,14 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	ts->pen_input = pen;
 +	ts->input = input;
 +	spi_set_drvdata(spi, ts);
++
++	/* 原始帧导出属性随设备创建，devm 动作保证 remove 时一并清除 */
++	error = devm_add_action_or_reset(&spi->dev, nvt_frame_sysfs_exit, ts);
++	if (error)
++		return error;
++	error = nvt_frame_sysfs_init(ts);
++	if (error)
++		return dev_err_probe(&spi->dev, error, "create frame attrs\n");
 +
 +	/*
 +	 * IRQF_NO_AUTOEN 让中断在面板亮起、AFE 就绪之前保持关闭。IC
@@ -1368,7 +2942,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	ts->irq_enabled = false;
 +	ts->follower.funcs = &nvt_panel_follower_funcs;
 +
-+	error = devm_drm_panel_add_follower(&spi->dev, &ts->follower);
++	error = drm_panel_add_follower(&spi->dev, &ts->follower);
 +	if (error == -ENODEV) {
 +		/*
 +		 * 设备树没有 panel 引用时退回独立初始化，兼容其他挂载
@@ -1382,6 +2956,11 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		schedule_delayed_work(&ts->resume_work, 0);
 +	} else if (error) {
 +		return dev_err_probe(&spi->dev, error, "add panel follower\n");
++	} else {
++		error = devm_add_action_or_reset(&spi->dev, nvt_panel_follower_remove,
++						 &ts->follower);
++		if (error)
++			return dev_err_probe(&spi->dev, error, "track panel follower\n");
 +	}
 +
 +	/*
@@ -1396,8 +2975,8 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	/* 参数可能在模块加载时已设置，立即尝试一次；空闲时自动停止 */
 +	schedule_delayed_work(&ts->pen_cmd_work, 0);
 +
-+	dev_info(&spi->dev, "Novatek N9Z ready, %dx%d nodes\n",
-+		 NVT_COLS, NVT_ROWS);
++	dev_info(&spi->dev, "Novatek N9Z ready, %dx%d nodes, logical %ux%u\n",
++		 NVT_COLS, NVT_ROWS, width, height);
 +	return 0;
 +}
 +
@@ -1446,7 +3025,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 --- /dev/null
 +++ b/drivers/input/touchscreen/novatek-n9z-fw.c
 @@ -0,0 +1,301 @@
-+// SPDX-License-Identifier: GPL-2.0-only
++// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Novatek N9Z 系列固件解析与下载。
 + *
@@ -1748,753 +3327,399 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	return nvt_download_firmware(ts);
 +}
 --- /dev/null
-+++ b/drivers/input/touchscreen/novatek-n9z-afe.c
-@@ -0,0 +1,748 @@
-+// SPDX-License-Identifier: GPL-2.0-only
++++ b/drivers/input/touchscreen/novatek-n9z.h
+@@ -0,0 +1,394 @@
++/* SPDX-License-Identifier: GPL-2.0 */
 +/*
-+ * Novatek N9Z 系列 AFE 帧解算与输入上报。
++ * Novatek N9Z 系列 SPI 触摸控制器驱动共享定义。
 + *
-+ * 每个 AFE 帧包含 1598 个电容节点，按 32 列 × 50 行排列。驱动逐节点
-+ * 相对基线求差，按阈值划分连通区域，用信号强度加权质心得到触点
-+ * 位置，再换算成面板像素坐标并通过多点触控接口上报。
++ * 控制器不保存固件，每次面板上电后由主机把 AFE 固件写入 SRAM。
++ * AFE 帧由 2 字节 SPI 前导、4 字节状态字和 1598 个 16 位节点组成；
++ * 状态字不占用电容节点，节点流从帧偏移 6 开始。
 + *
-+ * 帧前 4 字节状态字不属于节点流。早期实现把它当作节点 0、1，导致所有
-+ * 坐标整体偏移约两列，表现为触摸区域偏向右下；这里从帧偏移 6 开始
-+ * 读取节点，节点位置即为物理列行。
++ * 行列数来自厂商算法参数 W2599Z1300_caplimit_default.csv 的
++ * row_col_num 段：50 行、32 列。
 + */
++
++#ifndef _NOVATEK_N9Z_H
++#define _NOVATEK_N9Z_H
 +
 +#include <linux/bitmap.h>
-+#include <linux/device.h>
-+#include <linux/input.h>
-+#include <linux/input/mt.h>
-+#include <linux/jiffies.h>
-+#include <linux/math.h>
-+#include <linux/math64.h>
-+#include <linux/module.h>
-+#include <linux/property.h>
-+#include <linux/spi/spi.h>
-+#include <linux/unaligned.h>
++#include <linux/mutex.h>
++#include <linux/types.h>
++#include <linux/workqueue.h>
 +
-+#include "novatek-n9z.h"
++#include <drm/drm_connector.h>
++#include <drm/drm_panel.h>
 +
-+static unsigned int threshold = 0x400;
-+module_param(threshold, uint, 0644);
-+MODULE_PARM_DESC(threshold, "触点判定阈值，节点相对基线的偏移量");
++struct gpio_desc;
++struct input_dev;
++struct spi_device;
++struct device;
 +
-+static bool swap_xy;
-+module_param(swap_xy, bool, 0644);
-+MODULE_PARM_DESC(swap_xy, "交换行列轴");
-+
-+static bool invert_x;
-+module_param(invert_x, bool, 0644);
-+MODULE_PARM_DESC(invert_x, "反转 X 轴");
-+
-+static bool invert_y;
-+module_param(invert_y, bool, 0644);
-+MODULE_PARM_DESC(invert_y, "反转 Y 轴");
++#define NVT_ROWS		50
++#define NVT_COLS		32
++#define NVT_NODE_COUNT		(NVT_ROWS * NVT_COLS)
 +
 +/*
-+ * 手掌与握持抑制。整掌按在面板上时固件会把它拆成多个小区域，
-+ * 单个面积与手指接近，因此用“同时触点数量”作为主要判据。
++ * AFE 帧布局。厂商帧长表为 0xC80，单次传输再加 3 字节：
++ * 2 字节 SPI 前导、4 字节状态字、1598 个节点、1 字节尾部数据。
++ * 状态字占据帧偏移 2..5，节点流从偏移 6 开始，不能当作两个电容
++ * 节点参与解算，否则坐标会整体偏移约两列。
 + */
-+static unsigned int palm_area = 10;
-+module_param(palm_area, uint, 0644);
-+MODULE_PARM_DESC(palm_area, "单个区域达到该节点数即判为手掌，0 关闭");
++#define NVT_FRAME_PREAMBLE	2
++#define NVT_FRAME_STATUS_BYTES	4
++#define NVT_FRAME_NODE_OFFSET	(NVT_FRAME_PREAMBLE + NVT_FRAME_STATUS_BYTES)
++#define NVT_FRAME_NODES		(NVT_NODE_COUNT - NVT_FRAME_STATUS_BYTES / 2)
++#define NVT_FRAME_LEN		0xC83
 +
-+static unsigned int palm_edge_area = 20;
-+module_param(palm_edge_area, uint, 0644);
-+MODULE_PARM_DESC(palm_edge_area, "位于边缘附近时判为手掌的节点数，0 关闭");
-+
-+static unsigned int palm_edge_margin = 4;
-+module_param(palm_edge_margin, uint, 0644);
-+MODULE_PARM_DESC(palm_edge_margin, "边缘判定的行列节点距离");
-+
-+static unsigned int palm_max_contacts = 5;
-+module_param(palm_max_contacts, uint, 0644);
-+MODULE_PARM_DESC(palm_max_contacts, "同时触点超过该数量时整帧丢弃，0 关闭");
++#define NVT_CMD_GET_FRAME	0x20
++#define NVT_PAGE_WRITE		0xFF
 +
 +/*
-+ * 触摸右边缘时固件会在第 0 列产生一个单节点鬼影，与真实触点同一行。
-+ * 该区域位于显示区之外，按面积与列号直接丢弃。
++ * 帧长表的其他表项：厂商 HAL 同时记录 0xC80、0xC8E、0xCB6 与 0x310。
++ * 采帧默认按 0xC83（3203 字节）读取，既覆盖当前笔解算用到的节点，也
++ * 避开更长读取对笔扫描同步帧的影响；frame_len 参数可放宽到 0xCB9
++ * （3257 字节）观察尾部。
 + */
-+static unsigned int edge_ghost_area = 6;
-+module_param(edge_ghost_area, uint, 0644);
-+MODULE_PARM_DESC(edge_ghost_area, "第 0 列鬼影触点的最大节点数，0 关闭");
++#define NVT_FRAME_MAX_LEN	(0xCB6 + 3)
 +
 +/*
-+ * 状态字是否表明 AFE 正在输出电容帧。固件处于 bootloader 或 AFE 任务
-+ * 尚未启动时，读命令由 SRAM 通路应答，状态字为 40 00 00 00 一类数据，
-+ * 过不了校验和。
++ * 主动笔扫描帧在节点流开头的同步字。笔帧的线数据布局与手指电容帧
++ * 完全不同，进入手指解算会产生错误坐标；阶段 0 只识别并跳过这些帧，
++ * 坐标解码与笔 input 设备在原始数据复验之后重新实现。
 + */
-+bool nvt_status_valid(const u8 *buf)
-+{
-+	/*
-+	 * 前 2 字节为 SPI 哑字节，随后是 4 字节状态字。byte2 的 bit6
-+	 * 是 AFE 帧标志，其余位随扫描状态变化；手指按下时实测首字节
-+	 * 从 0x40 变为 0x44，不能按固定值比较。
-+	 */
-+	if (buf[0] != 0xff || buf[1] != 0xff || !(buf[2] & 0x40))
-+		return false;
-+
-+	/* 状态字校验：byte2 的 bit6 为帧类型标志，四字节求和低 8 位为 0 */
-+	return (u8)((buf[2] & 0xBF) + buf[3] + buf[4] + buf[5]) == 0;
-+}
++#define NVT_PEN_SYNC0		0xa5
++#define NVT_PEN_SYNC1		0x5a
++#define NVT_PEN_SYNC_LEN	4
 +
 +/*
-+ * 判定一次 0x20 读取的数据能否直接用于解算。状态字有效但节点整体
-+ * 偏离基线时，IC 正处于启动校准阶段，暂态在数秒内自行结束。
-+ */
-+bool nvt_frame_valid(const u8 *buf)
-+{
-+	unsigned int i, near = 0;
-+
-+	if (!nvt_status_valid(buf))
-+		return false;
-+
-+	for (i = 0; i < NVT_FRAME_NODES; i++) {
-+		s16 delta = (s16)(get_unaligned_le16(buf +
-+						     NVT_FRAME_NODE_OFFSET +
-+						     i * 2) -
-+				  NVT_NODE_BASELINE);
-+
-+		if (delta >= -NVT_AFE_WINDOW && delta <= NVT_AFE_WINDOW)
-+			near++;
-+	}
-+
-+	return near * 100 >= NVT_FRAME_NODES * NVT_AFE_VALID_PCT;
-+}
-+
-+/*
-+ * 笔扫描帧判定。状态字校验通过只说明 AFE 正在输出帧，手指电容帧与
-+ * 笔扫描帧都会通过；笔帧在节点流开头带 a5 5a 5a a5 同步字，手指帧
-+ * 不带。读取长度不足时无法检查同步字，按手指帧处理。
++ * 笔扫描帧布局：帧偏移 6 起为同步字，随后 2 字节序号，节点数据从
++ * 偏移 12 开始。节点编号以偏移 12 为 0，与 HarmonyOS 侧采集的
++ * pen_XXXX.bin（以同步字开头、节点从 6 开始）一致。
 + *
-+ * 早期实现用状态字第 5 字节等于 0x06 判定，手指帧与笔帧该字节相同，
-+ * 导致所有帧进入笔路径、手指触摸整体失效，不得沿用。
-+ */
-+bool nvt_pen_frame(const u8 *buf, unsigned int len)
-+{
-+	/* 先确认长度覆盖状态字与同步字，再读取缓冲区 */
-+	if (len < NVT_FRAME_NODE_OFFSET + NVT_PEN_SYNC_LEN)
-+		return false;
-+
-+	if (!nvt_status_valid(buf))
-+		return false;
-+
-+	return buf[NVT_FRAME_NODE_OFFSET] == NVT_PEN_SYNC0 &&
-+	       buf[NVT_FRAME_NODE_OFFSET + 1] == NVT_PEN_SYNC1 &&
-+	       buf[NVT_FRAME_NODE_OFFSET + 2] == NVT_PEN_SYNC1 &&
-+	       buf[NVT_FRAME_NODE_OFFSET + 3] == NVT_PEN_SYNC0;
-+}
-+
-+/* 笔帧节点按节点编号读取，节点 0 位于帧偏移 12。 */
-+static u16 nvt_pen_node(const u8 *buf, unsigned int node)
-+{
-+	return get_unaligned_le16(buf + NVT_PEN_NODE_OFFSET + node * 2);
-+}
-+
-+/*
-+ * 线峰值细分。线号 × 1024 + 512 作为槽中心，用相邻两线的峰值插值，
-+ * 返回 1/16 线号单位的 q16，避免内核浮点运算。
-+ */
-+static s64 nvt_pen_q16(const u16 *vals, unsigned int count)
-+{
-+	unsigned int i, best = 0;
-+	s64 q16;
-+
-+	for (i = 1; i < count; i++)
-+		if (vals[i] > vals[best])
-+			best = i;
-+
-+	q16 = ((s64)best * 1024 + 512) << 4;
-+	if (best > 0 && best + 1 < count) {
-+		unsigned int peak = vals[best];
-+		unsigned int left = vals[best - 1];
-+		unsigned int right = vals[best + 1];
-+		unsigned int lo = min(left, right);
-+		unsigned int den = peak - lo;
-+
-+		if (den) {
-+			s64 step16 = ((s64)(max(left, right) - lo) << 14) /
-+				     den;
-+
-+			q16 += right >= left ? step16 / 2 : -step16 / 2;
-+		}
-+	}
-+
-+	return q16;
-+}
-+
-+/*
-+ * 在 4 个相位中选择幅度最大的一个。节点值本身就是正增量，振幅为
-+ * 相位内最大值，与厂商 final_model.py 的选择方式一致。
-+ */
-+static bool nvt_pen_y_track(const u8 *buf, unsigned int base,
-+			    s64 *q16, unsigned int *amp)
-+{
-+	u16 vals[NVT_PEN_Y_SLOTS];
-+	unsigned int phase, best_phase = 0, best_amp = 0, i;
-+
-+	for (phase = 0; phase < NVT_PEN_Y_PHASES; phase++) {
-+		unsigned int peak = 0;
-+
-+		for (i = 0; i < NVT_PEN_Y_SLOTS; i++) {
-+			u16 v = nvt_pen_node(buf, base + phase +
-+					     i * NVT_PEN_Y_STRIDE);
-+
-+			if (v > peak)
-+				peak = v;
-+		}
-+		if (peak > best_amp) {
-+			best_amp = peak;
-+			best_phase = phase;
-+		}
-+	}
-+
-+	if (!best_amp)
-+		return false;
-+
-+	for (i = 0; i < NVT_PEN_Y_SLOTS; i++)
-+		vals[i] = nvt_pen_node(buf, base + best_phase +
-+				       i * NVT_PEN_Y_STRIDE);
-+
-+	*q16 = nvt_pen_q16(vals, NVT_PEN_Y_SLOTS);
-+	*amp = best_amp;
-+	return true;
-+}
-+
-+/*
-+ * 由 q16 换算面板像素。系数来自 HarmonyOS 侧 1599 帧真值拟合：
-+ * X raw = 0.390453·q + 1205.46，Y raw = 0.408203·q − 297.45，
-+ * 面板像素为 raw / 8。常量整体放大 128000000 倍做整数除法。
++ * 笔帧包含两个 392 节点块，块 1 位于节点 797..1188，前 192 节点为
++ * 6×32 阵列（6 个 Y 区，每区 32 条 X 线），随后 200 节点为 50×4
++ * 阵列（50 条 Y 线，4 个 X 区）；块 2 位于节点 1189..1580，重复同一
++ * 布局。
 + *
-+ * X 窗口起点比厂商标定脚本早 3 个节点，同一个物理线号的 q 大 3072，
-+ * 截距相应减去 0.390453 × 3072，得到 5.96。
++ * X 轴取块 1 的 6×32 阵列：每行对应一个 Y 区，行内 32 列是 X 线。
++ * 单行只在笔尖落到对应 Y 区时耦合充分，固定读取 893..924（Y 区 3）
++ * 会在其余区段跌到邻区串扰水平，因此按行估计远端噪声底，选中强区
++ * 及相邻超过峰值 25% 的区，合并成 32 列剖面后求五点质心。
++ *
++ * Y 轴取两组 50×4 阵列，基址 989 与 1381，每列读 base+p, base+p+4,
++ * ... 共 50 线，选择幅度最大的列。两组数组的幅度比约 1:0.3，线距也
++ * 相差约 3%，整组使用。
 + */
-+static int nvt_pen_x_px(s64 q16, u32 max)
-+{
-+	s64 px = (390453LL * q16 + 95814144LL) / 128000000LL;
++#define NVT_PEN_NODE_OFFSET	(NVT_FRAME_NODE_OFFSET + NVT_PEN_SYNC_LEN + 2)
++#define NVT_PEN_X_BASE		797
++#define NVT_PEN_X_ZONES		6
++#define NVT_PEN_X_LINES		32
++#define NVT_PEN_Y_BASE0		989
++#define NVT_PEN_Y_BASE1		1381
++#define NVT_PEN_Y_PHASES	4
++#define NVT_PEN_Y_SLOTS		50
++#define NVT_PEN_Y_STRIDE	4
 +
-+	return clamp_val(px, 0, max - 1);
-+}
++/* 第二组 Y 数组的最后一条线，以及覆盖它的最短帧长 */
++#define NVT_PEN_NODE_MAX	(NVT_PEN_Y_BASE1 + NVT_PEN_Y_PHASES - 1 + \
++				 (NVT_PEN_Y_SLOTS - 1) * NVT_PEN_Y_STRIDE)
++#define NVT_PEN_FRAME_LEN	(NVT_PEN_NODE_OFFSET + (NVT_PEN_NODE_MAX + 1) * 2)
 +
-+static int nvt_pen_y_px(s64 q16, u32 max)
-+{
-+	s64 px = (408203LL * q16 - 4759200000LL) / 128000000LL;
++/* 笔离开后保持悬浮坐标的时间，超过后上报 BTN_TOOL_PEN=0 */
++#define NVT_PEN_RELEASE_MS	100
 +
-+	return clamp_val(px, 0, max - 1);
-+}
++/* 笔压力：0x55 的 16 位字段满量程为 0x4000，上报域为 0..4095 */
++#define NVT_PEN_RAW_PRESSURE_MAX	0x4000
++#define NVT_PEN_PRESSURE_MAX		4095
++
++/* 单帧坐标跳变门限，超过视为信号衰减时的噪声峰值 */
++#define NVT_PEN_JUMP_LIMIT	(300 * NVT_COORD_SCALE)
++
++/* 悬浮幅度迟滞与噪声底余量，单位与节点原始值一致 */
++#define NVT_PEN_FLOOR_MARGIN	20
++#define NVT_PEN_AMP_ENTER	220
++#define NVT_PEN_AMP_HOLD	140
++#define NVT_PEN_HOVER_LOST_FRAMES	2
++#define NVT_PEN_LOST_FRAMES	4
++
++/* 压力接触迟滞：进入 15、退出 10，按原始 16 位字段判断 */
++#define NVT_PEN_TIP_DOWN_MIN	15
++#define NVT_PEN_TIP_UP_MAX	10
 +
 +/*
-+ * 解算一帧笔扫描数据并上报悬浮坐标。笔帧与手指帧在中断中二选一，
-+ * 这里只做坐标与 BTN_TOOL_PEN，压力与按键由蓝牙链路在合并层提供。
++ * SPI 时钟：固件下载阶段用较低的 9.6 MHz，AFE 就绪后提频到 19.2 MHz
++ * 采帧；连续三帧校验失败时自动回退到下载时钟。
 + */
-+bool nvt_process_pen_frame(struct nvt_data *ts, unsigned int len)
-+{
-+	const u8 *buf = ts->rx_buf;
-+	u16 xvals[NVT_PEN_X_LINES];
-+	unsigned int i, amp0, amp1;
-+	s64 xq, yq0, yq1, yq;
-+	int x, y;
++#define NVT_SPI_DOWNLOAD_HZ	9600000
++#define NVT_SPI_FRAME_HZ	19200000
++#define NVT_SPI_FAIL_LIMIT	3
 +
-+	if (len < NVT_PEN_FRAME_LEN || !ts->pen_input)
-+		return false;
++#define NVT_SW_RESET_ADDR	0x3F0FE
++#define NVT_SW_RESET_IDLE	0xAA
++#define NVT_BOOTLOADER_ENTER	0x69
 +
-+	for (i = 0; i < NVT_PEN_X_LINES; i++)
-+		xvals[i] = nvt_pen_node(buf, NVT_PEN_X_OFF + i);
-+	xq = nvt_pen_q16(xvals, NVT_PEN_X_LINES);
++#define NVT_NODE_BASELINE	0x8000
++#define NVT_MAX_TOUCH		10
++#define NVT_TRACK_DIST		8	/* 同一触点跨帧匹配上限，单位节点 */
 +
-+	if (!nvt_pen_y_track(buf, NVT_PEN_Y_BASE0, &yq0, &amp0) ||
-+	    !nvt_pen_y_track(buf, NVT_PEN_Y_BASE1, &yq1, &amp1))
-+		return false;
++/*
++ * 抬手冻结。接触面收缩到典型面积的 2/3 以下时，质心会向剩下的节点漂移，
++ * 松手前那一帧的假位移会被系统读成上千 px/s 的速度，轻扫与连点因此误判。
++ * 面积只在变小时触发，所以不需要额外的面积下限；冻结上限
++ * NVT_LIFT_HOLD_FRAMES 帧，避免反复明灭的轻按被永久冻结。
++ */
++#define NVT_LIFT_HOLD_FRAMES	48
 +
-+	/* 两组 Y 线数据按幅度加权融合 */
-+	if (amp0 + amp1)
-+		yq = div_s64(yq0 * amp0 + yq1 * amp1, amp0 + amp1);
-+	else
-+		yq = yq0;
++/*
++ * 落指门限。手指刚接触时第一帧往往只有 1~2 个节点过阈，质心落在节点中心
++ * 上，与稳态位置相差可达一整条电极（约 50 px）。这个偏差出现在 down 那一帧，
++ * 系统拿它做点击判定：触点先“滑”半条电极就超过了 touch slop，连点因此失效。
++ * 实测首帧面积与落点误差（208 次连点）：面积 1 中位 19.9 px、面积 2 9.2 px、
++ * 面积 3 中位 5.7 px 但 90 分位 16.7 px、面积 4 为中位 4.1 px 与 90 分位 11.6 px。
++ * 为 4：90 分位落在 touch slop（约 16 px）以下，代价最多 8 ms。
++ */
++#define NVT_LAND_AREA		4
 +
-+	x = nvt_pen_x_px(xq, ts->x_max);
-+	y = nvt_pen_y_px(yq, ts->y_max);
++/*
++ * 质心精度。TDDI 面板的电极间距约 51 px，按 1/16 节点舍入时坐标只能落在
++ * 3.2 px 的格点上，慢速斜向滑动呈台阶、静止时在相邻格点之间跳。质心改
++ * 按 1/256 节点保留，格点降到 0.2 px，与下面输出放大倍数配合，上报值才
++ * 与信息量一致。
++ */
++#define NVT_CENTROID_BITS	8
++#define NVT_CENTROID_ONE	(1 << NVT_CENTROID_BITS)
++
++/*
++ * 坐标与接触尺寸的输出放大倍数。上报量程为显示像素的 8 倍，输入子系统
++ * 按范围缩回显示像素，两者相差的只是单位。
++ */
++#define NVT_COORD_SCALE		8
++#define NVT_MAJOR_MAX		(255 * NVT_COORD_SCALE)
++#define NVT_ORIENTATION_MAX	1571	/* 毫弧度，约 90 度 */
++#define NVT_DEFAULT_WIDTH	1600
++#define NVT_DEFAULT_HEIGHT	2560
++
++/* 检测到大面积手掌后抑制碎片的持续时间 */
++#define NVT_PALM_LOCK_MS	300
++
++/*
++ * AFE 有效性判定。固件未启动 AFE 时，0x20 命令回落到 SRAM，返回的数据
++ * 相对基线的分布与电容帧完全不同：正常帧有 99% 以上的节点落在基线附近，
++ * 回落数据只有 20% 左右。用该比例区分两种状态，避免把 SRAM 内容当作
++ * 触点上报。
++ */
++#define NVT_AFE_WINDOW		0x1000
++#define NVT_AFE_VALID_PCT	70
++
++/*
++ * 连续无效帧达到上限后重新初始化。面板上电后 AFE 需要一段启动时间，
++ * 因此恢复流程先轮询有效帧，再打开中断。
++ */
++#define NVT_AFE_LOST_FRAMES	4
++#define NVT_BAD_FRAME_LIMIT	32
++#define NVT_SETTLE_MAX_MS	10000	/* 启动校准暂态的最长等待时间 */
++#define NVT_AFE_POLL_TRIES	25	/* 每次 20 ms，最长等待 500 ms */
++#define NVT_AFE_POLL_MS		20
++#define NVT_INIT_RETRIES	3
++#define NVT_INIT_RETRY_MS	200
++
++/* 固件下载寄存器与分段格式 */
++#define NVT_FW_TX_BLOCK		0x13FD
++#define NVT_FW_SEG_MAX		16
++#define NVT_FW_MAX_SIZE		0x30000
++#define NVT_REG_TX_AUTO_COPY	0x3F7E8
++#define NVT_REG_BOOT_READY	0x3F10D
++#define NVT_REG_BLD_CRC_EN	0x3F30E
++#define NVT_REG_CMD		0x2FE50
++#define NVT_REG_FW_STAMP	0x2FE77
++#define NVT_REG_FW_STATUS	0x2FE60
++
++/*
++ * 笔扫描固件命令。载荷为 6 字节：命令、子命令、两个参数、stamp 与
++ * 校验和，写入 0x2FE50 后轮询 0x2FE77 回读 stamp 确认固件已处理。
++ * 命令含义来自厂商 HAL 与归档实现的对照，阶段 3 通过 A/B 实验确认
++ * 最小必要序列。
++ */
++#define NVT_FW_CMD_FORCE_IDLE	0x15
++#define NVT_FW_CMD_STYLUS_STATUS	0xC2
++#define NVT_FW_CMD_STYLUS_PARAM		0xCA
++#define NVT_FW_CMD_STYLUS_CFG		0x2A
++#define NVT_FW_CMD_AFE_MODE		0x1D
++#define NVT_FW_CMD_KEEPALIVE		0x3B
++#define NVT_FW_HANDSHAKE		0xBB
++#define NVT_FW_CMD_RETRIES		5
++#define NVT_STYLUS_CMD_DISABLE		0x00
++#define NVT_STYLUS_CMD_ENABLE		0x01
++#define NVT_STYLUS_CMD_STATUS		0x02
++#define NVT_STYLUS_PARAM_FREQ		0x00
++#define NVT_STYLUS_PARAM_ID		0x04
++#define NVT_STYLUS_PARAM_PRESS		0x05
++#define NVT_REG_FW_DMA_INFO	0x3F7F1
++#define NVT_FW_START_CMD	0xAE
++
++struct nvt_contact {
++	bool used;	/* 槽位占用标记，仅对 prev[] 有意义 */
++	int id;
++	int x;
++	int y;
++	int row;	/* 质心，单位 1/NVT_CENTROID_ONE 行 */
++	int col;	/* 质心，单位 1/NVT_CENTROID_ONE 列 */
++	int area;	/* 连通区域内的节点数 */
++	int support;	/* 峰值窗口内参与加权的节点数 */
++	int pressure;
++	int major;
++	int minor;
++	int orientation;	/* 椭圆长轴方向，毫弧度 */
++	bool eccentric;	/* 长轴显著长于短轴，朝向可信 */
++};
++
++/* 逐槽位的上报值平滑状态，位置与尺寸用 Q8 定点保留小数 */
++struct nvt_smooth {
++	bool valid;
++	s32 x;
++	s32 y;
++	s32 major;
++	s32 minor;
++	int orientation;
++	/* 本次按下见过的最大接触面积，用于识别抬起阶段的收缩 */
++	unsigned int area_ref;
++	unsigned int lift_frames;
++};
++
++struct nvt_fw_seg {
++	u32 bin_off;
++	u32 sram;
++	u32 size;
++	u32 crc;
++};
++
++struct nvt_data {
++	struct spi_device *spi;
++	struct input_dev *input;
++	struct input_dev *pen_input;
++	struct gpio_desc *reset_gpio;
++
++	u8 *tx_buf;
++	u8 *rx_buf;
++	/*
++	 * 原始帧导出：中断线程每帧把 rx_buf 拷进 frame_snapshot，用户态经
++	 * last_frame 只读属性给出最新一帧，frame_seq 递增用于判断是否新帧。
++	 * 节点权重调参需要真实节点数据，靠 dmesg 十六进制导出在 120 Hz
++	 * 下会淹掉日志，所以用一份常驻快照。
++	 */
++	struct mutex frame_lock;
++	u8 frame_snapshot[NVT_FRAME_MAX_LEN];
++	unsigned int frame_snapshot_len;
++	u64 frame_seq;
++	s16 delta[NVT_NODE_COUNT];
++	u16 stack[NVT_NODE_COUNT];
++	unsigned long visited[BITS_TO_LONGS(NVT_NODE_COUNT)];
++	/* 逐节点动态基线：预热累加、基线值与强信号冻结位图 */
++	u16 baseline[NVT_FRAME_NODES];
++	u32 baseline_acc[NVT_FRAME_NODES];
++	unsigned int baseline_frames;
++	bool baseline_ready;
++	unsigned long baseline_hold[BITS_TO_LONGS(NVT_NODE_COUNT)];
++	struct nvt_contact prev[NVT_MAX_TOUCH];
++	struct nvt_smooth smooth[NVT_MAX_TOUCH];
++	unsigned int next_id;
++	bool touch_active;
++	/* 面板原生分辨率，来自设备树 touchscreen-size-x/y */
++	u32 x_max;
++	u32 y_max;
++	/* 面板安装方向，用于把电极坐标旋转到逻辑显示方向 */
++	enum drm_panel_orientation orientation;
++
++	/* 悬浮笔状态、幅度迟滞、丢失计数与慢速抑抖 */
++	bool pen_active;
++	bool pen_in_range;
++	bool pen_filter_valid;
++	int pen_x;
++	int pen_y;
++	unsigned long pen_last;
++	unsigned int pen_lost_frames;
++	s32 pen_filt_x_q8;
++	s32 pen_filt_y_q8;
++	s32 pen_speed_q8;
++
++	/* 蓝牙 HID 侧的状态：压力、接触迟滞与橡皮，与笔尖坐标合并上报 */
++	unsigned int pen_pressure;
++	bool pen_tip_down;
++	bool pen_eraser;
++
++	/* 手掌大块检测与碎片抑制窗口 */
++	bool palm_blob_seen;
++	unsigned long palm_lock_until;
 +
 +	/*
-+	 * 笔快速离开时上行信号衰减，峰值可能跳到噪声线上，出现单帧
-+	 * 数百像素的假跳变。以 130 Hz 以上的帧率，真实笔尖单帧不可能
-+	 * 移动 300 像素；超过门限时保留上一个有效坐标，等待信号恢复。
-+	 *
-+	 * 跳变帧不刷新 pen_last：噪声帧持续到达时保持时间仍会耗尽，
-+	 * 由调用方抬起悬浮状态，避免旧坐标长期滞留。
++	 * 笔扫描固件命令。stamp 为固件命令序号；applied 记录已经下发
++	 * 成功的参数，AFE 重新初始化后清零以便重新下发。
 +	 */
-+	if (ts->pen_active &&
-+	    (abs(x - ts->pen_x) > NVT_PEN_JUMP_LIMIT ||
-+	     abs(y - ts->pen_y) > NVT_PEN_JUMP_LIMIT))
-+		return true;
++	struct delayed_work pen_cmd_work;
++	u8 pen_stamp;
++	unsigned int pen_enable_applied;
++	unsigned int pen_status_applied;
++	unsigned int pen_freq_applied;
++	unsigned int pen_id_applied;
++	unsigned long pen_heartbeat_until;
 +
 +	/*
-+	 * 悬停期间坐标通常只在小范围内抖动，重复坐标不必刷新；离开
-+	 * 后重新进入时必须重新上报 BTN_TOOL_PEN。
++	 * 面板电源状态机。面板通知回调可能与中断线程、恢复工作并发，
++	 * power_lock 串行化初始化、挂起、AFE 状态变更以及固件命令通道。
 +	 */
-+	if (!ts->pen_active || x != ts->pen_x || y != ts->pen_y) {
-+		input_report_key(ts->pen_input, BTN_TOOL_PEN, 1);
-+		input_report_abs(ts->pen_input, ABS_X, x);
-+		input_report_abs(ts->pen_input, ABS_Y, y);
-+		input_sync(ts->pen_input);
-+		ts->pen_x = x;
-+		ts->pen_y = y;
-+		ts->pen_active = true;
-+	}
-+
-+	ts->pen_last = jiffies;
-+	return true;
-+}
-+
-+/* 笔离开后抬起悬浮状态。 */
-+void nvt_release_pen(struct nvt_data *ts)
-+{
-+	if (!ts->pen_active || !ts->pen_input)
-+		return;
-+
-+	input_report_key(ts->pen_input, BTN_TOOL_PEN, 0);
-+	input_sync(ts->pen_input);
-+	ts->pen_active = false;
-+}
-+
-+/*
-+ * 诊断输出：统计当前缓冲区里一帧相对基线的分布，用于判断异常帧究竟是
-+ * SRAM 回落数据还是整体直流偏移。通过 dump_frames 参数按需开启。
-+ */
-+void nvt_dump_frame(const struct nvt_data *ts)
-+{
-+	const u8 *buf = ts->rx_buf;
-+	unsigned int near = 0, below = 0, above = 0;
-+	s64 sum = 0;
-+	int min = INT_MAX, max = INT_MIN;
-+	unsigned int i;
-+
-+	for (i = 0; i < NVT_FRAME_NODES; i++) {
-+		s16 d = (s16)(get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET +
-+						 i * 2) - NVT_NODE_BASELINE);
-+
-+		sum += d;
-+		if (d < min)
-+			min = d;
-+		if (d > max)
-+			max = d;
-+		if (d < -NVT_AFE_WINDOW)
-+			below++;
-+		else if (d > NVT_AFE_WINDOW)
-+			above++;
-+		else
-+			near++;
-+	}
-+
-+	dev_info(&ts->spi->dev,
-+		 "frame %02x%02x%02x%02x%02x%02x near=%u below=%u above=%u min=%d max=%d mean=%lld\n",
-+		 buf[0], buf[1], buf[2], buf[3], buf[4], buf[5],
-+		 near, below, above, min, max, div_s64(sum, NVT_FRAME_NODES));
-+
-+	dev_info(&ts->spi->dev, "nodes %04x %04x %04x %04x %04x %04x %04x %04x\n",
-+		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET),
-+		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 2),
-+		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 4),
-+		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 6),
-+		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 8),
-+		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 10),
-+		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 12),
-+		 get_unaligned_le16(buf + NVT_FRAME_NODE_OFFSET + 14));
-+}
-+
-+/*
-+ * 固件在触摸右边缘时会在第 0 列生成一个与真实触点同一行的小区域。
-+ * 第 0 列同时也是真实左边缘所在列，因此不能无条件丢弃；只有同一行
-+ * 右侧存在强节点时才判定为鬼影。
-+ */
-+static bool nvt_edge_ghost(const struct nvt_data *ts, int row_node)
-+{
-+	int row, col;
-+
-+	for (row = max(row_node - 2, 0);
-+	     row <= min(row_node + 2, NVT_ROWS - 1); row++) {
-+		for (col = NVT_COLS - 4; col < NVT_COLS; col++) {
-+			int idx = row * NVT_COLS + col;
-+
-+			if (idx >= NVT_FRAME_NODES)
-+				continue;
-+			if (ts->delta[idx] > (int)threshold)
-+				return true;
-+		}
-+	}
-+
-+	return false;
-+}
-+
-+/*
-+ * 连通区域内部 8 邻域扩张。每个区域用信号强度加权计算质心，质心以
-+ * 1/16 节点为单位，便于跟踪时比较小幅移动。帧尾两个位置没有节点，
-+ * 邻居索引越过 NVT_FRAME_NODES 时直接跳过。
-+ */
-+static int nvt_scan_contacts(struct nvt_data *ts, struct nvt_contact *out)
-+{
-+	int found = 0;
-+	int i;
-+
-+	bitmap_zero(ts->visited, NVT_FRAME_NODES);
-+
-+	for (i = 0; i < NVT_FRAME_NODES; i++) {
-+		s64 sum_w = 0, sum_x = 0, sum_y = 0;
-+		int head = 0, tail = 0;
-+		int peak = 0;
-+		int area, row_c, col_c, row_node, col_node, edge;
-+
-+		if (test_bit(i, ts->visited))
-+			continue;
-+		if (ts->delta[i] <= (int)threshold)
-+			continue;
-+
-+		ts->stack[tail++] = i;
-+		set_bit(i, ts->visited);
-+
-+		while (head < tail) {
-+			int idx = ts->stack[head++];
-+			int row = idx / NVT_COLS;
-+			int col = idx % NVT_COLS;
-+			int d = ts->delta[idx];
-+
-+			sum_w += d;
-+			sum_x += (s64)col * d * 16;
-+			sum_y += (s64)row * d * 16;
-+			if (d > peak)
-+				peak = d;
-+
-+			for (int dr = -1; dr <= 1; dr++) {
-+				for (int dc = -1; dc <= 1; dc++) {
-+					int nr = row + dr;
-+					int nc = col + dc;
-+					int nidx;
-+
-+					if (nr < 0 || nr >= NVT_ROWS ||
-+					    nc < 0 || nc >= NVT_COLS)
-+						continue;
-+					nidx = nr * NVT_COLS + nc;
-+					if (nidx >= NVT_FRAME_NODES)
-+						continue;
-+					if (test_bit(nidx, ts->visited))
-+						continue;
-+					if (ts->delta[nidx] <= (int)threshold)
-+						continue;
-+					set_bit(nidx, ts->visited);
-+					ts->stack[tail++] = nidx;
-+				}
-+			}
-+		}
-+
-+		if (found >= NVT_MAX_TOUCH)
-+			continue;
-+
-+		area = tail;
-+		row_c = DIV_ROUND_CLOSEST(sum_y, sum_w);
-+		col_c = DIV_ROUND_CLOSEST(sum_x, sum_w);
-+		row_node = row_c >> 4;
-+		col_node = col_c >> 4;
-+		edge = min(min(col_node, NVT_COLS - 1 - col_node),
-+			   min(row_node, NVT_ROWS - 1 - row_node));
-+
-+		/* 右边缘触摸产生的第 0 列鬼影，仅在同一行右侧有触点时丢弃 */
-+		if (col_node == 0 && area <= (int)edge_ghost_area &&
-+		    nvt_edge_ghost(ts, row_node))
-+			continue;
-+
-+		/* 大面积触点：整掌或大面积接触，同时启动碎片抑制窗口 */
-+		if (palm_area && area >= (int)palm_area) {
-+			ts->palm_blob_seen = true;
-+			continue;
-+		}
-+
-+		/* 边缘附近的中等面积触点：握持手掌 */
-+		if (palm_edge_area && area >= (int)palm_edge_area &&
-+		    edge <= (int)palm_edge_margin)
-+			continue;
-+
-+		out[found].row = row_c;
-+		out[found].col = col_c;
-+		out[found].area = area;
-+		out[found].pressure = min(peak / 16, 255);
-+		out[found].major = min(tail * 8, 255);
-+		found++;
-+	}
-+
-+	return found;
-+}
-+
-+/*
-+ * 分段线性校准：把驱动按等分网格算出的 raw 像素映射到面板像素。
-+ * 传感器与显示区的边界不完全重合，节点只覆盖部分边缘，分段映射
-+ * 可以在保持内部精度的同时把首末节点延伸到显示边缘。节点由设备树
-+ * 按实测结果给出。
-+ */
-+static u32 nvt_calibrate(u32 v, const u16 *raw, const u16 *map,
-+			 unsigned int n, u32 max)
-+{
-+	s64 out;
-+	unsigned int i;
-+
-+	if (n < 2)
-+		return min(v, max);
-+
-+	if (v <= raw[0]) {
-+		out = (s64)map[0] +
-+		      div_s64((s64)((s32)map[1] - map[0]) *
-+			      ((s64)v - raw[0]),
-+			      (s32)raw[1] - raw[0]);
-+	} else if (v >= raw[n - 1]) {
-+		out = (s64)map[n - 1] +
-+		      div_s64((s64)((s32)map[n - 1] - map[n - 2]) *
-+			      ((s64)v - raw[n - 1]),
-+			      (s32)raw[n - 1] - raw[n - 2]);
-+	} else {
-+		out = map[0];
-+		for (i = 0; i + 1 < n; i++) {
-+			if (v <= raw[i + 1]) {
-+				out = (s64)map[i] +
-+				      div_s64((s64)((s32)map[i + 1] -
-+						    map[i]) *
-+					      ((s64)v - raw[i]),
-+					      (s32)raw[i + 1] - raw[i]);
-+				break;
-+			}
-+		}
-+	}
-+
-+	if (out < 0)
-+		out = 0;
-+	if (out > max)
-+		out = max;
-+	return out;
-+}
-+
-+static void nvt_map_coords(struct nvt_data *ts, struct nvt_contact *c)
-+{
-+	u64 row = c->row;
-+	u64 col = c->col;
-+	u32 x, y;
-+
-+	if (!swap_xy) {
-+		x = div64_u64(col * ts->x_max, 16ULL * (NVT_COLS - 1));
-+		y = div64_u64(row * ts->y_max, 16ULL * (NVT_ROWS - 1));
-+		x = nvt_calibrate(x, ts->cal_x_raw, ts->cal_x_map,
-+				  ts->ncal_x, ts->x_max - 1);
-+		y = nvt_calibrate(y, ts->cal_y_raw, ts->cal_y_map,
-+				  ts->ncal_y, ts->y_max - 1);
-+	} else {
-+		/* 校准节点按默认轴序给出，swap_xy 时不应用 */
-+		x = div64_u64(row * ts->x_max, 16ULL * (NVT_ROWS - 1));
-+		y = div64_u64(col * ts->y_max, 16ULL * (NVT_COLS - 1));
-+	}
-+
-+	/* swap_xy 分支不经过校准，先把边界收紧到 input 允许的范围 */
-+	if (x >= ts->x_max)
-+		x = ts->x_max - 1;
-+	if (y >= ts->y_max)
-+		y = ts->y_max - 1;
-+
-+	if (invert_x)
-+		x = ts->x_max - 1 - x;
-+	if (invert_y)
-+		y = ts->y_max - 1 - y;
-+
-+	c->x = x;
-+	c->y = y;
-+}
-+
-+static void nvt_report_contacts(struct nvt_data *ts, struct nvt_contact *cur,
-+				int count)
-+{
-+	bool taken[NVT_MAX_TOUCH] = { };
-+	int slot_of[NVT_MAX_TOUCH] = { };
-+	int i, j;
-+
-+	for (i = 0; i < count; i++) {
-+		int best = -1, best_dist = INT_MAX;
-+
-+		slot_of[i] = -1;
-+		for (j = 0; j < NVT_MAX_TOUCH; j++) {
-+			int dist;
-+
-+			if (!ts->prev[j].used || taken[j])
-+				continue;
-+			dist = abs(ts->prev[j].row - cur[i].row) +
-+			       abs(ts->prev[j].col - cur[i].col);
-+			if (dist < best_dist) {
-+				best_dist = dist;
-+				best = j;
-+			}
-+		}
-+
-+		if (best >= 0 && best_dist <= NVT_TRACK_DIST * 16) {
-+			slot_of[i] = best;
-+			taken[best] = true;
-+			cur[i].id = ts->prev[best].id;
-+		}
-+	}
-+
-+	for (j = 0; j < NVT_MAX_TOUCH; j++) {
-+		if (ts->prev[j].used && !taken[j]) {
-+			input_mt_slot(ts->input, j);
-+			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, false);
-+			ts->prev[j].used = false;
-+		}
-+	}
-+
-+	for (i = 0; i < count; i++) {
-+		if (slot_of[i] >= 0)
-+			continue;
-+		for (j = 0; j < NVT_MAX_TOUCH; j++) {
-+			if (ts->prev[j].used || taken[j])
-+				continue;
-+			slot_of[i] = j;
-+			taken[j] = true;
-+			cur[i].id = ++ts->next_id;
-+			break;
-+		}
-+	}
-+
-+	for (i = 0; i < count; i++) {
-+		j = slot_of[i];
-+		if (j < 0)
-+			continue;
-+
-+		input_mt_slot(ts->input, j);
-+		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
-+		input_report_abs(ts->input, ABS_MT_POSITION_X, cur[i].x);
-+		input_report_abs(ts->input, ABS_MT_POSITION_Y, cur[i].y);
-+		input_report_abs(ts->input, ABS_MT_PRESSURE, cur[i].pressure);
-+		input_report_abs(ts->input, ABS_MT_TOUCH_MAJOR, cur[i].major);
-+
-+		ts->prev[j] = cur[i];
-+		ts->prev[j].used = true;
-+	}
-+
-+	input_mt_sync_frame(ts->input);
-+	input_sync(ts->input);
-+}
-+
-+void nvt_process_frame(struct nvt_data *ts)
-+{
-+	struct nvt_contact contacts[NVT_MAX_TOUCH] = { };
-+	const u8 *p = ts->rx_buf + NVT_FRAME_NODE_OFFSET;
-+	int count, i;
-+
-+	for (i = 0; i < NVT_FRAME_NODES; i++)
-+		ts->delta[i] = (s16)(get_unaligned_le16(p + i * 2) -
-+				     NVT_NODE_BASELINE);
-+
-+	/* 帧尾两个位置没有对应节点，保持为 0 */
-+	ts->delta[NVT_FRAME_NODES] = 0;
-+	ts->delta[NVT_FRAME_NODES + 1] = 0;
-+
-+	ts->palm_blob_seen = false;
-+	count = nvt_scan_contacts(ts, contacts);
-+
-+	/*
-+	 * 整掌会先形成一个较大的区域，随后碎裂成多个与手指面积相近
-+	 * 的小区域。大块出现后的一小段时间内丢弃所有触点，避免碎片
-+	 * 逐个被当成轻触上报。
-+	 */
-+	if (ts->palm_blob_seen) {
-+		ts->palm_lock_until = jiffies +
-+				      msecs_to_jiffies(NVT_PALM_LOCK_MS);
-+		count = 0;
-+	} else if (time_before(jiffies, ts->palm_lock_until)) {
-+		count = 0;
-+	}
-+
-+	/*
-+	 * 触点数量异常多同样按手掌处理，并抑制随后的碎片。
-+	 */
-+	if (palm_max_contacts && count > (int)palm_max_contacts) {
-+		dev_dbg_ratelimited(&ts->spi->dev,
-+				    "palm rejected: %d contacts\n", count);
-+		ts->palm_lock_until = jiffies +
-+				      msecs_to_jiffies(NVT_PALM_LOCK_MS);
-+		count = 0;
-+	}
-+
-+	/* 静置时固件仍持续中断，没有触点变化时不再产生空帧事件 */
-+	if (!count && !ts->touch_active)
-+		return;
-+	ts->touch_active = count > 0;
-+
-+	for (i = 0; i < count; i++)
-+		nvt_map_coords(ts, &contacts[i]);
-+
-+	nvt_report_contacts(ts, contacts, count);
-+}
-+
-+/* AFE 失效时主动抬起所有触点槽位，避免残留按压状态 */
-+void nvt_release_contacts(struct nvt_data *ts)
-+{
-+	bool active = false;
-+	int i;
-+
-+	for (i = 0; i < NVT_MAX_TOUCH; i++) {
-+		if (!ts->prev[i].used)
-+			continue;
-+		input_mt_slot(ts->input, i);
-+		input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, false);
-+		ts->prev[i].used = false;
-+		active = true;
-+	}
-+
-+	if (!active)
-+		return;
-+
-+	input_mt_sync_frame(ts->input);
-+	input_sync(ts->input);
-+	ts->touch_active = false;
-+}
-+
-+/*
-+ * 解析一条分段线性校准属性。格式为成对的
-+ * <raw 坐标 面板坐标 ...>，raw 必须严格递增；属性缺失、长度
-+ * 非法或 raw 乱序时保持 n = 0，由调用方回退到等分映射。
-+ */
-+static void nvt_parse_calibration(const struct device *dev, const char *prop,
-+				  u16 *raw, u16 *map, unsigned int *n)
-+{
-+	u32 vals[NVT_CAL_MAX * 2];
-+	int count, i;
-+
-+	*n = 0;
-+
-+	/* 设备树 cell 为 32 位，读取后按 u16 坐标范围校验 */
-+	count = device_property_count_u32(dev, prop);
-+	if (count < 4 || count > NVT_CAL_MAX * 2 || (count & 1))
-+		return;
-+	if (device_property_read_u32_array(dev, prop, vals, count))
-+		return;
-+
-+	for (i = 0; i < count / 2; i++) {
-+		if (vals[2 * i] > 0xffff || vals[2 * i + 1] > 0xffff)
-+			break;
-+		if (i && vals[2 * i] <= vals[2 * i - 2])
-+			break;
-+		raw[i] = vals[2 * i];
-+		map[i] = vals[2 * i + 1];
-+	}
-+
-+	if (i >= 2)
-+		*n = i;
-+}
-+
-+void nvt_read_calibration(struct nvt_data *ts)
-+{
-+	const struct device *dev = &ts->spi->dev;
-+
-+	nvt_parse_calibration(dev, "novatek,x-calibration",
-+			      ts->cal_x_raw, ts->cal_x_map, &ts->ncal_x);
-+	nvt_parse_calibration(dev, "novatek,y-calibration",
-+			      ts->cal_y_raw, ts->cal_y_map, &ts->ncal_y);
-+
-+	dev_info(dev, "calibration points: x=%u y=%u\n",
-+		 ts->ncal_x, ts->ncal_y);
-+}
++	struct drm_panel_follower follower;
++	/* 串行化初始化、挂起、AFE 状态变更与固件命令通道 */
++	struct mutex power_lock;
++	struct delayed_work resume_work;
++	struct delayed_work spi_fallback_work;
++	bool panel_on;
++	bool afe_ready;
++	bool irq_enabled;
++	bool reinit_pending;
++	bool spi_boosted;
++	bool spi_boost_disabled;
++	unsigned int spi_fail_streak;
++	unsigned int bad_frames;
++	unsigned int dead_frames;
++	unsigned long bad_since;
++	unsigned int init_retries;
++};
++
++/* SPI 传输层，novatek-n9z-core.c */
++int nvt_send_fw_cmd(struct nvt_data *ts, u8 cmd, u8 subcmd, u8 arg0, u8 arg1);
++int nvt_page_write(struct spi_device *spi, u32 addr);
++int nvt_write(struct spi_device *spi, u32 addr, u8 val);
++int nvt_read(struct spi_device *spi, u32 addr, u8 *buf, size_t len);
++int nvt_write_buf(struct spi_device *spi, u32 addr,
++		  const u8 *data, size_t len);
++int nvt_write_u24(struct spi_device *spi, u32 addr, u32 val);
++int nvt_write_u32(struct spi_device *spi, u32 addr, u32 val);
++int nvt_read_frame(struct nvt_data *ts);
++
++/* 固件下载与芯片复位，novatek-n9z-fw.c */
++int nvt_hw_init(struct nvt_data *ts);
++
++/* AFE 帧解算与输入上报，novatek-n9z-afe.c */
++void nvt_logical_size(const struct nvt_data *ts, u32 *width, u32 *height);
++bool nvt_status_valid(const u8 *buf);
++bool nvt_frame_valid(const u8 *buf);
++bool nvt_pen_frame(const u8 *buf, unsigned int len);
++bool nvt_process_pen_frame(struct nvt_data *ts, unsigned int len);
++void nvt_release_pen(struct nvt_data *ts);
++void nvt_pen_hid_pressure(struct nvt_data *ts, unsigned int pressure);
++void nvt_pen_hid_tap(struct nvt_data *ts);
++void nvt_dump_frame(const struct nvt_data *ts);
++void nvt_reset_touch_baseline(struct nvt_data *ts);
++void nvt_process_frame(struct nvt_data *ts);
++void nvt_release_contacts(struct nvt_data *ts);
++
++/* 蓝牙笔会话，hpp-hid-pencil 调用，见 novatek-n9z-core.c */
++int nvt_pen_link_attach(void);
++void nvt_pen_link_detach(void);
++void nvt_pen_link_freq(unsigned int freq);
++void nvt_pen_link_pressure(unsigned int pressure);
++void nvt_pen_link_tap(void);
++
++#endif /* _NOVATEK_N9Z_H */

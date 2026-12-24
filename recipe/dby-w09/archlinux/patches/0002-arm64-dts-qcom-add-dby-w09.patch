@@ -1,7 +1,7 @@
 From: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 Subject: [PATCH] arm64: dts: qcom: add Huawei MatePad 11 (DBY-W09)
 
-Applied to Linux 7.3.4.
+Applied to Linux 7.3.10.
 
 Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 
@@ -28,7 +28,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
  						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
 --- /dev/null
 +++ b/arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dts
-@@ -0,0 +1,1690 @@
+@@ -0,0 +1,1792 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Huawei MatePad 11 2021 (DBY-W09), Qualcomm SM8250 (kona).
@@ -594,7 +594,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 + * 供电关系，实际电源由 PMIC 常开轨提供。
 + *
 + * 校准数据变体名与固件目录中 board-2.bin 的条目一致，board-2.bin
-+ * 由原厂 dby_lx9 板级数据生成。
++ * 由原厂板级数据生成。
 + */
 +&pcieport0 {
 +	wifi@0 {
@@ -628,6 +628,15 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		compatible = "richtek,rt8555";
 +		reg = <0x31>;
 +		enable-gpios = <&tlmm 10 GPIO_ACTIVE_HIGH>;
++
++		/*
++		 * 原厂 12 位亮度范围 30..3932（上限 4095），按 1023/4095
++		 * 换算到 10 位寄存器约为 7..982。驱动在这两个原始级别
++		 * 之间线性分配用户亮度，亮度感受由用户态的混合对数伽马
++		 * （HLG）曲线负责。
++		 */
++		richtek,min-brightness = <7>;
++		richtek,max-brightness = <982>;
 +
 +		pinctrl-names = "default";
 +		pinctrl-0 = <&bl_en_default>;
@@ -747,9 +756,8 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	qcom,dual-dsi-mode;
 +	qcom,sync-dual-dsi;
 +	/*
-+	 * 控制器时钟保持 DSI0 PHY 的 PLL。probe 阶段 RCG 已经启用，
-+	 * 改到 DSI1 的 PLL 会返回 -EBUSY；DSI1 PHY 只用自身 PLL
-+	 * 产生位时钟。
++	 * 控制器时钟用 DSI0 PHY 的 PLL。probe 阶段 RCG 已经启用，改到 DSI1
++	 * 的 PLL 会返回 -EBUSY。原厂在双链路下同样把主 PHY 当作时钟源。
 +	 */
 +	assigned-clock-parents = <&mdss_dsi0_phy DSI_BYTE_PLL_CLK>,
 +				 <&mdss_dsi0_phy DSI_PIXEL_PLL_CLK>;
@@ -764,8 +772,13 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +&mdss_dsi1_phy {
 +	vdds-supply = <&vreg_l5a_0p88>;
 +	phy-type = <PHY_TYPE_CPHY>;
-+	/* 该面板要求每条链路由本 PHY 的 PLL 产生位时钟 */
-+	qcom,dsi-phy-own-pll;
++	/*
++	 * 从 PHY 用主 PHY 输出的位时钟（外部 PLL），与原厂
++	 * dsi_display_phy_enable() 给从链路传 DSI_PLL_SOURCE_NON_NATIVE 的做法
++	 * 一致：右侧串行器与 DSI1 控制器的字节时钟同源，帧周期不存在偏差。
++	 * 两路各用自己的 PLL 时，串行器与控制器没有共同时基，右半屏会周期性
++	 * 闪烁。
++	 */
 +	status = "okay";
 +};
 +
@@ -969,7 +982,7 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +
 +/*
 + * 触摸屏：原厂 thp 驱动按 support_vendor_ic_type = 5 选中 Novatek N9Z 系列，
-+ * 挂在 QUPv3 wrap2 SE0（主线 spi14）上，模式 0，16 MHz。
++ * 挂在 QUPv3 wrap2 SE0（主线 spi14）上，模式 0。
 + * 中断 gpio39 下降沿触发，复位 gpio98 高电平有效，CS 由 GENI 控制器产生。
 + */
 +&gpi_dma2 {
@@ -989,11 +1002,20 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	touchscreen@0 {
 +		compatible = "novatek,n9z-spi";
 +		reg = <0>;
-+		spi-max-frequency = <16000000>;
++		/*
++		 * 驱动下载固件时降到 9.6 MHz，AFE 就绪后提频到 19.2 MHz 取帧；
++		 * 控制器上限写 19.2 MHz，连续读帧失败时驱动自动回退。
++		 */
++		spi-max-frequency = <19200000>;
 +
 +		interrupt-parent = <&tlmm>;
 +		interrupts = <39 IRQ_TYPE_EDGE_FALLING>;
 +		reset-gpios = <&tlmm 98 GPIO_ACTIVE_HIGH>;
++		/*
++		 * 面板原生分辨率。面板以 90 度安装在横屏设备上（panel 节点的
++		 * rotation），逻辑显示为 2560 x 1600；驱动读 panel 的方向后
++		 * 自己把电极坐标旋转到逻辑方向，因此这里填原生尺寸。
++		 */
 +		touchscreen-size-x = <1600>;
 +		touchscreen-size-y = <2560>;
 +
@@ -1002,16 +1024,6 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		 * bootloader，只有重新执行固件下载才能恢复触摸。
 +		 */
 +		panel = <&panel>;
-+
-+		/*
-+		 * 实测得到的 raw 坐标到面板像素的分段线性映射。raw 坐标
-+		 * 已按“状态字不占节点”重新解析；首末两点把传感器边缘
-+		 * 延伸到显示边缘，保证整屏可触摸。
-+		 */
-+		novatek,x-calibration = <0 0 49 80 794 799 1495 1519
-+					 1600 1599>;
-+		novatek,y-calibration = <0 0 71 76 687 677 1304 1279
-+					 1900 1881 2507 2483 2560 2559>;
 +
 +		pinctrl-names = "default";
 +		pinctrl-0 = <&ts_int_active_state &ts_reset_active_state>;
@@ -1030,6 +1042,44 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		gpios = <109 GPIO_ACTIVE_HIGH>;
 +		output-low;
 +		line-name = "speaker-amps-reset";
++	};
++
++	/*
++	 * 扬声器 TDM 的四条线。数值来自原厂 overlay 的 pri_tdm_* 节点：
++	 * 时钟与帧同步输出高电平，两条数据线关闭偏置。sm8250.dtsi 的
++	 * pri_mi2s_active 在两条数据线上多写了 output-high，并且 data1
++	 * 缺少 bias-disable，与原厂不一致。
++	 */
++	strayloaf_tdm_active: strayloaf-tdm-active-state {
++		sclk-pins {
++			pins = "gpio138";
++			function = "mi2s0_sck";
++			drive-strength = <8>;
++			bias-disable;
++			output-high;
++		};
++
++		ws-pins {
++			pins = "gpio141";
++			function = "mi2s0_ws";
++			drive-strength = <8>;
++			bias-disable;
++			output-high;
++		};
++
++		data0-pins {
++			pins = "gpio139";
++			function = "mi2s0_data0";
++			drive-strength = <8>;
++			bias-disable;
++		};
++
++		data1-pins {
++			pins = "gpio140";
++			function = "mi2s0_data1";
++			drive-strength = <8>;
++			bias-disable;
++		};
 +	};
 +
 +	/*
@@ -1216,6 +1266,10 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 + * 0x68c 字节，物理地址 0x5000），qcom_mdt_get_size() 需要 0x1000；
 + * 这里扩大到 0x4000 留出余量，结束地址 0x8681e000 仍低于 npu_mem
 + * 的 0x86900000。
++ *
++ * 电压由 GMU 经 HFI 向 RPMh 投票 gfx.lvl 与 cx.lvl，OPP 的 opp-level 就是
++ * 两路 ARC 档位；vdd 与 vddcx 只是旧一代 GPU 的 regulator 接口，SM8250 由
++ * GMU 直接控制，不引用稳压器节点。
 + */
 +&gpu_mem {
 +	reg = <0x0 0x8681a000 0x0 0x4000>;
@@ -1227,11 +1281,31 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +
 +&gmu {
 +	status = "okay";
++	/* AOSS QMP 用于把 ACD 状态通知 AOSS；qcom_aoss 在 msm 之前加载。 */
++	qcom,qmp = <&aoss_qmp>;
 +};
 +
 +&gpu_zap_shader {
 +	firmware-name = "qcom/sm8250/a650_zap.mdt";
 +};
++
++/*
++ * ACD 档位取自原厂 gpu-pwrlevels 的 qcom,acd-level，按频率对应。
++ * a6xx_gmu_acd_probe() 只在兼容 operating-points-v2-adreno 的 OPP 表上
++ * 读取 qcom,opp-acd-level，并把它随 HFI 下发给 GMU，用于抑制升频时的
++ * 电压跌落。本机 speed_bin 滤掉 670 MHz 时该节点仍保留，供更高档位使用。
++ */
++&gpu_opp_table {
++	compatible = "operating-points-v2-adreno", "operating-points-v2";
++};
++
++&{/soc@0/gpu@3d00000/opp-table/opp-670000000} { qcom,opp-acd-level = <0x802b5ffd>; };
++&{/soc@0/gpu@3d00000/opp-table/opp-587000000} { qcom,opp-acd-level = <0x802b5ffd>; };
++&{/soc@0/gpu@3d00000/opp-table/opp-525000000} { qcom,opp-acd-level = <0x802b5ffd>; };
++&{/soc@0/gpu@3d00000/opp-table/opp-490000000} { qcom,opp-acd-level = <0xa02b5ffd>; };
++&{/soc@0/gpu@3d00000/opp-table/opp-441600000} { qcom,opp-acd-level = <0xa02b5ffd>; };
++&{/soc@0/gpu@3d00000/opp-table/opp-400000000} { qcom,opp-acd-level = <0xa02b5ffd>; };
++&{/soc@0/gpu@3d00000/opp-table/opp-305000000} { qcom,opp-acd-level = <0xa02b5ffd>; };
 +
 +/*
 + * PM8150B 内的充电器（SMB5）、电量计（FG gen4）与电池电压 ADC。
@@ -1243,8 +1317,24 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		battery@1000 {
 +			compatible = "qcom,pm8150b-battery";
 +			reg = <0x1000>;
-+			io-channels = <&pm8150b_adc ADC5_VBAT_SNS>;
-+			io-channel-names = "vbat";
++			/*
++			 * SMB5 的输入侧中断：USBIN 与 DCIN 的插件状态变化。SPMI
++			 * 中断的四个单元依次是 sid、外围、外围内位号与触发方式，
++			 * 位号与 INT_RT_STS 的第 4 位对应；驱动按 interrupt-names
++			 * 取用，插入与拔出时发 power_supply 的 uevent。
++			 */
++			interrupts = <0x2 0x13 0x4 IRQ_TYPE_EDGE_BOTH>,
++				     <0x2 0x14 0x4 IRQ_TYPE_EDGE_BOTH>;
++			interrupt-names = "usbin-plugin", "dc-in";
++			io-channels = <&pm8150b_adc ADC5_VBAT_SNS>,
++				      <&pm8150b_adc ADC5_BAT_THERM_30K_PU>;
++			io-channel-names = "vbat", "batt_therm";
++			qcom,therm-coefficients = <0x2302 0x15ad 0xf387 0xddd1 0x8bae>;
++			qcom,therm-center-offset = <0x38>;
++			qcom,therm-pull-up = <30>;
++			qcom,fg-temp-ir-for-current = <7500 55 6500 55 5500 55 4500 55
++						       3500 50 2500 40 1500 30 500 20
++						       0 10>;
 +		};
 +	};
 +};
@@ -1359,6 +1449,18 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +		reg = <ADC5_VBAT_SNS>;
 +		qcom,pre-scaling = <1 3>;
 +		label = "vbat_sns";
++	};
++
++	/*
++	 * 电芯 NTC 接在 BAT_THERM 引脚，板上固定 30k 上拉；原厂 vadc 用
++	 * lut_index 1 的电压-温度表换算，那张表在电池驱动里。
++	 */
++	bat_therm@2a {
++		reg = <ADC5_BAT_THERM_30K_PU>;
++		qcom,pre-scaling = <1 1>;
++		qcom,ratiometric;
++		qcom,hw-settle-time = <200>;
++		label = "bat_therm";
 +	};
 +};
 +
@@ -1528,11 +1630,11 @@ Signed-off-by: CoWave Fall <105500745+CoWave-Fall@users.noreply.github.com>
 +	model = "DBY-W09";
 +
 +	/*
-+	 * 扬声器 TDM 走 LPASS 的 PRIMARY_TDM_RX_0，四条线复用在 tlmm
-+	 * gpio138 至 gpio141 上，引脚配置沿用 sm8250.dtsi 的 pri_mi2s_active。
++	 * 扬声器 TDM 经 LPASS 的 PRIMARY_TDM_RX_0，四条线复用在 tlmm
++	 * gpio138 至 gpio141 上，引脚配置按原厂 pri_tdm_* 节点另行定义。
 +	 */
 +	pinctrl-names = "default";
-+	pinctrl-0 = <&pri_mi2s_active>;
++	pinctrl-0 = <&strayloaf_tdm_active>;
 +
 +	audio-routing =
 +		"IN1_HPHL", "HPHL_OUT",
