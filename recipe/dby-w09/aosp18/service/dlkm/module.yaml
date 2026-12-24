@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: dlkm
+version: "1.0"
+kind: files
+description: vendor_dlkm 分区的模块加载脚本、init 服务与 /vendor/lib/modules 链接
+load_order: 5
+source: local
+path: src
+vendor:
+  files:
+    - {from: files/strayloaf-dlkm.rc, to: etc/init/strayloaf-dlkm.rc, label: vendor_configs_file}
+    - {from: files/strayloaf-dlkm.sh, to: etc/strayloaf-dlkm.sh, label: vendor_configs_file}
+  links:
+    - {to: lib/modules, target: /vendor_dlkm/lib/modules, label: vendor_file}
