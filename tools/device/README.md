@@ -1,6 +1,6 @@
 # 设备侧工具
 
-更新时间：2026-12-19 15:11 +08:00
+更新时间：2026-12-24 18:48 +08:00
 
 本目录的程序在设备上运行，先在主机交叉编译，再推送到设备。本文件说明调试类工具：寄存器、
 刷新率、Venus 解码、CDSP FastRPC 与 Airoha GNSS 的探针，以及 GNSS 固件下发工具。其余程序按用途列出
@@ -171,7 +171,7 @@ adb shell /data/local/tmp/v4l2-seq-probe
 adb shell /data/local/tmp/v4l2-seq-probe --codec hevc --width 1920 --height 1080
 ```
 
-序列与 `recipe/dby-w09/aosp16/shared/hals/video/v4l2/V4L2Decoder.cpp` 的
+序列与 `recipe/dby-w09/StaryLoaf-HAL/hal/media/src/v4l2/V4L2Decoder.cpp` 的
 `setupInputFormat()` 与 `setupInitialOutput()` 一一对应，顺序固定：订阅
 `SOURCE_CHANGE`、配置输入队列、`STREAMON(OUTPUT)`、按最小分辨率配置 CAPTURE、
 `G_FMT(CAPTURE)`、申请 CAPTURE 缓冲、`STREAMON(CAPTURE)`。

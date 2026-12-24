@@ -1,6 +1,6 @@
 # hexagonrpcd 补丁
 
-更新时间：2026-12-15 09:53 +08:00
+更新时间：2026-12-24 18:48 +08:00
 
 DBY-W09 的传感器运行在 SDSP（主线里的 SLPI，`0x5c00000`）。固件里的传感器框架在初始化时要通过 FastRPC 反向隧道向 AP 请求注册表与配置文件，并在改动后写回。上游 `hexagonrpcd` 只提供只读的文件服务，未实现固件调用的 `sns_registry` 本地接口，因此传感器无法注册。
 
@@ -28,12 +28,12 @@ cd ../hexagonrpc
 for p in "$REPO"/tools/upstream/hexagonrpc/*.patch; do git apply "$p"; done
 ```
 
-编译需要目标内核的 `misc/fastrpc.h`（ioctl 定义，含 `INIT_ATTACH_SNS`）。内核版本与配方 `recipe/dby-w09/archlinux/recipe.yaml` 的 `ingredient.kernel.version` 一致，当前为 7.3.8。在源码根目录导出，`.tmp/kheaders` 随之落在该目录：
+编译需要目标内核的 `misc/fastrpc.h`（ioctl 定义，含 `INIT_ATTACH_SNS`）。内核版本与配方 `recipe/dby-w09/archlinux/recipe.yaml` 的 `ingredient.kernel.version` 一致，当前为 7.3.10。在源码根目录导出，`.tmp/kheaders` 随之落在该目录：
 
 ```bash
-curl -LO https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz
-tar -xf linux-7.3.8.tar.xz
-make -C linux-7.3.8 ARCH=arm64 headers_install INSTALL_HDR_PATH=$PWD/.tmp/kheaders
+curl -LO https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.10.tar.xz
+tar -xf linux-7.3.10.tar.xz
+make -C linux-7.3.10 ARCH=arm64 headers_install INSTALL_HDR_PATH=$PWD/.tmp/kheaders
 ```
 
 交叉编译需要 `meson`、`ninja`、`aarch64-linux-gnu-gcc` 与对应的 binutils、`pkg-config`。交叉文件放在源码根目录，include 路径写成绝对路径：Meson 在 `build` 目录执行编译，相对路径会解析到该目录。`$PWD` 在写入交叉文件时展开为源码根目录。
