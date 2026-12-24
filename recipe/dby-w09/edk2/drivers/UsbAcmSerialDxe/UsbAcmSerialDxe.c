@@ -1,40 +1,4 @@
-/** @file
-  DBY-W09 的 USB CDC-ACM 串口。
-
-  板子没有外露串口，屏幕之外只剩 Type-C 口。厂商 UsbfnDwc3Dxe 已在固件卷里，它提供
-  EFI_USBFN_IO_PROTOCOL；本驱动在这个协议之上实现一个 CDC-ACM 函数，并把收发包装成
-  EFI_SERIAL_IO_PROTOCOL。终端由 TerminalDxe 在串口句柄下装出，固件卷里的 SerialShell
-  把 UEFI Shell 接到这条串口上，屏幕不参与。
-
-  描述符取单接口形式：一个接口（class 02 / subclass 02 / protocol 01）装上一个中断 IN
-  通知端点与一对 bulk 端点，Class 描述符依次为 Header、Call Management、ACM。Linux 的
-  cdc_acm 在没有 Union 描述符时按单接口处理，要求该接口恰好三个端点，本布局正落在
-  这条分支上。
-
-  双接口 IAD 布局在厂商 UsbfnDwc3Dxe 上不可用：ConfigureEnableEndpoints 会经
-  UpdateDeviceInfo 把调用方的配置抄成内部 SuperSpeed 描述符，该函数按
-  0x30 + 24*NumInterfaces + 32*Endpoints 分配根结构，却按每个端点 192 字节定位后续
-  接口的端点表。两个接口时第二张表落在分配区之外，随后 CoreInitImpl 重配端点读到无效
-  指针，在 UsbfnIsEpInConfiguration 里触发同步异常。UEFI 的 USBFN 规范只承诺单接口，
-  单接口布局同时避开这条未验证分支。
-
-  厂商的 Chapter 9 层只处理 SET_ADDRESS、SET_CONFIG 一类请求，GET_DESCRIPTOR 落在函数
-  驱动身上（它的 setup 回调把每一条 setup 包都排进队列），因此设备、配置与字符串描述符
-  都由本驱动答复，字符串不依赖厂商驱动内嵌的 PCD 取值。
-
-  控制传输的数据阶段与状态阶段要各交一次 Transfer：厂商状态机在 CTRL_DATA 与
-  CTRL_STATUS_2／CTRL_STATUS_3 的入口从客户端队列里搬 URB 进 TRB；缺少状态阶段那一份
-  时它停在原状态，主机的控制传输以超时结束。
-
-  端点索引沿用 Qualcomm 栈的写法：端点号即索引，EP1 的 IN 与 OUT 都用索引 1，通知端点
-  占索引 2。事件由厂商驱动排进队列，客户端轮询 EventHandler 取走；本驱动用 10 ms 定时器
-  与 SerialIo->Write 两条路径调用同一个泵，泵内用 mPumping 防止重入。
-
-  USBFN 的调用顺序与 dagu 的 DaguUsbCdcAcmDxe 一致，那边的同一份 SoC 与同一套厂商栈上的
-  结论可以直接借用。
-
-  SPDX-License-Identifier: BSD-2-Clause-Patent
-**/
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 
 #include <Uefi.h>
 
@@ -56,7 +20,6 @@
 
 #include "UsbAcmSerial.h"
 
-// pid.codes 分配给本项目的 0x1209:0x0001，PC 侧 cdc_acm 直接绑定
 #define ACM_VENDOR_ID         0x1209
 #define ACM_PRODUCT_ID        0x0001
 #define ACM_DEVICE_RELEASE    0x0001
@@ -71,16 +34,13 @@
 #define ACM_DEFAULT_TIMEOUT    100000
 #define ACM_STRING_LIMIT       32
 
-// CDC 1.2 表 19：0x24 是 CS_INTERFACE，子类型依次为 Header、Call Management、ACM
 #define ACM_DESC_TYPE_CS_INTERFACE 0x24
 #define ACM_DESC_SUBTYPE_HEADER    0x00
 #define ACM_DESC_SUBTYPE_CALL_MGMT 0x01
 #define ACM_DESC_SUBTYPE_ACM       0x02
 
-// CDC 1.2 表 20 的 bmCapabilities：位 1 声明支持 Set/Get_Line_Coding 与 Set_Control_Line_State
 #define ACM_ACM_CAPABILITIES 0x02
 
-// CDC 1.2 表 19 的三个类请求
 #define ACM_REQ_SET_LINE_CODING        0x20
 #define ACM_REQ_GET_LINE_CODING        0x21
 #define ACM_REQ_SET_CONTROL_LINE_STATE 0x22
@@ -89,10 +49,8 @@
 #define ACM_CONTROL_LINE_DTR 0x0001
 #define ACM_CONTROL_LINE_RTS 0x0002
 
-// 本版 MdePkg 没有设备限定描述符，按 USB 2.0 表 9-8 自己写一份
 #define ACM_DESC_TYPE_DEVICE_QUALIFIER 0x06
 
-/** CDC 的线路参数，GET/SET_LINE_CODING 的载荷 */
 typedef struct {
   UINT32    DataRate;
   UINT8     CharFormat;
@@ -100,7 +58,6 @@ typedef struct {
   UINT8     DataBits;
 } ACM_LINE_CODING;
 
-/** 设备限定描述符 */
 #pragma pack(1)
 typedef struct {
   UINT8     Length;
@@ -114,7 +71,6 @@ typedef struct {
   UINT8     Reserved;
 } ACM_QUALIFIER_DESCRIPTOR;
 
-/** CDC Header Functional 描述符 */
 typedef struct {
   UINT8     Length;
   UINT8     DescriptorType;
@@ -122,7 +78,6 @@ typedef struct {
   UINT16    BcdCdc;
 } ACM_HEADER_DESCRIPTOR;
 
-/** CDC Call Management 描述符 */
 typedef struct {
   UINT8    Length;
   UINT8    DescriptorType;
@@ -131,7 +86,6 @@ typedef struct {
   UINT8    DataInterface;
 } ACM_CALL_MGMT_DESCRIPTOR;
 
-/** CDC Abstract Control Management 描述符 */
 typedef struct {
   UINT8    Length;
   UINT8    DescriptorType;
@@ -139,7 +93,6 @@ typedef struct {
   UINT8    Capabilities;
 } ACM_ACM_DESCRIPTOR;
 
-/** 枚举时一次给出的配置描述符集合，GET_DESCRIPTOR 与端点配置共用这一份字节 */
 typedef struct {
   EFI_USB_CONFIG_DESCRIPTOR     Config;
   EFI_USB_INTERFACE_DESCRIPTOR  Interface;
@@ -151,7 +104,6 @@ typedef struct {
   EFI_USB_ENDPOINT_DESCRIPTOR   BulkOut;
 } ACM_CONFIGURATION;
 
-/** 设备路径：厂商节点加 UART 节点，TerminalDxe 在后面追加终端节点 */
 typedef struct {
   VENDOR_DEVICE_PATH          Vendor;
   UART_DEVICE_PATH            Uart;
@@ -169,7 +121,6 @@ STATIC EFI_EVENT               mPollTimer;
 STATIC EFI_EVENT               mExitBootEvent;
 STATIC BOOLEAN                 mControllerStarted;
 STATIC BOOLEAN                 mAttached;
-// 主机选定配置之前厂商栈不把 OUT 端点算作已配置，接收要等到 SET_CONFIGURATION 之后再提交
 STATIC BOOLEAN  mConfigured;
 STATIC BOOLEAN  mPumping;
 STATIC UINTN    mPumpTrace;
@@ -183,7 +134,6 @@ STATIC BOOLEAN  mTxBusy;
 STATIC UINTN    mTxPending;
 STATIC UINTN    mTxSent;
 
-// 接收与发送各一条环形缓冲，head 写入、tail 读取
 STATIC UINT8  mRxRing[ACM_RING_SIZE];
 STATIC UINTN  mRxHead;
 STATIC UINTN  mRxTail;
@@ -208,114 +158,110 @@ STATIC EFI_SERIAL_IO_MODE  mSerialMode = {
 
 STATIC EFI_SERIAL_IO_PROTOCOL  mSerialIo;
 STATIC ACM_DEVICE_PATH         mDevicePath;
-// 串口句柄与控制台连接进度：TerminalDxe 要在串口句柄上建出终端子句柄，
-// 而那一轮连接要等主机 SET_CONFIGURATION 之后才安全
 STATIC EFI_HANDLE  mSerialHandle;
 STATIC UINTN       mConnectTries;
 STATIC BOOLEAN     mTerminalBound;
 
 STATIC EFI_USB_DEVICE_DESCRIPTOR  mDeviceDescriptor = {
-  sizeof (EFI_USB_DEVICE_DESCRIPTOR),   // Length
-  USB_DESC_TYPE_DEVICE,                 // DescriptorType
-  0x0200,                               // BcdUSB
-  0x02,                                 // DeviceClass：CDC
-  0x00,                                 // DeviceSubClass
-  0x00,                                 // DeviceProtocol
-  64,                                   // MaxPacketSize0
-  ACM_VENDOR_ID,                        // IdVendor
-  ACM_PRODUCT_ID,                       // IdProduct
-  ACM_DEVICE_RELEASE,                   // BcdDevice
-  1,                                    // StrManufacturer
-  2,                                    // StrProduct
-  0,                                    // StrSerialNumber：留空
-  1                                     // NumConfigurations
+  sizeof (EFI_USB_DEVICE_DESCRIPTOR),
+  USB_DESC_TYPE_DEVICE,
+  0x0200,
+  0x02,
+  0x00,
+  0x00,
+  64,
+  ACM_VENDOR_ID,
+  ACM_PRODUCT_ID,
+  ACM_DEVICE_RELEASE,
+  1,
+  2,
+  0,
+  1
 };
 
 STATIC ACM_CONFIGURATION  mConfiguration = {
   {
-    sizeof (EFI_USB_CONFIG_DESCRIPTOR),   // Length
-    USB_DESC_TYPE_CONFIG,                 // DescriptorType
-    sizeof (ACM_CONFIGURATION),           // TotalLength
-    1,                                    // NumInterfaces：单接口装全部端点
-    1,                                    // ConfigurationValue
-    0,                                    // Configuration
-    0x80,                                 // Attributes：总线供电
-    50                                    // MaxPower：100 mA
+    sizeof (EFI_USB_CONFIG_DESCRIPTOR),
+    USB_DESC_TYPE_CONFIG,
+    sizeof (ACM_CONFIGURATION),
+    1,
+    1,
+    0,
+    0x80,
+    50
   },
   {
-    sizeof (EFI_USB_INTERFACE_DESCRIPTOR),   // Length
-    USB_DESC_TYPE_INTERFACE,                 // DescriptorType
-    0,                                       // InterfaceNumber
-    0,                                       // AlternateSetting
-    3,                                       // NumEndpoints：通知 IN 与一对 bulk
-    0x02,                                    // InterfaceClass：CDC
-    0x02,                                    // InterfaceSubClass：ACM
-    0x01,                                    // InterfaceProtocol：AT 命令
-    0                                        // Interface
+    sizeof (EFI_USB_INTERFACE_DESCRIPTOR),
+    USB_DESC_TYPE_INTERFACE,
+    0,
+    0,
+    3,
+    0x02,
+    0x02,
+    0x01,
+    0
   },
   {
-    sizeof (ACM_HEADER_DESCRIPTOR),   // Length
-    ACM_DESC_TYPE_CS_INTERFACE,       // DescriptorType
-    ACM_DESC_SUBTYPE_HEADER,          // SubType
-    0x0110                            // BcdCdc：CDC 1.10
+    sizeof (ACM_HEADER_DESCRIPTOR),
+    ACM_DESC_TYPE_CS_INTERFACE,
+    ACM_DESC_SUBTYPE_HEADER,
+    0x0110
   },
   {
-    sizeof (ACM_CALL_MGMT_DESCRIPTOR),   // Length
-    ACM_DESC_TYPE_CS_INTERFACE,          // DescriptorType
-    ACM_DESC_SUBTYPE_CALL_MGMT,          // SubType
-    0x00,                                // Capabilities：呼叫管理由设备侧处理
-    0                                    // DataInterface：数据接口就是本接口
+    sizeof (ACM_CALL_MGMT_DESCRIPTOR),
+    ACM_DESC_TYPE_CS_INTERFACE,
+    ACM_DESC_SUBTYPE_CALL_MGMT,
+    0x00,
+    0
   },
   {
-    sizeof (ACM_ACM_DESCRIPTOR),   // Length
-    ACM_DESC_TYPE_CS_INTERFACE,    // DescriptorType
-    ACM_DESC_SUBTYPE_ACM,          // SubType
-    ACM_ACM_CAPABILITIES           // Capabilities
+    sizeof (ACM_ACM_DESCRIPTOR),
+    ACM_DESC_TYPE_CS_INTERFACE,
+    ACM_DESC_SUBTYPE_ACM,
+    ACM_ACM_CAPABILITIES
   },
   {
-    sizeof (EFI_USB_ENDPOINT_DESCRIPTOR),   // Length
-    USB_DESC_TYPE_ENDPOINT,                 // DescriptorType
-    (UINT8)(0x80 | ACM_NOTIFY_INDEX),       // EndpointAddress：EP2 IN
-    USB_ENDPOINT_INTERRUPT,                 // Attributes
-    ACM_NOTIFY_PACKET_SIZE,                 // MaxPacketSize
-    10                                      // Interval：10 帧
+    sizeof (EFI_USB_ENDPOINT_DESCRIPTOR),
+    USB_DESC_TYPE_ENDPOINT,
+    (UINT8)(0x80 | ACM_NOTIFY_INDEX),
+    USB_ENDPOINT_INTERRUPT,
+    ACM_NOTIFY_PACKET_SIZE,
+    10
   },
   {
-    sizeof (EFI_USB_ENDPOINT_DESCRIPTOR),   // Length
-    USB_DESC_TYPE_ENDPOINT,                 // DescriptorType
-    (UINT8)(0x80 | ACM_BULK_INDEX),         // EndpointAddress
-    USB_ENDPOINT_BULK,                      // Attributes
-    ACM_PACKET_SIZE,                        // MaxPacketSize：按查询结果改写
-    0                                       // Interval
+    sizeof (EFI_USB_ENDPOINT_DESCRIPTOR),
+    USB_DESC_TYPE_ENDPOINT,
+    (UINT8)(0x80 | ACM_BULK_INDEX),
+    USB_ENDPOINT_BULK,
+    ACM_PACKET_SIZE,
+    0
   },
   {
-    sizeof (EFI_USB_ENDPOINT_DESCRIPTOR),   // Length
-    USB_DESC_TYPE_ENDPOINT,                 // DescriptorType
-    ACM_BULK_INDEX,                         // EndpointAddress
-    USB_ENDPOINT_BULK,                      // Attributes
-    ACM_PACKET_SIZE,                        // MaxPacketSize
-    0                                       // Interval
+    sizeof (EFI_USB_ENDPOINT_DESCRIPTOR),
+    USB_DESC_TYPE_ENDPOINT,
+    ACM_BULK_INDEX,
+    USB_ENDPOINT_BULK,
+    ACM_PACKET_SIZE,
+    0
   }
 };
 
 STATIC ACM_QUALIFIER_DESCRIPTOR  mQualifierDescriptor = {
-  sizeof (ACM_QUALIFIER_DESCRIPTOR),   // Length
-  ACM_DESC_TYPE_DEVICE_QUALIFIER,      // DescriptorType
-  0x0200,                              // BcdUSB
-  0x02,                                // DeviceClass
-  0x00,                                // DeviceSubClass
-  0x00,                                // DeviceProtocol
-  64,                                  // MaxPacketSize0
-  1,                                   // NumConfigurations
-  0                                    // Reserved
+  sizeof (ACM_QUALIFIER_DESCRIPTOR),
+  ACM_DESC_TYPE_DEVICE_QUALIFIER,
+  0x0200,
+  0x02,
+  0x00,
+  0x00,
+  64,
+  1,
+  0
 };
 
-// 字符串描述符的缓冲：2 字节头加每字符 2 字节，长串按 ACM_STRING_LIMIT 截断
 STATIC UINT8  mLanguageDescriptor[4] = { 4, USB_DESC_TYPE_STRING, 0x09, 0x04 };
 STATIC UINT8  mManufacturerDescriptor[2 + 2 * ACM_STRING_LIMIT];
 STATIC UINT8  mProductDescriptor[2 + 2 * ACM_STRING_LIMIT];
 
-// 状态、配置号与接口号的答复：数据阶段推后提交，缓冲必须比调用栈活得久
 STATIC UINT8  mControlAnswer[2];
 
 STATIC EFI_USB_ENDPOINT_DESCRIPTOR  *mEndpointTable[4];
@@ -342,7 +288,7 @@ AcmRingFree (
   IN UINTN  Tail
   )
 {
-  // 空出一格用来区分满与空
+  /* 环形缓冲区保留一个空槽，区分满与空状态 */
   return ACM_RING_SIZE - 1 - AcmRingCount (Head, Tail);
 }
 
@@ -361,7 +307,6 @@ AcmRingPut (
 
   room = AcmRingFree (*Head, *Tail);
   if (Length > room) {
-    // 溢出时丢新到的字节，读端看到的顺序因此保持不变
     Length = room;
   }
   count = Length;
@@ -410,7 +355,6 @@ AcmStallEndpointZero (
   BOOLEAN  state;
 
   if (mUsbFn != NULL) {
-    // 控制端点的 stall 只看方向位的 IN 侧，厂商栈按这个方向下发指令
     state = TRUE;
     mUsbFn->SetEndpointStallState (
               mUsbFn,
@@ -421,17 +365,6 @@ AcmStallEndpointZero (
   }
 }
 
-/**
-  提交控制传输的状态阶段。
-
-  厂商的控制状态机把控制传输分给两组状态：没有数据阶段时由 CTRL_STATUS_2 的入口、
-  有数据阶段时由 CTRL_STATUS_3 的入口，把客户端排进队列的零长度 URB 搬进 TRB。
-  队列为空时入口报 `UsbfnDwcSendCtrlXfer: No Pending CTRL Xfer`，状态机停在原处不动。
-  主机因此永远等不到状态阶段，枚举第一步的 SET_ADDRESS 就卡在这里：xHCI 的
-  Address Device 命令以 -62／-71 结束，Linux 报 `device not accepting address`。
-
-  @param[in] Direction  状态阶段的方向，取数据阶段的反向；无数据阶段时为 IN
-**/
 STATIC
 VOID
 AcmSendStatus (
@@ -445,6 +378,7 @@ AcmSendStatus (
     return;
   }
 
+  /* EP0 状态阶段采用零长传输；IN 数据对应 DeviceRx，OUT 数据对应 DeviceTx */
   size   = 0;
   status = mUsbFn->Transfer (mUsbFn, ACM_EP0_INDEX, Direction, &size, mControlAnswer);
   if (EFI_ERROR (status)) {
@@ -452,16 +386,6 @@ AcmSendStatus (
   }
 }
 
-/**
-  答复控制传输的数据阶段，随后补上状态阶段。
-
-  数据阶段的方向与状态阶段相反：设备到主机的数据段之后是主机到设备的零长度包。
-  主机的 wLength 为零时厂商栈按无数据阶段处理，只等状态阶段。
-
-  @param[in] Data      待发送的数据
-  @param[in] Length    数据长度
-  @param[in] Requested 主机的 wLength
-**/
 STATIC
 VOID
 AcmSendData (
@@ -570,8 +494,6 @@ AcmTransmit (
   UINTN       size;
   EFI_STATUS  status;
 
-  // 主机选定配置之前厂商栈没有物理端点，提交传输会直接落进 Dwc3 的异常路径。
-  // 数据留在环形缓冲里，配置好之后由泵尾部的这次调用补发
   if ((mUsbFn == NULL) || !mConfigured || mTxBusy || (mTxBuffer == NULL)) {
     return;
   }
@@ -599,7 +521,6 @@ AcmTransmit (
                      mTxBuffer + mTxSent
                      );
   if (EFI_ERROR (status)) {
-    // 未枚举或端点失效时丢弃这一段，写入方按超时处理
     mTxPending = 0;
     mTxSent    = 0;
     return;
@@ -711,13 +632,10 @@ AcmHandleStandardRequest (
       AcmSendData (mControlAnswer, 2, Request->Length);
       return;
     case USB_REQ_SET_CONFIG:
-      // 厂商栈自己排端点，这里只记下配置已经选定，接收的提交交给泵去补；
-      // 配置号写入本身没有数据阶段，状态阶段仍要由客户端提交
       mConfigured = (BOOLEAN)(Request->Value != 0);
       AcmSendStatus (EfiUsbEndpointDirectionDeviceTx);
       return;
     default:
-      // SET_ADDRESS 与 SET_INTERFACE 由厂商栈自己处理，状态阶段由客户端提交
       AcmSendStatus (EfiUsbEndpointDirectionDeviceTx);
       return;
   }
@@ -784,7 +702,6 @@ AcmHandleSetup (
       AcmHandleClassRequest (Request);
       break;
     default:
-      // 厂商自定义请求本函数未定义，回 stall 让主机看到明确的拒绝
       AcmStallEndpointZero ();
       break;
   }
@@ -807,7 +724,6 @@ AcmPump (
   }
 
   mPumping = TRUE;
-  // 前几次泵动在屏幕上留下进出痕迹：固件在这里崩溃时，最后一行就是停住的位置
   if (mPumpTrace < 6) {
     DEBUG ((DEBUG_ERROR, "UsbAcmSerial: 泵动 #%d 开始\n", mPumpTrace));
   }
@@ -857,10 +773,6 @@ AcmPump (
         AcmArmReceive ();
         break;
       case EfiUsbMsgBusEventAttach:
-        // 端点由厂商栈在 SET_CONFIG 之后才算配置好：attach 时刻提交接收会被
-        // DwcPrepareURB 以 physical endpoint[2] not configured（EFI_NO_MEDIA）退回，
-        // 依次打出 PrepareUrb Failed 与 Failed to submit transfer 三行。
-        // 接收的提交交给泵尾部的 mAttached && mConfigured 分支
         mAttached = TRUE;
         break;
       case EfiUsbMsgBusEventDetach:
@@ -869,9 +781,6 @@ AcmPump (
         AcmAbortTransfers ();
         break;
       case EfiUsbMsgBusEventReset:
-        // 枚举过程中的端口复位不拆线：Attach 事件不会再来第二次，把 mAttached
-        // 清掉会让泵尾部的接收提交永远不重新发生，bulk OUT 一直 NAK。
-        // 端点被厂商栈作废，接收等 SET_CONFIG 重新拉起之后由泵补
         mConfigured = FALSE;
         AcmAbortTransfers ();
         break;
@@ -880,8 +789,6 @@ AcmPump (
     }
   }
 
-  // 主机选定配置之后厂商栈才把 OUT 端点算作已配置，配置之前提交会被退回来：
-  // 每轮泵动补一次，直到这次接收被收下
   if (mAttached && mConfigured && !mRxArmed) {
     AcmArmReceive ();
   }
@@ -894,10 +801,6 @@ AcmPump (
   }
 }
 
-/*
-  串口句柄下面是否已经有 TerminalDxe 装出的终端子句柄：句柄带 SimpleTextIn，
-  设备路径里带本驱动的厂商节点。终端建出来之后不必再接。
-*/
 STATIC
 BOOLEAN
 AcmTerminalPresent (
@@ -964,9 +867,6 @@ AcmPoll (
 {
   AcmPump ();
 
-  // 与 AcmArmReceive 同理：SET_CONFIGURATION 之后厂商栈才有可用端点，连接
-  // TerminalDxe 提前一步会让 TtyTerm 的初始化输出提交到未配置的端点上。配置
-  // 之后每轮泵动补一次连接，最多 500 毫秒，终端建出来就停
   if ((mSerialHandle != NULL) && mConfigured && !mTerminalBound) {
     if (AcmTerminalPresent ()) {
       mTerminalBound = TRUE;
@@ -1018,7 +918,6 @@ AcmSetAttributes (
     return EFI_INVALID_PARAMETER;
   }
 
-  // USB 侧只是把参数转告主机，链路速率由 bulk 传输决定，这里如实记录即可
   mSerialMode.BaudRate = (BaudRate == 0) ? 115200 : BaudRate;
   mSerialMode.DataBits = DataBits;
   mSerialMode.Parity   = (UINT32)Parity;
@@ -1045,11 +944,6 @@ AcmSetControl (
     return EFI_UNSUPPORTED;
   }
 
-  //
-  // 这里是终端驱动设置的软件控制线，主机是否打开串口由 SET_CONTROL_LINE_STATE
-  // 决定。两者共用一份状态会让 DTR 门控在没接主机时也成立，因此只记录主机
-  // 下发的值，软件设置不再影响 GetControl。
-  //
   return EFI_SUCCESS;
 }
 
@@ -1095,8 +989,6 @@ AcmWrite (
     return EFI_INVALID_PARAMETER;
   }
 
-  // 只写环形缓冲，泵动交给 10 ms 定时器。TerminalDxe 在 ConnectController 里调用
-  // 本函数，而厂商 EventHandler 在那个上下文里调用会把 Dwc3 打崩
   queued      = AcmRingPut (mTxRing, &mTxHead, &mTxTail, Buffer, *BufferSize);
   *BufferSize = queued;
   return (queued == 0) ? EFI_TIMEOUT : EFI_SUCCESS;
@@ -1115,7 +1007,6 @@ AcmRead (
     return EFI_INVALID_PARAMETER;
   }
 
-  // 同上：不在这里泵动，定时器把收到的字节补进环形缓冲
   *BufferSize = AcmRingGet (mRxRing, &mRxHead, &mRxTail, Buffer, *BufferSize);
   return (*BufferSize > 0) ? EFI_SUCCESS : EFI_TIMEOUT;
 }
@@ -1150,6 +1041,7 @@ AcmStartController (
   UINT16      maxPacket;
   UINTN       maxTransfer;
 
+  /* UsbFn 描述符表以 NULL 终止，端点地址编码索引与方向 */
   mEndpointTable[0]                     = &mConfiguration.Notify;
   mEndpointTable[1]                     = &mConfiguration.BulkIn;
   mEndpointTable[2]                     = &mConfiguration.BulkOut;
@@ -1231,15 +1123,6 @@ AcmBuildDevicePath (
   SetDevicePathNodeLength (&mDevicePath.End, sizeof (EFI_DEVICE_PATH_PROTOCOL));
 }
 
-/**
-  驱动入口：取到厂商的 USBFN 协议，启动控制器，安装串口与设备路径。
-
-  @param[in] ImageHandle   映像句柄
-  @param[in] SystemTable   系统表
-
-  @retval EFI_SUCCESS      串口已安装
-  @retval 其它             协议缺失或控制器启动失败
-**/
 EFI_STATUS
 EFIAPI
 UsbAcmSerialEntry (
@@ -1256,7 +1139,6 @@ UsbAcmSerialEntry (
                   (VOID **)&mUsbFn
                   );
   if (EFI_ERROR (status)) {
-    // depex 已声明该协议，走不到这里说明固件卷缺件
     DEBUG ((DEBUG_ERROR, "UsbAcmSerial: 找不到 USBFN 协议: %r\n", status));
     return status;
   }
@@ -1321,9 +1203,6 @@ UsbAcmSerialEntry (
     return status;
   }
 
-  // SerialIo 装出的时机晚于 BDS 的 ConnectAll（设备模式启动与主机枚举都在那之后
-  // 完成），TerminalDxe 不会自行再来绑定。连接由 AcmPoll 在 SET_CONFIGURATION
-  // 之后发起：此刻端点尚未配置，TtyTerm 的初始化输出会把 Dwc3 打崩
   mSerialHandle = handle;
 
   DEBUG ((

@@ -1,11 +1,4 @@
-## @file
-#  SM8250 SD 卡主控（SDCC2）的平台驱动，接 MdeModulePkg 的 SdMmcPciHcDxe 与 SdDxe。
-#
-#  控制器窗口以 NonDiscoverable SDHCI 的形式登记，伪 PCI 设备由
-#  NonDiscoverablePciDeviceDxe 装出；时钟、焊盘、供电与厂商寄存器在本驱动里准备。
-#
 #  SPDX-License-Identifier: GPL-2.0-only
-##
 
 [Defines]
   INF_VERSION                    = 0x00010019
@@ -38,14 +31,13 @@
   UefiLib
 
 [Protocols]
-  gEdkiiNonDiscoverableDeviceProtocolGuid  ## PRODUCES
-  gEdkiiSdMmcOverrideProtocolGuid          ## PRODUCES
-  gEfiClockProtocolGuid                    ## CONSUMES
-  gEfiCpuArchProtocolGuid                  ## CONSUMES
+  gEdkiiNonDiscoverableDeviceProtocolGuid
+  gEdkiiSdMmcOverrideProtocolGuid
+  gEfiClockProtocolGuid
+  gEfiCpuArchProtocolGuid
 
 [Guids]
-  gEdkiiNonDiscoverableSdhciDeviceGuid     ## CONSUMES
+  gEdkiiNonDiscoverableSdhciDeviceGuid
 
-# 时钟由厂商 ClockDxe 提供，它在 Apriori 清单里；CPU 架构协议保证伪 PCI 的 DMA 层可用
 [Depex]
   gEfiCpuArchProtocolGuid AND gEfiClockProtocolGuid

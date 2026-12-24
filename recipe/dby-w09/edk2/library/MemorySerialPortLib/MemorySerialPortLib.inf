@@ -1,9 +1,4 @@
-## @file
-#  把 DEBUG 输出追加到固定内存区域（Log Buffer，0x9FFF7000 + 0x8000）的 SerialPortLib
-#  实现，使日志跨 SoC 复位保留，由 UfsProbe.efi 的 log 命令读出。
-#
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
-##
 
 [Defines]
   INF_VERSION                    = 0x00010019
@@ -23,5 +18,4 @@
   BaseLib
   BaseMemoryLib
   PrintLib
-  # 行首时间戳靠性能计数器，臂平台的 TimerLib 直接读 CNTPCT_EL0，引导全程单调
   TimerLib

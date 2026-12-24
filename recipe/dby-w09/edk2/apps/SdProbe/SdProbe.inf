@@ -1,11 +1,4 @@
-## @file
-#  SD 探针：在 UEFI Shell 里观察 SDCC2、伪 PCI 设备、SdMmcPciHcDxe 与块设备。
-#
-#  只读命令有 `status`、`regs`、`clk`、`pins`、`vreg read`、`spmi`、`rpmh`、`log`；
-#  `clk <hz>`、`pins <hex>`、`rpmh on|off`、`reinit` 与 `logclear` 会改变设备状态。
-#
 #  SPDX-License-Identifier: GPL-2.0-only
-##
 
 [Defines]
   INF_VERSION                    = 0x00010019

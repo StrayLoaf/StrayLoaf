@@ -1,12 +1,4 @@
-## @file
-#  串口调试 Shell：把固件卷里的 UEFI Shell 挂到 USB CDC-ACM 终端上运行。
-#
-#  两个入口：SimpleInit 的启动项按 efi_fv_guid 装载；ChannelBootDxe 把它注册为
-#  BDS 的首个启动项，主机打开串口（DTR）后自动接管。Shell 的输出同时写到串口与
-#  屏幕镜像（SerialShellMirror.c）。
-#
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
-##
 
 [Defines]
   INF_VERSION                    = 0x00010019

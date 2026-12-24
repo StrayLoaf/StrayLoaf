@@ -1,31 +1,4 @@
-/** @file
-  SD 探针：在 UEFI Shell 里观察 SM8250 SDCC2 与开源 SD 栈的状态。
-
-  固件里的 SD 通道由四段组成：本仓库的 SdccQcomDxe 准备时钟与焊盘，
-  NonDiscoverablePciDeviceDxe 把寄存器窗口装成伪 PCI 设备，SdMmcPciHcDxe 完成
-  卡的枚举，SdDxe 装出块设备。任何一段断掉，Shell 里看到的都只是「没有卡」，
-  所以这里把每一段的现场都打出来：
-
-  - `status`：时钟频率、GCD 登记、SDHCI 寄存器、SDC2 焊盘、伪 PciIo 与
-    SdMmcPassThru 句柄、块设备清单。不带参数时的默认动作。
-  - `clk [hz]`：读两个 SDCC2 时钟的使能状态与实际频率；给出频率时改写
-    gcc_sdcc2_apps_clk 并回读。
-  - `pins [hex]`：读 SDC2 焊盘组寄存器；给出值时写低 16 位。
-  - `vreg read|on|off [index]`：读 PM8150L（按索引逐个试）的 LDO6 与 LDO9 状态。
-    `on` 与 `off` 走厂商 PMIC 协议，本机上写使能会把互连挂住，只供对照，不要在用
-    电量敏感时调用。
-  - `rpmh`：登记 cmd-db 与 RSC 窗口、读 RSC 版本与两个资源地址，全程只读。
-    `rpmh on|off` 经 RPMh 的 active TCS 开关 SD 的两路供电（`ldoc9` 与 `ldoc6`）。
-  - `reinit`：断开再连接 SD 控制器句柄，让 SdMmcPciHcDxe 重新枚举卡片；改完
-    时钟或供电之后不必重烤固件。
-  - `log`：打印内存日志区里与 SD 栈相关的行；`logclear` 清空它，重启前执行一次
-    就能从区域开头记录下一次启动。
-
-  伪 PciIo 由 NonDiscoverablePciDeviceDxe 装出，句柄上带 NON_DISCOVERABLE_DEVICE
-  协议与 SDHCI 类型 GUID；本应用按这个 GUID 找控制器句柄。
-
-  SPDX-License-Identifier: GPL-2.0-only
-**/
+/* SPDX-License-Identifier: GPL-2.0-only */
 
 #include <Uefi.h>
 #include <Pi/PiDxeCis.h>
@@ -51,11 +24,8 @@
 
 #include "QcomRpmhVreg.h"
 
-// SD 的两路供电：LDO9 是 vmmc，LDO6 是 vqmmc。资源名按 cmd-db 的
-// `ldo<pmic-id><index>` 拼法，PM8150L 的 pmic-id 是 c
 STATIC CONST CHAR8  * CONST  mSdRails[] = { "ldoc9", "ldoc6" };
 
-// 打印用的同名列表。EDK2 的 Print 对 CHAR8 字符串支持不完整，屏幕输出走这一份
 STATIC CONST CHAR16  * CONST  mSdRailNames[] = { L"ldoc9", L"ldoc6" };
 
 #define SDCC2_HC_BASE  0x0000000008804000ULL
@@ -64,7 +34,6 @@ STATIC CONST CHAR16  * CONST  mSdRailNames[] = { L"ldoc9", L"ldoc6" };
 #define TLMM_NORTH_BASE  0x000000000F900000ULL
 #define SDCC2_PINGROUP   0x00000000000B7000ULL
 
-// SDHCI 标准寄存器
 #define SDHCI_PRESENT_STATE  0x0024
 #define SDHCI_HOST_CONTROL   0x0028
 #define SDHCI_POWER_CONTROL  0x0029
@@ -73,18 +42,15 @@ STATIC CONST CHAR16  * CONST  mSdRailNames[] = { L"ldoc9", L"ldoc6" };
 #define SDHCI_CAPABILITIES   0x0040
 #define SDHCI_HOST_VERSION   0x00FE
 
-// SDCC5 的厂商寄存器
 #define SDCC5_DLL_CONFIG        0x0200
 #define SDCC5_VENDOR_SPEC       0x020C
 #define SDCC5_VENDOR_SPEC_CAPS0 0x021C
 #define SDCC5_MCI_VERSION       0x0318
 
-// 内存日志区，与 MemorySerialPortLib 的 LOG_REGION_* 同界
 #define LOG_REGION_BASE  0x9FFF7000ULL
 #define LOG_REGION_SIZE  0x00008000U
 #define LOG_REGION_MAGIC 0x534C4F32U
 
-// PM8150L 的两路 SD 供电，按板级设备树的 vmmc / vqmmc
 #define SD_VMMC_LDO   EFI_PM_LDO_9
 #define SD_VQMMC_LDO  EFI_PM_LDO_6
 #define SD_VREG_MV    2960
@@ -107,18 +73,6 @@ EnsureClocks (
   VOID
   );
 
-/**
-  从 LoadedImage 的 LoadOptions 里取第 Index 个词。Shell 通过 LoadOptions 传
-  命令行，应用里没有 Argc/Argv。
-
-  @param[in]   LoadedImage  本映像
-  @param[in]   Index        词序号，0 是程序名
-  @param[out]  Buffer       词缓冲
-  @param[in]   Size         缓冲的字符数
-
-  @retval TRUE   已复制，缓冲区以 NUL 结尾
-  @retval FALSE  序号超出命令行，或词长超过缓冲区
-**/
 STATIC
 BOOLEAN
 ArgumentToken (
@@ -167,9 +121,6 @@ ArgumentToken (
   return TRUE;
 }
 
-/**
-  取 ClockDxe 的协议与两个 SDCC2 时钟的编号，只做一次。
-**/
 STATIC
 EFI_STATUS
 LocateClocks (
@@ -204,11 +155,6 @@ LocateClocks (
   return EFI_SUCCESS;
 }
 
-/**
-  找 SD 控制器句柄：带 NON_DISCOVERABLE_DEVICE 协议且类型是 SDHCI。
-
-  @param[out]  Handle  控制器句柄，找不到时为 NULL
-**/
 STATIC
 VOID
 FindSdController (
@@ -254,18 +200,6 @@ FindSdController (
   FreePool (Handles);
 }
 
-/**
-  读块设备的原始扇区并打印开头一段。
-
-  卡上的分区没有文件系统驱动认领时，Shell 里看不到任何文件；判断分区里装的是
-  什么只能读原始扇区看魔数。索引与 `status` 里的方括号编号一致，扇区从 0 起算。
-  ext4 与 f2fs 的超级块都在分区内 1024 字节处，因此 `sdread <分区> 2` 正好打到
-  超级块开头，ext4 的魔数在偏移 0x38，f2fs 的在偏移 0。
-
-  @param[in]  Index  块设备序号
-  @param[in]  Lba    起始扇区
-  @param[in]  Count  扇区数，1 到 8，0 按 1 处理
-**/
 STATIC
 VOID
 PrintSectors (
@@ -341,9 +275,6 @@ PrintSectors (
   FreePool (Buffer);
 }
 
-/**
-  打印一段窗口的 GCD 登记。
-**/
 STATIC
 VOID
 PrintGcd (
@@ -372,9 +303,6 @@ PrintGcd (
     );
 }
 
-/**
-  打印 SDHCI 与厂商寄存器，并把能力位里的关键项解出来。
-**/
 STATIC
 VOID
 PrintRegisters (
@@ -429,9 +357,6 @@ PrintRegisters (
     );
 }
 
-/**
-  打印块设备清单，与 UfsProbe 的同名输出一致，便于对照。
-**/
 STATIC
 VOID
 PrintBlockIo (
@@ -480,7 +405,6 @@ PrintBlockIo (
       Text = ConvertDevicePathToText (Path, FALSE, FALSE);
     }
 
-    // UFS 上的分区有六十多个，逐个列出会把手里的串口压满；这里只看别的块设备
     if ((Text != NULL) && (StrStr (Text, L"7A3C9E14") != NULL)) {
       FreePool (Text);
       continue;
@@ -509,9 +433,6 @@ PrintBlockIo (
   FreePool (Handles);
 }
 
-/**
-  默认输出：把每一层的现场都摆出来。
-**/
 STATIC
 VOID
 PrintStatus (
@@ -584,12 +505,6 @@ PrintStatus (
   PrintBlockIo ();
 }
 
-/**
-  读或改写两个 SDCC2 时钟。
-
-  @param[in]  Set        是否改写 apps 时钟
-  @param[in]  Frequency  目标频率
-**/
 STATIC
 VOID
 PrintClocks (
@@ -631,9 +546,6 @@ PrintClocks (
   Print (L"gcc_sdcc2_apps_clk: enabled %u freq %u Hz (%r)\n", Enabled, FreqHz, Status);
 }
 
-/**
-  读或改写 SDC2 焊盘组。
-**/
 STATIC
 VOID
 PrintPins (
@@ -665,10 +577,6 @@ PrintPins (
   Print (L"  written 0x%08x\n", MmioRead32 ((UINTN)(TLMM_NORTH_BASE + SDCC2_PINGROUP)));
 }
 
-/**
-  让 USB 串口的发送缓冲排空。写寄存器这类会卡死的调用之前先停一下，
-  不然最后一行提示可能停在 FIFO 里，看不出卡在哪一步。
-**/
 STATIC
 VOID
 FlushConsole (
@@ -678,11 +586,6 @@ FlushConsole (
   gBS->Stall (200 * 1000);
 }
 
-/**
-  取 PMIC 的 vreg 协议。
-
-  @retval NULL  协议不在
-**/
 STATIC
 EFI_QCOM_PMIC_VREG_PROTOCOL *
 LocateVreg (
@@ -698,9 +601,6 @@ LocateVreg (
   return EFI_ERROR (Status) ? NULL : Vreg;
 }
 
-/**
-  打一路 LDO 的电压与开关状态。
-**/
 STATIC
 VOID
 VregDump (
@@ -732,12 +632,6 @@ VregDump (
     );
 }
 
-/**
-  只读：把 0 到 2 号 PMIC 上 LDO9 与 LDO6 的状态都列一串。
-
-  本机的 SD 供电在 PM8150L：LDO9 是 vmmc，LDO6 是 vqmmc。索引与 LDO 的对应
-  关系由这份输出确认。
-**/
 STATIC
 VOID
 VregReadAll (
@@ -759,11 +653,6 @@ VregReadAll (
   }
 }
 
-/**
-  只改电压。
-
-  @param[in]  MilliVolt  目标电压
-**/
 STATIC
 VOID
 VregSetLevelOnly (
@@ -788,9 +677,6 @@ VregSetLevelOnly (
   VregDump (Vreg, Index, VregId, VregId == SD_VMMC_LDO ? "LDO9 vmmc " : "LDO6 vqmmc");
 }
 
-/**
-  只开关，不动电压。把它与改电压分开，卡住时能看出是哪一个调用。
-**/
 STATIC
 VOID
 VregControlOnly (
@@ -815,14 +701,6 @@ VregControlOnly (
   VregDump (Vreg, Index, VregId, VregId == SD_VMMC_LDO ? "LDO9 vmmc " : "LDO6 vqmmc");
 }
 
-/**
-  把两路 SD 供电一起打开或关闭：先 vmmc（LDO9），再 vqmmc（LDO6）。
-
-  每次调用之前都把上一行提示送出去，卡死时从最后一行就能看出停在哪个调用。
-
-  @param[in]  Enable  真为打开
-  @param[in]  Index   PMIC 设备索引
-**/
 STATIC
 VOID
 VregSetPair (
@@ -854,9 +732,6 @@ VregSetPair (
   }
 }
 
-/**
-  解析命令行里的 LDO 编号：只接受 6 与 9，本机 SD 的两路供电就是这两颗。
-**/
 STATIC
 BOOLEAN
 ParseLdo (
@@ -880,10 +755,6 @@ ParseLdo (
   return FALSE;
 }
 
-// SPMI 仲裁器窗口，取自 sm8250.dtsi 的 spmi@c440000：core 放版本号与 APID 表，
-// cnfg 放每个通道的所有者，chnls 是写通道，obsrvr 是读通道。厂商 SPMI 驱动在
-// 这条总线上写过会卡死，本探针自己按 U-Boot 的 spmi-msm 序列直接操作仲裁器，
-// 每次访问都带超时，失败时把状态字打出来
 #define SPMI_CORE_BASE 0x000000000C440000ULL
 #define SPMI_CORE_SIZE 0x0000000000001100ULL
 #define SPMI_CNFG_BASE 0x000000000C40A000ULL
@@ -891,9 +762,6 @@ ParseLdo (
 #define SPMI_CHNL_BASE 0x000000000C600000ULL
 #define SPMI_OBS_BASE  0x000000000E600000ULL
 
-// 仲裁器寄存器与两代通道布局。v5 的写通道步长是 0x10000、读通道 0x80；
-// 0x8000 那一组是 v1 到 v3 的布局，张冠李戴会让写落进没映射的通道，
-// 总线直接挂住
 #define SPMI_ARB_VERSION   0x0000
 #define SPMI_ARB_FEATURES  0x0004
 #define SPMI_APID_MAP_V5   0x0900
@@ -916,18 +784,12 @@ ParseLdo (
 #define SPMI_OPC_READ_LONG  1
 #define SPMI_MAX_CHANNELS   1024
 
-// 写命令的组成：opcode[31:27]、寄存器偏移[15:4]，最低位置 1
 #define SPMI_CMD(Opcode, Offset)  (((Opcode) << 27) | ((Offset) << 4) | 1)
 
 STATIC UINT32  mSpmiVersion;
 STATIC UINT32  mSpmiChannels;
 STATIC BOOLEAN mSpmiReady;
 
-/**
-  把一段窗口核成设备内存，与驱动里的同名步骤一致。
-
-  @retval TRUE  窗口已可用于 MMIO
-**/
 STATIC
 BOOLEAN
 SpmiMapWindow (
@@ -956,11 +818,6 @@ SpmiMapWindow (
   return !EFI_ERROR (gDS->SetMemorySpaceAttributes (Base, Length, EFI_MEMORY_UC));
 }
 
-/**
-  登记仲裁器的窗口并读出硬件版本，只做一次。
-
-  @retval TRUE  仲裁器可用
-**/
 STATIC
 BOOLEAN
 SpmiProbe (
@@ -1003,17 +860,6 @@ SpmiMapOffset (
   return mSpmiVersion >= 0x70000000U ? SPMI_APID_MAP_V7 : SPMI_APID_MAP_V5;
 }
 
-/**
-  按外设编号找可写的通道。Slave 为 MAX_UINT32 时先找属于本执行环境
-  （owner 0）的那一个；指定从机时只看该从机。
-
-  @param[in]   Pid      外设编号，例如 LDO 的 0x40 到 0x4F
-  @param[in]   Slave    从机号，MAX_UINT32 表示不限
-  @param[out]  SlaveOut 找到的从机号
-  @param[out]  Owner    通道所有者
-
-  @retval MAX_UINT32  没找到
-**/
 STATIC
 UINT32
 SpmiChannel (
@@ -1072,11 +918,6 @@ SpmiChannel (
   return Fallback;
 }
 
-/**
-  等通道把自己标成完成。超时返回错误，不在这里死等。
-
-  @param[in]  Base  通道寄存器基址
-**/
 STATIC
 EFI_STATUS
 SpmiWaitDone (
@@ -1098,13 +939,6 @@ SpmiWaitDone (
   return EFI_TIMEOUT;
 }
 
-/**
-  写一个字节的外设寄存器。
-
-  @param[in]  Channel  通道序号
-  @param[in]  Offset   外设内的寄存器偏移
-  @param[in]  Value    写入值，只取低 8 位
-**/
 STATIC
 EFI_STATUS
 SpmiWrite (
@@ -1129,11 +963,6 @@ SpmiWrite (
   Status = SpmiWaitDone (Base);
   return Status;
 }
-/**
-  读一个字节的外设寄存器。
-
-  @param[out]  Value  读到的字节
-**/
 STATIC
 EFI_STATUS
 SpmiRead (
@@ -1164,9 +993,6 @@ SpmiRead (
   return EFI_SUCCESS;
 }
 
-/**
-  列出给定外设编号占用的通道与所有者；Pid 为 MAX_UINT32 时列出整个 LDO 段。
-**/
 STATIC
 VOID
 SpmiPrintMap (
@@ -1229,14 +1055,6 @@ SpmiPrintMap (
   }
 }
 
-/**
-  把每颗 PMIC 上 LDO6 与 LDO9 的电压控制与使能寄存器都读一遍。
-
-  本机不知道 PM8150L 对应哪个 SPMI 从机，这里一次把这四个候选从机上的两只
-  LDO 都列出来；电压控制字对得上 2.96 V 的那一条就是从机号。
-
-  寄存器偏移取自 qcom_spmi-regulator：0x40 是电压控制，0x46 是使能控制。
-**/
 STATIC
 VOID
 SpmiDumpLdos (
@@ -1258,6 +1076,7 @@ SpmiDumpLdos (
     return;
   }
 
+  /* LDO6 与 LDO9 使用 PMIC APID 0x45 与 0x48；0x40 与 0x46 对应电压与使能寄存器 */
   for (Slave = 1; Slave < 16; Slave++) {
     for (Step = 0; Step < 2; Step++) {
       Pid     = (Step == 0) ? 0x45 : 0x48;
@@ -1284,15 +1103,6 @@ SpmiDumpLdos (
   }
 }
 
-/**
-  按外设编号写或读一个寄存器，供 Shell 里手动打开 LDO 使用。
-
-  @param[in]  Pid     外设编号
-  @param[in]  Slave   从机号，MAX_UINT32 表示不限
-  @param[in]  Offset  寄存器偏移
-  @param[in]  Write   真为写
-  @param[in]  Value   写时的值
-**/
 STATIC
 VOID
 SpmiAccess (
@@ -1323,7 +1133,6 @@ SpmiAccess (
 
   Status = EFI_SUCCESS;
   if (Write) {
-    // 写之前先读一下通道状态：这一行打出来说明写窗口是活的，下一行才是真正的写
     WriteBase = (UINTN)SPMI_CHNL_BASE +
                 (UINTN)Channel *
                 (mSpmiVersion >= 0x70000000U ? SPMI_CH_STEP_V7 : SPMI_CH_STEP_V5);
@@ -1352,9 +1161,6 @@ SpmiAccess (
     );
 }
 
-/**
-  把四个 SPMI 窗口的 GCD 登记列出来，不读寄存器；先分清窗口有没有登记。
-**/
 STATIC
 VOID
 SpmiPrintWindows (
@@ -1371,10 +1177,6 @@ SpmiPrintWindows (
   PrintGcd (L"", SPMI_OBS_BASE, SPMI_OBS_WINDOW);
 }
 
-/**
-  看一个绝对地址的 GCD 登记与 4 字节取值。写通道窗口先前一访问就把总线挂住，
-  用它先分清是窗口读不通还是映射没建好。
-**/
 STATIC
 VOID
 SpmiPeek (
@@ -1401,12 +1203,6 @@ SpmiPeek (
   Print (L"peek 0x%lx: value 0x%08x\n", Address, MmioRead32 ((UINTN)Address));
 }
 
-/**
-  断开再连接 SD 控制器句柄，让 SdMmcPciHcDxe 重新枚举卡片。
-
-  改完时钟或供电之后用它验证，不必重烤固件。断开只针对本控制器的句柄，
-  其它块设备不受影响。
-**/
 STATIC
 VOID
 PrintReinit (
@@ -1432,9 +1228,6 @@ PrintReinit (
   PrintBlockIo ();
 }
 
-/**
-  把 SDCC2 的时钟打开，保证寄存器读取不会落在没有时钟的控制器上。
-**/
 STATIC
 VOID
 EnsureClocks (
@@ -1458,8 +1251,6 @@ EnsureClocks (
   }
 }
 
-// 内存日志的过滤关键字。DxeCore 的池分配与内存描述符占满整个区域，与 SD 栈
-// 无关；异常现场也在这一组里，寄存器转储与驱动日志进了同一块区域
 STATIC CONST CHAR8  *mLogKeywords[] = {
   "sdcc", "sdmmc", "sd card", "sdhc", "blockio", "non-discoverable",
   "spmi", "pmic", "vreg", "rpmh", "ldo",
@@ -1485,9 +1276,6 @@ ToLowerAscii (
   return Ch;
 }
 
-/**
-  判断一行日志里是否出现关键字，比较时忽略大小写。
-**/
 STATIC
 BOOLEAN
 LogLineMatches (
@@ -1518,9 +1306,6 @@ LogLineMatches (
   return FALSE;
 }
 
-/**
-  把一段日志正文按行送进控制台，行间留出时间让 USB 串口的发送队列排空。
-**/
 STATIC
 VOID
 PrintLogBytes (
@@ -1558,9 +1343,6 @@ PrintLogBytes (
   }
 }
 
-/**
-  打印内存日志区里与 SD 栈相关的行，再附上末尾原文。
-**/
 STATIC
 VOID
 PrintLog (
@@ -1627,9 +1409,6 @@ PrintLog (
   Print (L"-- end of debug log --\n");
 }
 
-/**
-  清空内存日志区，下一次启动会从区域开头开始记。
-**/
 STATIC
 VOID
 PrintLogClear (
@@ -1648,11 +1427,6 @@ PrintLogClear (
   Print (L"debug log cleared\n");
 }
 
-/**
-  登记窗口、读 RSC 版本、查两条资源地址。
-
-  每一步先打印再动手，串口最后一行就是停下的位置。这一组只读，不写 AOP。
-**/
 STATIC
 VOID
 RpmhStatus (
@@ -1700,11 +1474,6 @@ RpmhStatus (
   }
 }
 
-/**
-  经 RPMh 开关 SD 的两路供电，然后读回使能寄存器。
-
-  @param[in]  Enable  真为打开
-**/
 STATIC
 VOID
 RpmhSetRails (
@@ -1732,13 +1501,6 @@ RpmhSetRails (
   }
 }
 
-/**
-  打印 DRV 寄存器与两个 active TCS 的现场，全程只读。
-
-  TCS 的 STATUS 的 bit0 为 0 表示这个 TCS 还被上一次请求占着；CONTROL 的 bit16
-  是 AMC 模式使能、bit24 是触发位。两项合起来能看出 AOP 是否把 TCS 还了回来。
-  这里的寄存器偏移属于 v2.7 布局，本机 RSC 的版本寄存器读出 major 2。
-**/
 STATIC
 VOID
 RpmhDumpTcs (
@@ -1810,9 +1572,6 @@ PrintUsage (
   Print (L"  log | logclear              memory debug log\n");
 }
 
-/**
-  入口：按子命令分发。Shell 通过 LoadedImage 的 LoadOptions 传命令行。
-**/
 EFI_STATUS
 EFIAPI
 SdProbeMain (
@@ -1896,7 +1655,6 @@ SdProbeMain (
     {
       VregReadAll ();
     } else if ((StrCmp (Argument, L"on") == 0) || (StrCmp (Argument, L"off") == 0)) {
-      // Argument 在下面会被索引覆盖，先记下开关方向；缺省索引 2 是 PM8150L
       Enable = (BOOLEAN)(StrCmp (Argument, L"on") == 0);
       Index  = 2;
       if (ArgumentToken (LoadedImage, 3, Argument, ARRAY_SIZE (Argument))) {
@@ -1905,7 +1663,6 @@ SdProbeMain (
 
       VregSetPair (Enable, (UINT32)Index);
     } else if (StrCmp (Argument, L"level") == 0) {
-      // vreg level <index> <ldo> <mv>
       if (!ArgumentToken (LoadedImage, 3, Argument, ARRAY_SIZE (Argument))) {
         PrintUsage ();
         return EFI_SUCCESS;
@@ -1926,7 +1683,6 @@ SdProbeMain (
 
       VregSetLevelOnly ((UINT32)Index, VregId, MilliVolt);
     } else if (StrCmp (Argument, L"ctl") == 0) {
-      // vreg ctl <index> <ldo> on|off
       if (!ArgumentToken (LoadedImage, 3, Argument, ARRAY_SIZE (Argument))) {
         PrintUsage ();
         return EFI_SUCCESS;
@@ -1980,7 +1736,6 @@ SdProbeMain (
     } else if (StrCmp (Argument, L"ldo") == 0) {
       SpmiDumpLdos ();
     } else if ((StrCmp (Argument, L"r") == 0) || (StrCmp (Argument, L"w") == 0)) {
-      // spmi r <pid> <offset> [slave] / spmi w <pid> <offset> <value> [slave]
       Enable = (BOOLEAN)(StrCmp (Argument, L"w") == 0);
       if (!ArgumentToken (LoadedImage, 3, Argument, ARRAY_SIZE (Argument))) {
         PrintUsage ();
@@ -2037,8 +1792,6 @@ SdProbeMain (
     PrintUsage ();
   }
 
-  // 串口命令行的发送缓冲由驱动异步排空；应用退出得太快时，最后几行会留在
-  // 缓冲里。这里停一下，保证输出的最后一行也能到达主机
   gBS->Stall (300 * 1000);
 
   return EFI_SUCCESS;

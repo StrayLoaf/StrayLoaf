@@ -1,8 +1,4 @@
-## @file
-#  USB CDC-ACM 串口驱动，装在厂商 UsbfnDwc3Dxe 之上，提供 EFI_SERIAL_IO_PROTOCOL。
-#
 #  SPDX-License-Identifier: BSD-2-Clause-Patent
-##
 
 [Defines]
   INF_VERSION                    = 0x00010019
@@ -31,10 +27,10 @@
   UefiLib
 
 [Protocols]
-  gEfiDevicePathProtocolGuid        ## BY_START
-  gEfiSerialIoProtocolGuid          ## BY_START
-  gEfiSimpleTextInProtocolGuid      ## SOMETIMES_CONSUMES
-  gEfiUsbFunctionIoProtocolGuid     ## TO_START
+  gEfiDevicePathProtocolGuid
+  gEfiSerialIoProtocolGuid
+  gEfiSimpleTextInProtocolGuid
+  gEfiUsbFunctionIoProtocolGuid
 
 [Guids]
   gEfiEventExitBootServicesGuid

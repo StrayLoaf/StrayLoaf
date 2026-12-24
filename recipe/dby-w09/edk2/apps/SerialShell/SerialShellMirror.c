@@ -1,16 +1,4 @@
-/** @file
-  串口调试 Shell 的屏幕镜像。
-
-  屏幕侧不参与 Shell 的输入输出，只在 Shell 把字符交给 ACM 终端之后，把同一份
-  文本再画到 GOP 帧缓冲上。字号取 8x19 字模的两倍：80 列占 1280 像素，64 行占
-  2432 像素，在 1600x2560 的面板上留出对称的边距。
-
-  屏幕镜像维护自己的字符格与光标：Shell 与 TerminalDxe 的游标在第 64 行停住，
-  主机终端靠滚动继续输出，镜像因此也按终端语义滚动。进入之前保存整块帧缓冲，
-  Shell 退出之后原样写回，SimpleInit 的界面因此不必重画。
-
-  SPDX-License-Identifier: BSD-2-Clause-Patent
-**/
+/* SPDX-License-Identifier: BSD-2-Clause-Patent */
 
 #include <PiDxe.h>
 #include <Uefi.h>
@@ -26,15 +14,11 @@
 
 #include "SerialShellMirror.h"
 
-/* HII 默认字模的尺寸；与 MdePkg 的 EFI_GLYPH_WIDTH/EFI_GLYPH_HEIGHT 一致 */
 #define MIRROR_GLYPH_WIDTH   8
 #define MIRROR_GLYPH_HEIGHT  19
-// 字模放大倍数：两倍字模在 1600x2560 的面板上落到 80x64 的格子
 #define MIRROR_SCALE         2
-// 字符格的上限，防止终端模式被改大之后越界
 #define MIRROR_MAX_COLUMNS   200
 #define MIRROR_MAX_ROWS      100
-// 可缓存的 ASCII 范围
 #define MIRROR_FIRST_CHAR    0x20
 #define MIRROR_LAST_CHAR     0x7E
 
@@ -67,21 +51,14 @@ STATIC UINTN                         mDrawnY;
 STATIC BOOLEAN                       mCursorVisible;
 STATIC BOOLEAN                       mCursorDrawn;
 STATIC UINT8                         mAttribute;
-// 累计一次输出操作改动的矩形，操作结束时只回写这一块缓存
 STATIC BOOLEAN                       mDirty;
 STATIC UINTN                         mDirtyX0;
 STATIC UINTN                         mDirtyY0;
 STATIC UINTN                         mDirtyX1;
 STATIC UINTN                         mDirtyY1;
-// GOP 的像素格式是 RGB 时，32 位写入需要交换红蓝通道
 STATIC BOOLEAN                       mSwapRedBlue;
-// 每个 ASCII 字符一列 19 字节的点阵，位 7 是最左一列
 STATIC UINT8  mGlyphs[MIRROR_LAST_CHAR - MIRROR_FIRST_CHAR + 1][MIRROR_GLYPH_HEIGHT];
 
-/*
-  CGA 的十六种颜色，按 EFI 文本属性的顺序排列。帧缓冲是 BlueGreenRedReserved，
-  32 位小端写入时 0x00RRGGBB 正好落到 B、G、R、0 四个字节。
-*/
 STATIC CONST UINT32  mPalette[16] = {
   0x000000, 0x0000AA, 0x00AA00, 0x00AAAA,
   0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
@@ -168,10 +145,6 @@ MirrorMarkDirty (
   }
 }
 
-/*
-  把累计的脏矩形回写到内存。SimpleFbDxe 的帧缓冲是可缓存的，显示控制器读到的
-  是内存；不主动回写时，屏幕要等缓存换出才更新，滚动一行会拖到一秒。
-*/
 STATIC
 VOID
 MirrorFlushDirty (
@@ -193,7 +166,7 @@ MirrorFlushDirty (
     End = Limit;
   }
 
-  // 缓存维护按行进行，起止地址对齐到 64 字节；越界的尾部不再回写
+  /* 帧缓冲采用回写缓存，维护范围按 64 字节缓存行对齐 */
   Start &= ~(UINTN)0x3F;
   End    = (End + 0x3F) & ~(UINTN)0x3F;
   if (End > Limit) {
@@ -273,7 +246,6 @@ MirrorDrawGlyph (
   MirrorFill (CellX, CellY, mCellWidth, mCellHeight, Background);
 
   if ((Char < MIRROR_FIRST_CHAR) || (Char > MIRROR_LAST_CHAR)) {
-    // 镜像只有 ASCII 字模；其余字符画成问号，至少让现场知道这里还有一个字符
     Char = L'?';
   }
 
@@ -360,7 +332,6 @@ MirrorScroll (
 
   MirrorMarkDirty (mOriginX, mOriginY, AreaWidth, AreaHeight);
 
-  // 目的行始终在来源行之前，逐行向上搬运不会覆盖还没读到的来源
   for (Row = 0; Row + mCellHeight < AreaHeight; Row++) {
     gBS->CopyMem (
            mFrameBuffer + (mOriginY + Row) * mStride + mOriginX * sizeof (UINT32),
@@ -462,12 +433,6 @@ MirrorLoadGlyphs (
   }
 }
 
-/**
-  找 GOP 与 HII 字体，保存帧缓冲内容并缓存 ASCII 字模。
-
-  @retval EFI_SUCCESS       镜像可用
-  @retval 其它              GOP 或字体缺失，调用方退回只有串口的路径
-**/
 EFI_STATUS
 SerialShellMirrorInit (
   VOID
@@ -508,17 +473,11 @@ SerialShellMirrorInit (
     return EFI_UNSUPPORTED;
   }
 
-  // 整块帧缓冲留一份，Shell 退出后原样写回，SimpleInit 的界面因此不必重画
   Size = mGop->Mode->FrameBufferSize;
   if (Size == 0) {
     Size = mFrameWidth * mFrameHeight * sizeof (UINT32);
   }
 
-  //
-  // 帧缓冲按不可缓存映射时，滚动整屏要在几十 MB/s 的路径上搬运十几 MB，一行
-  // 就会拖到几百毫秒。改成写回缓存后拷贝在缓存里完成，显示内容由
-  // MirrorFlushDirty 统一回写，显示控制器读到的仍是最新画面。
-  //
   gDS->SetMemorySpaceAttributes (
          (EFI_PHYSICAL_ADDRESS)(UINTN)mFrameBuffer,
          Size,
@@ -533,6 +492,7 @@ SerialShellMirrorInit (
 
   mFrameBufferSize = Size;
 
+  /* RGB reserved 格式低位字节存放红色通道，调色板需要交换红蓝通道 */
   mSwapRedBlue = (BOOLEAN)(mGop->Mode->Info->PixelFormat == PixelRedGreenBlueReserved8BitPerColor);
 
   MirrorLoadGlyphs ();
@@ -542,9 +502,6 @@ SerialShellMirrorInit (
   return EFI_SUCCESS;
 }
 
-/**
-  释放镜像占用的资源，并把进入之前保存的帧缓冲写回去。
-**/
 VOID
 SerialShellMirrorShutdown (
   VOID
@@ -574,15 +531,6 @@ SerialShellMirrorShutdown (
   mFont            = NULL;
 }
 
-/**
-  按给定列数与行数布置字符格，清屏并把光标放到左上角。
-
-  @param[in] Columns  列数
-  @param[in] Rows     行数
-
-  @retval EFI_SUCCESS      镜像已布置
-  @retval EFI_NOT_FOUND    GOP 或帧缓冲不可用
-**/
 EFI_STATUS
 SerialShellMirrorStart (
   IN UINTN  Columns,
@@ -632,15 +580,6 @@ SerialShellMirrorStart (
   return EFI_SUCCESS;
 }
 
-/**
-  当前镜像的列数与行数。
-
-  @param[out] Columns  列数
-  @param[out] Rows     行数
-
-  @retval TRUE   镜像已布置
-  @retval FALSE  镜像未初始化
-**/
 BOOLEAN
 SerialShellMirrorGeometry (
   OUT UINTN  *Columns,
@@ -656,11 +595,6 @@ SerialShellMirrorGeometry (
   return TRUE;
 }
 
-/**
-  把一段文本画到屏幕上。
-
-  @param[in] String  以 0 结尾的文本
-**/
 VOID
 SerialShellMirrorOutput (
   IN CONST CHAR16  *String
@@ -708,11 +642,6 @@ SerialShellMirrorOutput (
   MirrorFlushDirty ();
 }
 
-/**
-  设置后续文本的前景与背景色。
-
-  @param[in] Attribute  EFI 文本属性
-**/
 VOID
 SerialShellMirrorSetAttribute (
   IN UINTN  Attribute
@@ -724,9 +653,6 @@ SerialShellMirrorSetAttribute (
   MirrorFlushDirty ();
 }
 
-/**
-  清屏并把光标移到左上角。
-**/
 VOID
 SerialShellMirrorClear (
   VOID
@@ -745,12 +671,6 @@ SerialShellMirrorClear (
   MirrorFlushDirty ();
 }
 
-/**
-  移动光标；越界时忽略。
-
-  @param[in] Column  列
-  @param[in] Row     行
-**/
 VOID
 SerialShellMirrorSetCursor (
   IN UINTN  Column,
@@ -768,11 +688,6 @@ SerialShellMirrorSetCursor (
   MirrorFlushDirty ();
 }
 
-/**
-  显示或隐藏光标。
-
-  @param[in] Visible  是否显示
-**/
 VOID
 SerialShellMirrorEnableCursor (
   IN BOOLEAN  Visible

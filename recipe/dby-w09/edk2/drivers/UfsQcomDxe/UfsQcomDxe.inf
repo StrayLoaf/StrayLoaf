@@ -1,8 +1,4 @@
-## @file
-#  SM8250 UFS 主控驱动，接 MdeModulePkg 的 UfsPassThruDxe 使用。
-#
 #  SPDX-License-Identifier: GPL-2.0-only
-##
 
 [Defines]
   INF_VERSION                    = 0x00010019
@@ -41,12 +37,11 @@
   UefiLib
 
 [Protocols]
-  gEdkiiUfsHostControllerProtocolGuid     ## PRODUCES
-  gEdkiiUfsHcPlatformProtocolGuid         ## PRODUCES
-  gEfiClockProtocolGuid                   ## CONSUMES
-  gEfiCpuArchProtocolGuid                 ## CONSUMES
-  gEfiDevicePathProtocolGuid              ## PRODUCES
+  gEdkiiUfsHostControllerProtocolGuid
+  gEdkiiUfsHcPlatformProtocolGuid
+  gEfiClockProtocolGuid
+  gEfiCpuArchProtocolGuid
+  gEfiDevicePathProtocolGuid
 
 [Depex]
-  # 时钟由厂商 ClockDxe 提供，它在 Apriori 清单里，早于本驱动启动
   gEfiClockProtocolGuid
