@@ -1,6 +1,6 @@
 # 参与贡献
 
-更新时间：2026-12-15 10:05 +08:00
+更新时间：2026-12-24 18:48 +08:00
 
 感谢参与这个项目。StrayLoaf 是一套构建工具，按配方为设备产出内核与系统镜像，并把镜像写入
 设备、在设备上执行检查项。无论手头有无设备、熟悉哪一部分，都能找到参与的方式。
@@ -49,7 +49,7 @@ git push origin recipe/dby-w09-touch-calibration
 提交前逐项核对以下事项：
 
 - 逐条执行与 CI 相同的检查：`ruff check .`、`ruff format --check .`、`pyright`、
-  `shellcheck -x gloves/sandbox.sh`、`shellcheck -s ksh recipe/*/*/shared/vendor/*.sh` 与
+  `just shellcheck`（覆盖 `gloves/sandbox.sh`、`recipe/*/*/vendor/*.sh` 与模块 `files/` 下的设备侧脚本）与
   `pytest`。缺少宿主机组件的用例自行跳过，其余全部通过。
 - 提交信息采用 `组件: 内容` 格式，正文写明动机与测试方式。
 - 每个提交带有 `Signed-off-by` 行（`git commit -s`）。
@@ -75,9 +75,10 @@ oven: 修正 super 成员的舍入
 ### 配方
 
 - 新设备放在 `recipe/<设备>/` 下，每份配方对应一台设备上的一个系统。
-- 共享材料（补丁、设备树、清单与配置）放在某个系统配方目录下的 `shared/`，例如
-  `recipe/dby-w09/aosp16/shared/`。配方显式写出路径：同目录内写 `shared/...`，跨配方
-  写 `../aosp16/shared/...`。
+- 设备材料按用途直接放在配方目录下：内核补丁、设备树、清单、启动配置与 SELinux 策略
+  各占一个目录；单元源码与伴随材料收在模块根下，内核基座配方用 `modules/<id>/`，共享
+  内核模块基座用 `ACK/<id>/` 与 `Linux/<id>/`，Android 配方用 `hal/<id>/`（面向系统）与
+  `service/<id>/`（面向用户）。配方显式写出路径，跨配方引用写 `../aosp16/<目录>/...`。
 - 每台设备存在差异的数值写成占位值，并在 `inputs.placeholders` 下声明键、占位值与落点文件。
 - 材料条目写明来源与校验值：`hash` 用于单文件，`tree` 用于整目录。
 
@@ -129,7 +130,7 @@ oven: 修正 super 成员的舍入
   Skyward 补丁为 `AGPL-3.0-or-later`。
 - 覆盖包、HAL 与 `tools/upstream/` 的上游代码沿用各自许可证，清单见
   `ACKNOWLEDGEMENTS.md` 与各目录的说明。
-- `recipe/dby-w09/aosp16/shared/hals/ssc/third_party/` 中的 protobuf-c 沿用其 `BSD-2-Clause`，
+- `recipe/dby-w09/StaryLoaf-HAL/hal/sensors/src/third_party/` 中的 protobuf-c 沿用其 `BSD-2-Clause`，
   全文在该目录的 `LICENSE`。
 - 提交时带有 `Signed-off-by`，表示提交者有权按对应许可证提交这段代码，并且来源真实。
 - 引用其他项目的代码或补丁时，注明来源与许可证。

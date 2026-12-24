@@ -1,6 +1,6 @@
 # StrayLoaf
 
-更新时间：2026-12-18 18:38 +08:00
+更新时间：2026-12-24 18:48 +08:00
 
 StrayLoaf 是一套镜像构建工具，按配方为设备产出内核与系统镜像，并把镜像写入设备、在设备上执行检查项。
 
@@ -15,13 +15,17 @@ StrayLoaf 是一套镜像构建工具，按配方为设备产出内核与系统�
 |:--|:--|:--|:--|:--|
 | 华为 MatePad 11 2021 | DBY-W09 | 引导固件 | EDK2 2026.03 | 可用 |
 | | | Android GSI | AOSP 16 | 可用 |
+| | | Android GSI | AOSP 17 | 实验 |
+| | | Android GSI | AOSP 18 | 实验 |
+| | | Android GSI | Pixel Tablet Android 17（MysticGSI） | 实验 |
 | | | Android GSI | HyperOS 4（Android 17） | 实验 |
 | | | Android GSI | One UI 8（Android 16） | 实验 |
 | | | Linux Mainline | Arch Linux（Linux 7.3） | 可用 |
 | | | Recovery | Skyward 0.6.1 | 实验 |
 | | | 引导验证 | Windows on ARM | 实验 |
 
-各 Android 系统的内核为 ACK 6.18（GKI）。EDK2 配方承担引导固件与 ESP 表的归属，
+各 Android 系统的内核按代次选用 ACK：AOSP 16、AOSP 17、Pixel Tablet Android 17、HyperOS 4 与 One UI 8 使用 ACK 6.18，
+AOSP 18 使用 ACK 7.3，两者均采用 GKI 配置。EDK2 配方承担引导固件与 ESP 表的归属，
 其他系统经 `depends` 引用它；Windows on ARM 配方只验证引导链能装载到哪一步。
 
 ## 设备文档
@@ -52,7 +56,8 @@ gloves console --exec "dh -p UsbAcmSerialDxe"
                                     # 执行一条命令并取回输出与退出码
 ```
 
-`bake --stage` 只执行到指定阶段，`bake --resume` 复用输入未变的结果。
+`bake --stage` 只执行到指定阶段，`bake --resume` 复用输入未变的结果；`@artifacts` 引用的
+依赖配方在进入 `mix` 前自动执行并复用已完成阶段。
 
 配方中留有每机占位值，例如蓝牙控制器地址。数值可由 `--answer` 给出，交互式终端上会先提示再询问：
 
@@ -66,17 +71,15 @@ gloves bake dby-w09/archlinux --answer 'bd-address=02 00 00 00 00 01'
 
 - Python 3.14 与 [uv](https://docs.astral.sh/uv/)
 - 编译：`make`、`clang`、`rustc`、`cargo`、`cargo-ndk`、`aarch64-linux-gnu-gcc`、`ccache`、
-  `depmod`、`dtc`、`cmake`、`meson`、`ninja`、`pkg-config`
+  `depmod`、`dtc`
 - 镜像与打包：`mkimage`、`mkenvimage`、`mkfs.ext4`、`mke2fs`、`debugfs`、`e2fsck`、
   `mkfs.f2fs`、`sload.f2fs`、`mkfs.vfat`、`mtools`、`bsdtar`、`cpio`、`gzip`、`lz4`、
   `zstd`、`erofs-utils`
 - Android：`mkbootimg`、`mkdtboimg`、`avbtool`、`lpmake`、`lpdump`、`e2fsdroid`、`fastboot`、
-  `adb`、`aapt2`、`zipalign`、`apksigner`、`java`、`javac`、`d8`、`zip`
+  `adb`、`aapt2`、`zipalign`、`apksigner`、`java`
 - rootfs：`pacman`、`pacman-key`、`systemctl`、`visudo`
 - 沙箱：`unshare`、`newuidmap`、`newgidmap`、`qemu-aarch64-static`、`xxh128sum`
 - 其他：`git`、`openssl`、`ssh`、`rg`、`edl`（EDL 通道需要）、`aria2`（可选，用于下载）
-
-`camera` 单元构建还用到 `python3` 的 `jinja2`、`ply` 与 `yaml` 模块。
 
 开烤前按配方与阶段核对一遍，缺件一次列全。`aarch64-linux-gnu-gcc` 与 `ccache` 由配方
 声明，其余工具由 `gloves/toolchain.py` 的清单核对。
@@ -113,10 +116,10 @@ StrayLoaf 会写入设备分区并替换系统镜像。刷写过程存在风险�
 - `recipe/` 下的派生文件沿用上游许可证：内核实现补丁与设备树为 `GPL-2.0-only`，
   U-Boot 补丁为 `GPL-2.0-or-later`，EDK2 补丁中部分文件为 `BSD-2-Clause-Patent`，
   Skyward 的补丁为 `AGPL-3.0-or-later`。
-- `recipe/dby-w09/aosp16/shared/hals/ssc/third_party/` 收有 protobuf-c，沿用其
+- `recipe/dby-w09/StaryLoaf-HAL/hal/sensors/src/third_party/` 收有 protobuf-c，沿用其
   `BSD-2-Clause`，版权与全文见该目录的 `LICENSE`。
-- 分发的第三方组件与各自的许可证见 `ACKNOWLEDGEMENTS.md`；各 HAL 的组合许可证见
-  `recipe/dby-w09/aosp16/shared/hals/README.md`。
+- 分发的第三方组件与各自的许可证见 `ACKNOWLEDGEMENTS.md`；`recipe/` 下各单元的组合许可证
+  见该目录中单元的文件头与 `ACKNOWLEDGEMENTS.md`。
 
 ## 致谢
 
@@ -125,8 +128,7 @@ StrayLoaf 会写入设备分区并替换系统镜像。刷写过程存在风险�
 视频硬解的 Codec2 组件移植了 gaokun3-dev 的 v4l2_codec2 补丁。
 
 感谢 protobuf-c、liblp、avbtool 与 soong 的项目与维护者。
-感谢 GitHub 用户 [@LCX555666](https://github.com/LCX555666) 在 Type-C 全功能支持与 PD 充电修复上的贡献。
 
 详见 `ACKNOWLEDGEMENTS.md`。
 
-版本：0.0.3
+版本：0.0.4
