@@ -1,0 +1,2 @@
+mapper/minigbm u:object_r:hal_graphics_mapper_service:s0
+vendor.samsung.hardware.displayquality.ISehDisplayQuality/default u:object_r:hal_samsung_displayquality_service:s0

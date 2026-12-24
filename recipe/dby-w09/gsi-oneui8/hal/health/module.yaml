@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: health
+version: "1.0"
+kind: hal
+description: OneUI 8 的 health HAL 扩展版，注册 ISehHealth 并沿用参考实现安装路径
+depends: []
+interfaces:
+  - {kind: aidl, name: android.hardware.health, version: 4}
+load_order: 30
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/health"
+build:
+  soong:
+    stage: device/strayloaf/dby-w09/hals/health
+    modules:
+      - {name: android.hardware.health-service.seh,
+         to: bin/hw/android.hardware.health-service.example}
+vendor:
+  lists:
+    - {list: vendor.list, roots: [health-root, hal-root]}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

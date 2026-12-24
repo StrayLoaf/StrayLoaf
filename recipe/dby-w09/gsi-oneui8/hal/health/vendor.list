@@ -1,9 +1,4 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# OneUI 8 的 health HAL。`IHealth/default` 由 health-seh 覆盖版提供，可执行文件沿用
-# 上游 example 的安装路径，占掉上游 rc 与 VINTF 片段所指的路径；storage 支、两份 rc、
-# 两份 VINTF、两份 AIDL 库与 libpng.so 取模拟器 vendor 分区的参考实现（hal-root）。
-#
-# 三列与其它清单一致：镜像内路径、SELinux 标签、导入来源根。
 bin/hw/android.hardware.health-service.example	hal_health_default_exec	health-root
 bin/hw/android.hardware.health.storage-service.default	hal_health_storage_default_exec	hal-root
 etc/init/android.hardware.health-service.example.rc	vendor_configs_file	hal-root

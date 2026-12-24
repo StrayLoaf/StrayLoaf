@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: displayquality
+version: "1.0"
+kind: hal
+description: OneUI 8 的 display quality 桩服务
+depends: []
+interfaces:
+  - {kind: aidl, name: vendor.samsung.hardware.displayquality.ISehDisplayQuality, version: 1}
+load_order: 140
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/displayquality"
+build:
+  soong:
+    stage: device/strayloaf/dby-w09/hals/displayquality
+    modules:
+      - {name: android.hardware.displayquality.seh-service,
+         to: bin/hw/android.hardware.displayquality.seh-service}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/displayquality-se.rc, to: etc/init/displayquality-se.rc, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts

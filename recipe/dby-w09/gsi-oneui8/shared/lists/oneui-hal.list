@@ -1,9 +1,0 @@
-# 三星 system（OneUI 8）特有的服务。/vendor 的其余内容由
-# ../aosp16/shared/lists/vendor-hal.list 与本配方的 shared/lists/health-seh.list 描述。
-#
-# 三列与其它清单一致：镜像内路径、SELinux 标签、导入来源根。服务域、exec 类型与
-# 服务名标签都在本配方的 shared/selinux/ 里，平台策略没有三星的这两个名字。
-#
-# 这个服务由 system_server 在 systemReady() 里不带超时地等，因此 rc 让它在 hal 类常驻，
-# 缺席时 Watchdog 每 68 秒杀一次 system_server，见 hals/displayquality-se/main.cpp。
-bin/hw/android.hardware.displayquality.seh-service	hal_samsung_displayquality_default_exec	displayquality-root

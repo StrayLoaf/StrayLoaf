@@ -1,8 +1,3 @@
-// [OEM:OneUI] display quality 桩，理由见 main.cpp 的文件头。
-//
-// 与 health-seh 一样，产物由配方的 soong 单元编出，随 vendor 段安装到 /vendor；
-// 这里省略 default_applicable_licenses：hardware_interfaces_license 只对
-// hardware/interfaces 下的模块可见。
 cc_binary {
     name: "android.hardware.displayquality.seh-service",
     vendor: true,

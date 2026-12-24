@@ -1,0 +1,5 @@
+service vendor.seh-displayquality /vendor/bin/hw/android.hardware.displayquality.seh-service
+    class hal
+    user system
+    group system
+    interface aidl vendor.samsung.hardware.displayquality.ISehDisplayQuality/default
