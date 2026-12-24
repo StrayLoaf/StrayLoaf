@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: timezone
+version: "1.0"
+kind: app
+description: 定位时区 provider APK
+depends: []
+load_order: 120
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/timezone"
+build:
+  script: src/build.sh
+  outputs:
+    - {from: out/StrayLoafTimeZone.apk, to: app/StrayLoafTimeZone/StrayLoafTimeZone.apk}
+vendor:
+  lists: [vendor.list]
+  files:
+    - {from: files/strayloaf-timezone.rc, to: etc/init/strayloaf-timezone.rc, label: vendor_configs_file}
+    - {from: files/strayloaf-timezone.xml, to: etc/default-permissions/strayloaf-timezone.xml, label: vendor_configs_file}
+  selinux:
+    sepolicy: selinux/vendor_sepolicy.cil
+    file_contexts: selinux/vendor_file_contexts
