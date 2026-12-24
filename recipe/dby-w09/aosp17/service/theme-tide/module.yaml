@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+name: theme-tide
+version: "1.0"
+kind: overlay
+description: 潮汐蓝主题覆盖包
+depends: []
+load_order: 170
+source: local
+path: src
+prebuilt: "pantry:hal/prebuilt/theme-tide"
+build:
+  apk:
+    to: overlay/StrayLoafThemeTide.apk
+vendor:
+  lists: [vendor.list]
