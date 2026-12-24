@@ -1,0 +1,38 @@
+
+on fs
+    write /proc/sys/kernel/panic_on_oops 0
+
+    write /proc/sys/kernel/hung_task_timeout_secs 15
+    write /proc/sys/kernel/hung_task_panic 0
+
+    mount_all /vendor/etc/fstab.qcom --early
+    mount_all /vendor/etc/fstab.qcom --late
+
+    restorecon_recursive /mnt/vendor/persist/sensors
+
+    restorecon /dev/fastrpc-sdsp
+    restorecon /dev/fastrpc-adsp
+    restorecon /dev/fastrpc-cdsp
+    restorecon /dev/fastrpc-cdsp-secure
+
+    start vendor.hexagonrpcd-sdsp
+
+    restorecon_recursive /dev/dri
+
+on post-fs-data
+    copy /vendor/etc/adb_keys /data/misc/adb/adb_keys
+    chown system shell /data/misc/adb/adb_keys
+    chmod 0640 /data/misc/adb/adb_keys
+    restorecon /data/misc/adb/adb_keys
+
+    setprop logd.logpersistd.enable true
+
+on boot
+    start strayloaf-crashdump
+
+service strayloaf-crashdump /system/bin/sh /vendor/etc/strayloaf-crashdump.sh
+    user root
+    group root
+    seclabel u:r:init:s0
+    oneshot
+
