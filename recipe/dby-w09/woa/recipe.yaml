@@ -4,9 +4,6 @@ device: dby-w09
 system: woa
 description: 华为 MatePad 11 2021（SM8250）的 Windows on ARM 引导链验证
 
-# 这一轮的目标是观测点而不是可用系统：固件侧补上 DSDT，介质侧放一份 ARM64 的
-# WinPE 引导树，看 EDK2 能把 Windows Boot Manager 装载到哪一步。载荷写 boot（LUN 4），
-# ABL 抹掉 misc 的 BCB 之后就默认从那里加载。
 hardware:
   soc: sm8250
   bootloader: edk2-2026.03
@@ -20,8 +17,6 @@ inputs:
   toolchain:
     cross: aarch64-linux-gnu-
   ingredient:
-    # f2fs 驱动与 edk2 配方共用：随源码附带的补丁、构建步骤与版本都一样，两份配方
-    # 烤的是同一套固件，补丁 0036 把这份 INF 接进 DSC 与 FDF
     efifs:
       version: v1.13
       source: git
@@ -35,16 +30,14 @@ inputs:
       url: https://github.com/edk2-porting/edk2-msm.git
       ref: e1952621f419
       submodules: true
-      # 补丁、板级文件与构建脚本都复用 edk2 配方那一份：Windows 与 Linux 共用同一套
-      # 固件，DSDT 补丁 0017 对两边都生效，Linux 侧只按设备树启动，不受 ACPI 影响
       patches: ../edk2/patches/*.patch
       build:
         env:
           CROSS_COMPILE: "{cross}"
           EXTRA_OPTFLAGS: "-Wno-error -std=gnu17"
         files:
-          - {from: xbl.img, to: vendor/xbl.img}
-          - {from: meta/dby-w09.dts,
+          - {from: raw/xbl.img, to: vendor/xbl.img}
+          - {from: raw/meta/dby-w09.dts,
              to: Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dts}
           - {from: ../edk2/files/simpleinit.static.uefi.cfg,
              to: Platform/Huawei/sm8250/dby-w09.simpleinit.static.uefi.cfg}
@@ -91,16 +84,13 @@ inputs:
           - {from: Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dtb, to: dby-w09.dtb}
   pantry:
     - id: xbl.img
-      from: file:xbl.img
+      from: file:raw/xbl.img
+      target: firmware/xbl.img
       hash: sha256:cbf66ea73591adc27de107a490676a29e5cdb776ca4965b9321148e733986c0e
-    # ARM64 的 WinPE 引导树由 tools/host/windows/winpe-bootstrap.py 从 Windows ADK
-    # 的 WinPE 附加包生成，直接落在 pantry/dby-w09/winpe-arm64；它是本机数据，
-    # 不参与 fetch 的重建链，内容指纹记在 pantry 的 README 与打包的 inputs 里
 
 slices:
   - name: edk2
     format: edk2
-    # boot 分区只认头版本 2（设备树进 dtb 段）
     header_version: 2
     fd: "@artifacts@/edk2/SM8250_UEFI.fd"
     bootshim: "@artifacts@/edk2/BootShim.bin"
@@ -108,19 +98,12 @@ slices:
     os_version: "16.0.0"
     os_patch_level: "2025-11"
 
-  # ESP 整片重写：与 Android 共用同一块 512 MiB 的 FAT32 分区，这一片只装 WinPE 引导树。
-  # 分区表由设备侧提供，镜像本身不带表；覆写之后 Android 的 /aosp/boot.img 随之消失，
-  # 切回 Android 前重烤并重写 aosp16 的 esp 片
   - name: esp
     format: vfat
-    source: file:winpe-arm64
-    # pantry 的 WinPE 引导树不含 SimpleInit 的运行时配置，菜单项与默认项单独补进卷根；
-    # 配置与 edk2 配方共用同一份，含 android、android-dtsmem、archlinux 与 woa 四项
+    source: file:raw/winpe-arm64
     files:
       - {from: ../edk2/files/simpleinit.uefi.cfg, to: simpleinit.uefi.cfg}
     size: 512M
-    # 与 edk2 配方 esp.yaml 的 volume 一致：整片写入之后 Android 或 edk2 的 sync esp
-    # 读回核对卷标时可以直接通过，不再需要在切换之前用 --init-esp 重建
     label: ESP
 
 serve:
