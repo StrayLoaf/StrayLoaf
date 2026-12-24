@@ -1,0 +1,225 @@
+diff --git a/gloves/toolchain.py b/gloves/toolchain.py
+index 66d25fa..127df6c 100644
+--- a/gloves/toolchain.py
++++ b/gloves/toolchain.py
+@@ -53,6 +53,7 @@ TOOLS: dict[str, Tool] = {
+     "visudo": Tool("visudo", "校验 sudoers 规则", "sudo"),
+     "bsdtar": Tool("bsdtar", "解包 keyring 与 Android ramdisk", "libarchive"),
+     "mkimage": Tool("mkimage", "渲染 fit payload", "uboot-tools"),
++    "iasl": Tool("iasl", "把设备 ACPI 表源编译成 AML", "acpica"),
+     "mkfs.ext4": Tool("mkfs.ext4", "无标签的 ext4 payload", "e2fsprogs"),
+     "mke2fs": Tool("mke2fs", "建带 SELinux 标签的 ext4 镜像", "e2fsprogs"),
+     "e2fsdroid": Tool("e2fsdroid", "按 file_contexts 写入标签与属主", "android-tools"),
+@@ -132,6 +133,14 @@ def required(recipe: Recipe, stages: tuple[str, ...], pinned: dict | None = None
+         # ramdisk 合成要 cpio 与对应压缩器
+         names += ["cpio", "gzip", "lz4"]
+     toolchain_spec = recipe.inputs.get("toolchain") or {}
++    if "mix" in stages and any(
++        isinstance(spec, dict)
++        and isinstance((spec.get("build") or {}).get("script"), str)
++        and str((spec.get("build") or {})["script"]).endswith("edk2-build.sh")
++        for spec in (recipe.inputs.get("ingredient") or {}).values()
++    ):
++        # edk2 构建脚本把配方带进源码树的 ACPI 表源编成 AML
++        names.append("iasl")
+     if "mix" in stages:
+         # 内核用 LLVM=1 编译，clang 与 rustc 的版本由 toolchain 段声明
+         if toolchain_spec.get("llvm"):
+diff --git a/recipe/dby-w09/archlinux/patches/series b/recipe/dby-w09/archlinux/patches/series
+index 817270c..805b52c 100644
+--- a/recipe/dby-w09/archlinux/patches/series
++++ b/recipe/dby-w09/archlinux/patches/series
+@@ -37,3 +37,5 @@
+ 0009-media-venus-extend-eos-quirk-to-firmware-1.0.96.patch    # kind: driver-patch
+ # AFE 校准数据与拓扑注册。
+ 0010-sound-soc-qcom-add-afe-calibration-and-topology.patch    # kind: driver-patch
++# ACPI 启动时跳过 UFS 的互联带宽初始化：固件保留寄存器与供电，设备树没有 interconnect 描述。
++0011-scsi-ufs-qcom-skip-interconnect-in-acpi.patch    # kind: driver-patch
+diff --git a/recipe/dby-w09/archlinux/recipe.yaml b/recipe/dby-w09/archlinux/recipe.yaml
+index 1d2d004..acb8ee0 100644
+--- a/recipe/dby-w09/archlinux/recipe.yaml
++++ b/recipe/dby-w09/archlinux/recipe.yaml
+@@ -43,10 +43,12 @@ inputs:
+       source: tarball
+       url: https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz
+       sha256: 92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec
+-      # 只有设备树两条：驱动改动由七个树外包各自引用，见 dkms/ 下各包的 build.dkms.patches
++      # 设备树两条与内建驱动的 ACPI 适配：前者供板级设备树与树外包共用，后者随内核镜像
++      # 一起编译（ufs-qcom 内建，无法由树外包替换）
+       patches:
+         - patches/0001-arm64-dts-qcom-label-psci.patch
+         - patches/0002-arm64-dts-qcom-add-dby-w09.patch
++        - patches/0011-scsi-ufs-qcom-skip-interconnect-in-acpi.patch
+       build:
+         env:
+           ARCH: arm64
+@@ -65,8 +67,9 @@ inputs:
+           - {from: ath11k-board-2.bin, to: firmware/ath11k/QCA6390/hw2.0/board-2.bin}
+           - {from: amss.bin, to: firmware/ath11k/QCA6390/hw2.0/amss.bin}
+           - {from: m3.bin, to: firmware/ath11k/QCA6390/hw2.0/m3.bin}
+-        # modules_prepare 把源码树准备成树外模块的模块头，七个 dkms 单元都对着它编译
+-        targets: [modules_prepare, qcom/sm8250-huawei-dby-w09.dtb]
++        # modules_prepare 把源码树准备成树外模块的模块头，Image 带上内建驱动的 ACPI 适配；
++        # 编出来的镜像沿用发行版头文件包定下的版本串，替换掉发行版内核的 /boot/Image
++        targets: [modules_prepare, qcom/sm8250-huawei-dby-w09.dtb, Image]
+         cache: true
+         outputs:
+           - {from: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dtb, to: dby-w09.dtb}
+@@ -74,6 +77,7 @@ inputs:
+           # 板级设备树与发行版自带的 dtb 同处，SimpleInit 按 compatible 选中；
+           # 落点末字是斜线，单个文件铺进目录而不是写成同名文件
+           tree:
++            - {from: arch/arm64/boot/Image, to: boot/Image}
+             - {from: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dtb,
+                to: boot/dtbs/qcom/}
+             - {from: firmware/novatek/NT36523_THP1300.bin, to: lib/firmware/novatek/}
+diff --git a/recipe/dby-w09/edk2/files/simpleinit.uefi.cfg b/recipe/dby-w09/edk2/files/simpleinit.uefi.cfg
+index 6f21c29..df24f2d 100644
+--- a/recipe/dby-w09/edk2/files/simpleinit.uefi.cfg
++++ b/recipe/dby-w09/edk2/files/simpleinit.uefi.cfg
+@@ -42,6 +42,21 @@ boot {
+                 skip_kernel_fdt_cmdline = true
+             }
+         }
++        // ACPI 启动路径：沿用同一份载荷，命令行追加 acpi=on，并把 UEFI 系统表与内存
++        // 映射交给内核，efi_init() 因此读到 EDK2 发布的 ACPI 表。
++        android-acpi {
++            mode = "linux"
++            desc = "Android 16 (ACPI)"
++            show = true
++            enabled = true
++            extra {
++                abootimg = "@esp:/aosp/boot.img"
++                dtb      = "@esp:/aosp/dby-w09.dtb"
++                skip_kernel_fdt_cmdline = true
++                add_uefi_runtime = true
++                cmdline = "acpi=on"
++            }
++        }
+         // 与 android 同源，只把 /memory 显式钉回板级 DTS 的三段。SimpleInit 的
+         // linux_boot_update_memory 会删掉 DTS 的 reg 再按「配置 → RamPartition 协议 →
+         // KernelFdt → UEFI 内存表」重建，配置项优先级最高。U-Boot 交给内核的是 DTS 自己
+@@ -96,6 +111,22 @@ boot {
+                 skip_kernel_fdt_cmdline = true
+             }
+         }
++        // ACPI 启动路径：内核经 FDT 拿到 UEFI 系统表与内存映射，ACPI 表由 EDK2 发布；
++        // 屏幕走固件配置表里的 screen_info，由 efifb 接管。
++        archlinux-acpi {
++            mode = "linux"
++            desc = "Arch Linux (ACPI)"
++            show = true
++            enabled = true
++            extra {
++                kernel   = "@archroot:/boot/Image"
++                initrd   = "@archroot:/boot/initramfs-linux.img"
++                dtb      = "@archroot:/boot/dtbs/qcom/sm8250-huawei-dby-w09.dtb"
++                cmdline  = "acpi=on console=tty0 loglevel=4 panic=10 clk_ignore_unused pd_ignore_unused root=PARTLABEL=archroot rw rootwait"
++                skip_kernel_fdt_cmdline = true
++                add_uefi_runtime = true
++            }
++        }
+         // Windows ARM64 的 WinPE：bootmgfw 由 esp 上的文件装载，失败时屏幕给出 bootmgr 的
+         // 状态码（0xc0000001 一类的数值），那是引导链的观测点。
+         // 注意：固件把主 Type-C 口切到了设备模式，XHCI 主机通道不工作，U 盘无法枚举
+diff --git a/recipe/dby-w09/edk2/patches/0017-Platform-Huawei-sm8250-acpi-dsdt.patch b/recipe/dby-w09/edk2/patches/0017-Platform-Huawei-sm8250-acpi-dsdt.patch
+index 445cba5..c4b0b6a 100644
+--- a/recipe/dby-w09/edk2/patches/0017-Platform-Huawei-sm8250-acpi-dsdt.patch
++++ b/recipe/dby-w09/edk2/patches/0017-Platform-Huawei-sm8250-acpi-dsdt.patch
+@@ -4,9 +4,9 @@ diff --git a/Platform/Huawei/sm8250/dby-w09.fdf.inc b/Platform/Huawei/sm8250/dby
+ @@ -28,8 +28,9 @@
+  
+ -// ACPI：只用 sm8250 的通用表，DSDT 留到 Stage 4
+-+// ACPI：DSDT 取上游 elish 那份 SM8250 小表，其余用 sm8250 的通用表
+++// ACPI：DSDT 取 dby-w09 自有表，其余用 sm8250 的通用表
+  FILE FREEFORM = 7E374E25-8E01-4FEE-87F2-390C23C606CD {
+-+  SECTION RAW = Platform/Xiaomi/sm8250/AcpiTables/elish/DSDT.aml
+++  SECTION RAW = Platform/Huawei/sm8250/AcpiTables/dby-w09/DSDT.aml
+    SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/Madt.aml
+    SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/Facp.aml
+    SECTION RAW = Silicon/Qualcomm/sm8250/AcpiTables/Gtdt.aml
+diff --git a/recipe/dby-w09/edk2/recipe.yaml b/recipe/dby-w09/edk2/recipe.yaml
+index 1441c5a..d7e26a3 100644
+--- a/recipe/dby-w09/edk2/recipe.yaml
++++ b/recipe/dby-w09/edk2/recipe.yaml
+@@ -47,6 +47,10 @@ inputs:
+         files:
+           - {from: xbl.img, to: vendor/xbl.img}
+           - {from: meta/dby-w09.dts, to: Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dts}
++          # 设备 ACPI 表源：构建脚本用 iasl 在源码树里编成 DSDT.aml，
++          # FDF 按补丁 0017 引用，与其他 sm8250 通用表一起装进 AcpiTables
++          - {from: acpi/Dsdt.asl,
++             to: Platform/Huawei/sm8250/AcpiTables/dby-w09/Dsdt.asl}
+           # SimpleInit 的静态配置由 FDF 打进固件卷，confd 按固定文件名从卷根加载
+           - {from: files/simpleinit.static.uefi.cfg,
+              to: Platform/Huawei/sm8250/dby-w09.simpleinit.static.uefi.cfg}
+diff --git a/recipe/dby-w09/woa/recipe.yaml b/recipe/dby-w09/woa/recipe.yaml
+index 9f30fee..5d19885 100644
+--- a/recipe/dby-w09/woa/recipe.yaml
++++ b/recipe/dby-w09/woa/recipe.yaml
+@@ -46,6 +46,9 @@ inputs:
+           - {from: xbl.img, to: vendor/xbl.img}
+           - {from: meta/dby-w09.dts,
+              to: Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dts}
++          # 设备 ACPI 表源与 edk2 配方共用同一份，构建脚本编成 DSDT.aml
++          - {from: ../edk2/acpi/Dsdt.asl,
++             to: Platform/Huawei/sm8250/AcpiTables/dby-w09/Dsdt.asl}
+           - {from: ../edk2/files/simpleinit.static.uefi.cfg,
+              to: Platform/Huawei/sm8250/dby-w09.simpleinit.static.uefi.cfg}
+           - {from: ../edk2/drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.c,
+diff --git a/tests/test_toolchain.py b/tests/test_toolchain.py
+index 380e5a4..9a3391a 100644
+--- a/tests/test_toolchain.py
++++ b/tests/test_toolchain.py
+@@ -137,6 +137,20 @@ def test_Rust_与_NDK_声明带入_cargo(tmp_path: Path) -> None:
+     assert {"rustc", "cargo", "cargo-ndk"} <= names(rust, ("prepare", "mix"))
+ 
+ 
++def test_edk2_构建脚本带入_iasl(tmp_path: Path) -> None:
++    """edk2 构建脚本把配方带进源码树的 ACPI 表源编成 AML，开烤前先核对 iasl。"""
++    ingredient = """    edk2:
++      version: "1.0"
++      build:
++        script: tools/host/qcom/edk2-build.sh
++        outputs:
++          - {from: out, to: out}
++"""
++    recipe = make_recipe(tmp_path, slices=FIT_SLICE, ingredient=ingredient)
++    assert "iasl" in names(recipe, ("prepare", "mix"))
++    assert "iasl" not in names(recipe, ("prepare",))
++
++
+ def test_缺件一次列全(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+     recipe = make_recipe(tmp_path, slices=CHOICE_SLICE, extra=CHOICE_ROOTFS)
+     monkeypatch.setitem(
+diff --git a/tools/host/qcom/edk2-build.sh b/tools/host/qcom/edk2-build.sh
+index 7d691d6..5104a7c 100755
+--- a/tools/host/qcom/edk2-build.sh
++++ b/tools/host/qcom/edk2-build.sh
+@@ -17,7 +17,8 @@
+ #   2. 按 --drop-depex 的清单删掉厂商 depex 里不属于本机的依赖，按 --add-depex 追加
+ #      厂商 depex 里缺的提供者，见 depex-drop.py；
+ #   3. 用 dtc 编译设备树，产物既作为 FV 里的 FdtBlob，也作为 boot image 的 dtb 段；
+-#   4. 把 efifs 原料铺成源码树里的 EfiFsPkg/，应用它随源码附带的 GRUB 补丁，按目标
++#   4. 用 iasl 把设备 ACPI 表源编成 AML，表由补丁 0017 引用；
++#   5. 把 efifs 原料铺成源码树里的 EfiFsPkg/，应用它随源码附带的 GRUB 补丁，按目标
+ #      架构建立 GRUB 的 cpu 头文件链接并拷入 config.h，f2fs 驱动因此随固件一起编出
+ #      （补丁 0036 把它接进 DSC 与 FDF）；
+ #   5. 调用 build.sh。SimpleInit 的内建 rootfs 留给它自己生成：rootfs_data.o 须用交叉 ld
+@@ -141,6 +142,16 @@ fi
+ log "编译设备树"
+ dtc -q -I dts -O dtb -o "$DTB" "$DTS"
+ 
++# ACPI 表源由配方摆在源码树的 AcpiTables/<设备>/，FDF 中的表名固定为 DSDT.aml
++ACPI_DIR=$TREE/Platform/$VENDOR_NAME/$SOC/AcpiTables/$DEVICE
++if [[ -f $ACPI_DIR/Dsdt.asl ]]; then
++	command -v iasl >/dev/null || die "缺少 iasl，安装 acpica"
++	log "编译设备 ACPI 表"
++	iasl -ve -I "$TREE/Silicon/Qualcomm/$SOC/AcpiTables" \
++		-p "$ACPI_DIR/DSDT" "$ACPI_DIR/Dsdt.asl"
++	[[ -f $ACPI_DIR/DSDT.aml ]] || die "缺少产物 $ACPI_DIR/DSDT.aml"
++fi
++
+ # EfiFs 的 f2fs 驱动：源码来自 efifs 原料，铺成源码树里的 EfiFsPkg/ 之后由
+ # EfiFsPkg/EfiFsPkg/F2fs.inf 参与本平台的构建。目录名不能改：EfiFsPkg.dec 的
+ # [Includes] 按自身目录解析 grub 头文件路径

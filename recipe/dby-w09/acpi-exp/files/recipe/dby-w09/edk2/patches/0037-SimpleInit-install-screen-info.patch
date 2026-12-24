@@ -1,0 +1,101 @@
+From: StrayLoaf <strayloaf@localhost>
+Subject: [PATCH] SimpleInit: install Linux screen info config table
+
+Linux 以原生 arm64 启动协议装载时不经过 UEFI stub，内核因此拿不到 EFI 显卡的
+screen_info，ACPI 模式下的 fbdev/simpledrm 也就没有设备可绑定。移交内核之前按
+UEFI GOP 填充 64 字节的 screen_info，并用 LINUX_EFI_SCREEN_INFO_TABLE_GUID 装入
+配置表；内核在 efi_init() 从系统表里读出它，与经 EFI stub 启动时的结果一致。
+
+Signed-off-by: StrayLoaf <strayloaf@localhost>
+---
+diff --git a/GPLDrivers/Library/SimpleInit/src/linux-boot/uefi.c b/GPLDrivers/Library/SimpleInit/src/linux-boot/uefi.c
+--- a/GPLDrivers/Library/SimpleInit/src/linux-boot/uefi.c
++++ b/GPLDrivers/Library/SimpleInit/src/linux-boot/uefi.c
+@@ -14,12 +14,79 @@
+ #include<Library/MemoryAllocationLib.h>
+ #include<Library/UefiBootServicesTableLib.h>
+ #include<Protocol/LoadedImage.h>
++#include<Protocol/GraphicsOutput.h>
+ #include<comp_libfdt.h>
+ #include"confd.h"
+ #include"logger.h"
+ #include"internal.h"
+ #define TAG "linux-uefi"
+ 
++/* 内核 screen_info 的 64 字节线上格式，见 include/uapi/linux/screen_info.h */
++typedef struct __attribute__((packed)){
++	UINT8 orig_x,orig_y;
++	UINT16 ext_mem_k,orig_video_page;
++	UINT8 orig_video_mode,orig_video_cols,flags,unused2;
++	UINT16 orig_video_ega_bx,unused3;
++	UINT8 orig_video_lines,orig_video_isVGA;
++	UINT16 orig_video_points;
++	UINT16 lfb_width,lfb_height,lfb_depth;
++	UINT32 lfb_base,lfb_size;
++	UINT16 cl_magic,cl_offset,lfb_linelength;
++	UINT8 red_size,red_pos,green_size,green_pos;
++	UINT8 blue_size,blue_pos,rsvd_size,rsvd_pos;
++	UINT16 vesapm_seg,vesapm_off,pages,vesa_attributes;
++	UINT32 capabilities,ext_lfb_base;
++	UINT8 reserved[2];
++}LINUX_SCREEN_INFO;
++
++static void screen_info_find_bits(UINT32 mask,UINT8*pos,UINT8*size){
++	if(!mask){*pos=*size=0;return;}
++	*pos=(UINT8)__builtin_ctz(mask);
++	*size=(UINT8)(32-__builtin_clz(mask)-*pos);
++}
++
++static void install_screen_info(VOID){
++	EFI_GRAPHICS_OUTPUT_PROTOCOL*gop=NULL;
++	EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE*mode;
++	EFI_GRAPHICS_OUTPUT_MODE_INFORMATION*info;
++	LINUX_SCREEN_INFO*si=NULL;
++	EFI_GUID guid={0xe03fc20a,0x85dc,0x406e,{0xb9,0x0e,0x4a,0xb5,0x02,0x37,0x1d,0x95}};
++	if(EFI_ERROR(gBS->LocateProtocol(&gEfiGraphicsOutputProtocolGuid,NULL,(VOID**)&gop))||!gop)return;
++	if(!gop->Mode||!gop->Mode->Info)return;
++	mode=gop->Mode;info=mode->Info;
++	if(info->PixelFormat==PixelBltOnly)return;
++	if(EFI_ERROR(gBS->AllocatePool(EfiACPIReclaimMemory,sizeof(*si),(VOID**)&si))||!si)return;
++	ZeroMem(si,sizeof(*si));
++	si->orig_video_isVGA=0x70;
++	si->lfb_width=(UINT16)info->HorizontalResolution;
++	si->lfb_height=(UINT16)info->VerticalResolution;
++	si->lfb_base=(UINT32)mode->FrameBufferBase;
++	si->ext_lfb_base=(UINT32)(mode->FrameBufferBase>>32);
++	if(si->ext_lfb_base)si->capabilities|=1U<<1;
++	si->pages=1;
++	if(info->PixelFormat==PixelBitMask){
++		screen_info_find_bits(info->PixelInformation.RedMask,&si->red_pos,&si->red_size);
++		screen_info_find_bits(info->PixelInformation.GreenMask,&si->green_pos,&si->green_size);
++		screen_info_find_bits(info->PixelInformation.BlueMask,&si->blue_pos,&si->blue_size);
++		screen_info_find_bits(info->PixelInformation.ReservedMask,&si->rsvd_pos,&si->rsvd_size);
++		si->lfb_depth=si->red_size+si->green_size+si->blue_size+si->rsvd_size;
++		si->lfb_linelength=(UINT16)((info->PixelsPerScanLine*si->lfb_depth)/8);
++	}else{
++		if(info->PixelFormat==PixelRedGreenBlueReserved8BitPerColor){
++			si->red_pos=0;si->blue_pos=16;
++		}else{
++			si->blue_pos=0;si->red_pos=16;
++		}
++		si->green_pos=8;si->rsvd_pos=24;
++		si->red_size=si->green_size=si->blue_size=si->rsvd_size=8;
++		si->lfb_depth=32;
++		si->lfb_linelength=(UINT16)(info->PixelsPerScanLine*4);
++	}
++	si->lfb_size=si->lfb_linelength*si->lfb_height;
++	si->capabilities|=1;
++	gBS->InstallConfigurationTable(&guid,si);
++}
++
+ int boot_linux_uefi(linux_boot*boot){
+ 	EFI_STATUS st;
+ 	EFI_HANDLE ih;
+@@ -104,6 +171,7 @@ int linux_boot_update_uefi(linux_boot*lb){
+ 		fdt_strerror(r)
+ 	);
+ 	off=r;
++	install_screen_info();
+         st=gBS->AllocatePool(EfiLoaderData,64,&rsv);
+         if(!EFI_ERROR(st)){
+ 		ZeroMem(rsv,64);

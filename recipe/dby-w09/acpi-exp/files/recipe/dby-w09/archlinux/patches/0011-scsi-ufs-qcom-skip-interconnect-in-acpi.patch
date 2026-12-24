@@ -1,0 +1,19 @@
+从 ACPI 启动时跳过 UFS 的互联带宽初始化
+
+UFS 的 interconnect、寄存器与电源由固件在移交前配置完毕，ACPI 设备节点没有
+interconnect 描述，devm_of_icc_get() 在 of_node 为空时返回 -ENODEV，probe 因此
+停在 ufs_qcom_icc_init()。带 ACPI companion 的设备直接沿用固件的配置。
+
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -1534,6 +1534,10 @@ static int ufs_qcom_icc_init(struct ufs_qcom_host *host)
+ 	struct device *dev = host->hba->dev;
+ 	int ret;
+ 
++	/* ACPI 启动时固件保留互联带宽，没有设备树的 interconnect 描述 */
++	if (has_acpi_companion(dev))
++		return 0;
++
+ 	host->icc_ddr = devm_of_icc_get(dev, "ufs-ddr");
+ 	if (IS_ERR(host->icc_ddr))
+ 		return dev_err_probe(dev, PTR_ERR(host->icc_ddr),
