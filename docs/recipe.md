@@ -1,6 +1,6 @@
 # 配方
 
-更新时间：2026-12-15 09:54 +08:00
+更新时间：2026-12-24 18:48 +08:00
 
 一份配方对应「一台设备上的一个系统」，文件位于 `recipe/<设备>/<系统>/recipe.yaml`，全名写作
 `<设备>/<系统>`。同一设备可以并存多份系统配方，设备代号单独保留，pantry 等设备级材料据此
@@ -14,18 +14,82 @@
 | `device` | 设备代号，须为单一路径分量 |
 | `system` | 系统名，须为单一路径分量 |
 | `description` | 一句话说明 |
+| `stages` | 阶段范围，取四阶段的非空前缀，缺省全部四阶段；基座配方写 `[prepare, mix]` 以跳过 `bake` 与 `pack` |
+| `modules` | 从依赖配方导入模块的列表或映射；项可写 `<设备>/<系统>[/<模块根>]`，或写 `{<设备>/<系统>[/<模块根>]: [模块@代际...]}` 只导入列出的模块，配方全名须同时写进 `depends`；内核模块基座经模块根选择 `ACK/` 或 `Linux/` |
+| `depends` | 依赖配方列表；`@artifacts:<配方>@` 引用的配方先自动烘烤，esp 表按它查找共享表 |
+| `profiles` | 构建 profile 映射，每项含 `env` 与 `fragments`；缺省 `dev`，由 `gloves bake --profile` 选择 |
 
 必填段为 `hardware`、`inputs`、`slices`；`rootfs`、`stamp`、`serve`、`taste`、`vendor`、
 `ramdisk`、`esp`、`depends` 按需出现，其中 `depends` 见 [esp 与 depends](#esp-与-depends)。
-共享材料放在某个系统配方目录下的 `shared/`，例如 `recipe/<设备>/aosp16/shared/`。每个配方显式写出
-共享目录的位置（同目录内写 `shared/...`，跨配方写 `../aosp16/shared/...`），解析规则沿用统一
-写法，共享材料通过显式位置引用。
+`stages` 缺省为 `[prepare, mix, bake, pack]`；声明 `slices` 时须包含 `bake` 与 `pack`，
+省略 `bake` 与 `pack` 时不得声明 `slices`。配方声明止于 `mix` 时，`gloves bake` 给出警告、
+执行完 `mix` 后正常退出。
+配方目录直接存放自身材料：`patches/`、`dts/`、`fragments/`、`include/`、`lists/`、
+`boot/` 与 `selinux/` 等按用途命名；单元源码与伴随材料收在模块根下，内核基座配方用
+`modules/<id>/`，共享内核模块基座在同设备 `StaryLoaf-KernelModule/ACK/<id>/` 与
+`StaryLoaf-KernelModule/Linux/<id>/`，通用硬件接口基座在同设备 `StaryLoaf-HAL/hal/<id>/`，
+系统配方在配方根下保留 `service/<id>/`（面向用户）。配方显式写出引用路径，跨配方引用写
+`../<系统>/<目录>/...`。
+
+## 模块目录
+
+配方模块根下的 `<id>/module.yaml` 把单元的源码、构建声明与 `vendor` 伴随材料收在
+一处。模块根按配方用途决定：`modules/` 存放自编树外内核模块，`ACK/` 与 `Linux/` 存放
+共享内核模块基座按内核系列分开的单元，`hal/` 存放通用硬件接口基座，`service/` 存放
+系统侧应用与覆盖包。内核模块根与 `hal/`、`service/` 之间不得混用，`modules/` 也只能单独
+出现；混用时在静态校验阶段终止。内核模块基座的 `module.yaml` 并入消费配方的
+`inputs.ingredient` 后，由消费配方针对自身内核构建树编译；其余模块从依赖配方导入时只提供
+伴随文件与外部产物根。`module.yaml` 同时成为 `inputs.ingredient` 中名为 `<id>` 的角色，
+`vendor` 段的清单、文件、符号链接与 SELinux 片段并入配方的 `vendor` 段。配方正文无需
+重复声明该单元的构建块与 vendor 条目。
+
+模块目录固定为 `module.yaml`、`src/`、可选的 `files/`、`selinux/` 与 `vendor.list`。
+`files/` 下的文件按模块便于维护的名字存放，进入镜像后的设备路径由 `module.yaml` 中
+`vendor.files` 每项的 `to` 字段给出；`vendor.lists` 只声明来自构建产物根的路径。
+
+`module.yaml` 字段：
+
+| 字段 | 含义 |
+|:--|:--|
+| `schema` | 格式版本，当前为 `1` |
+| `name` | 模块标识，须与目录名一致，可直接用作原料角色与目录名 |
+| `version` | 模块版本，须写成字符串，同时充当原料版本 |
+| `kind` | 单元类别：`hal`、`app`、`overlay`、`kernel`、`files` |
+| `description` | 一句话说明 |
+| `depends` | 依赖的模块标识列表；合并顺序按依赖优先 |
+| `load_order` | 同层加载顺序的整数，缺省 `0`，较小的排在前面 |
+| `interfaces` | 接口约束列表，每项 `{kind, name, version}`；`kind` 取 `aidl`、`hidl`、`kmi` |
+| `firmware` | 固件路径列表 |
+| `source`、`path`、`prebuilt`、`build` | 与 `inputs.ingredient` 同名字段，`path` 相对模块目录 |
+| `generations` | 代际列表，每项为系统 SDK 版本字符串；声明后导出 `<id>@<代际>` 模块 |
+| `vendor` | 伴随材料，字段见下 |
+
+模块声明 `generations` 后，同一份 `src/`、`files/`、`selinux/` 与 `vendor.list` 由各代际共享，模块名记为 `<id>@<代际>`。代际差异放在 `gen/<代际>/`：`module.yaml` 写覆盖字段，按映射递归合并，列表与标量整项替换；同名文件优先从变体目录解析，缺项回落到单元根。`prebuilt` 字符串里的 `{generation}` 替换为当前代际。系统配方在 `modules` 的映射项中显式列出启用的模块；省略 `@` 时按 `hardware.sdk` 匹配同名代际，单一候选直接选用，多候选且无匹配时终止。
+
+`vendor` 可由四部分组成：
+
+- `lists`：相对模块目录的清单路径，或 `{list, roots}`；清单沿用 `vendor.lists` 的「路径 标签 [来源根]」格式。
+- `files`：与 `vendor.files` 同形的 `{from, to, label}`，`from` 相对模块目录，`to` 给出设备路径。
+- `links`：与 `vendor.links` 同形的 `{to, target, label}`。
+- `selinux`：`sepolicy` 与 `file_contexts` 两份相对路径；构建阶段用配方 `pantry` 的
+  `vendor-policy.py --vendor-modules <模块根>` 合并各模块的 `selinux/vendor_sepolicy.cil`，
+  该选项可重复，硬件接口基座与系统配方的 `service/` 分别传入，同名模块以后给出的目录为准；`file_contexts` 由模块自动追加到
+  `etc/selinux/vendor_file_contexts`。
+
+合并时为模块登记两处来源根：`<id>-root` 指向 `@artifacts/<id>`，从依赖配方导入的模块指向
+`@artifacts:<配方>@/<id>`，`--hal prebuilt` 下改由模块的 `prebuilt` 定位预制目录；存在
+`files/` 时 `<id>-files` 指向该目录。`vendor.lists` 的缺省来源根依次为这两个。`vendor.files`
+的条目可写入 `append: true`，由第一个条目建立目标文件，后续片段依次合并到同一路径。
+没有 `vendor` 段也没有 `slices` 的基座配方（如 `dby-w09/ACK-6.18-Loaf`、
+`dby-w09/StaryLoaf-HAL` 与 `dby-w09/StaryLoaf-KernelModule`）只导出原料角色，不组装自己的
+vendor 树。
 
 ## hardware
 
 | 字段 | 含义 |
 |:--|:--|
 | `soc` | 平台代号 |
+| `sdk` | 系统 SDK 版本，供代际模块裸名回落匹配 |
 | `kernel_flavor` | `mainline`、`gki` 或 `vendor` |
 | `libc` | `glibc` 或 `bionic` |
 | `bootloader` | 引导链标识 |
@@ -74,6 +138,8 @@
 | `patches` | 补丁文件、通配符或目录，按声明顺序应用 |
 | `submodules` | `git` 来源的子模组；为真时递归检出，见 [cli.md](cli.md#fetch) |
 | `prebuilt` | 预制产物来源，与 `build` 并存时由 `--hal` 选择 |
+| `release`、`commit` | `prebuilt` 发布的追溯标识，随配方与 crumb 记录 |
+| `artifacts` | `prebuilt` 下载清单 `{文件名: sha256}`，配合 `url` 由 `fetch` 逐项下载校验；`kernel-headers.tar.gz` 解包到 `headers/`，`system_dlkm_staging_archive.tar.gz` 解包到 `system_dlkm/` |
 | `build` | 编译方式，见下 |
 
 `build` 段字段：
@@ -86,24 +152,38 @@
 | `fragments` | Kconfig 片段，在 `defconfig` 之后合并，随后执行 `olddefconfig` |
 | `targets` | 随后执行的目标 |
 | `modules` | `{list: <清单>}`：按 `modules.dep` 求依赖闭包，平铺成 `lib/modules/<版本>` |
-| `kmi` | GKI 符号表列表，构建后核对导出面 |
+| `kmi` | GKI 符号表列表，构建后核对导出面；若构建树有 `kmi.exports`，其符号名一并计入可用导出 |
+| `requires` | 参与本单元指纹的其它原料角色列表，脚本读取别的原料 prepare 产物时声明 |
 | `cache` | `true` 时这一单元的编译使用共享 ccache（`cache/`），缺省关闭 |
 | `outputs` | 从源码树解出的产物，每项 `{from, to, gzip}`；`to` 省略时沿用来源文件名 |
 | `install` | 装进 rootfs 的内容：`modules` 为真时执行 `modules_install`；`tree` 的每项给出 `{from, to}`，来源是目录时整棵铺开，是文件时按 `to` 落位：末字是斜线时铺进该目录并保留原名，否则整条当作落点位置 |
 | `make` | 替代的构建命令，缺省为 `make` |
 | `script` | 构建脚本，按配方目录、仓库根的顺序解析 |
+| `signing_key` | 内核模块签名密钥，写作 `pantry:<相对路径>`，指向设备 pantry 目录内的私钥与同名 `.x509` 证书 |
 | `args` | 传给 `build.script` 的参数列表 |
 | `soong` | 在 AOSP 树里编译：`stage`、`sources`、`files`、`modules`（每项 `{name, to}`）、`prepare`、`tree`，见 [oven.md](oven.md) |
 | `apk` | 框架配置覆盖包：`to`（缺省 `overlay/<角色>.apk`）、`files`（每项 `{from, to}` 附加文件）、`android_jar`、`key`、`cert`（后三项相对 AOSP 树，缺省采用平台测试密钥与 SDK 36 的 `android.jar`） |
 | `dkms` | 树外模块：`{kernel: <原料角色>, patches: [<位置>]}`，见下 |
+| `kbuild` | Android 树外模块：`{kernel: <原料角色>, modules: [<模块名>], extra: [<角色>]}`，见下 |
 
-`build.soong`、`build.apk`、`build.script` 与 `build.dkms` 是四种构建后端，一个单元只能选用其中
-一种。`build.script` 另外排斥 make 系字段（`defconfig`、`fragments`、`targets`、`modules`、
-`make`）：脚本自己完成配置、编译与安装，`outputs` 照常收集产物。脚本内容计入单元与阶段指纹，
+`profiles` 定义可选择的构建档：`env` 覆盖 `crumb.kernel_env()` 的缺省构建者与主机，`fragments`
+列出该档合并的 Kconfig 片段，片段文件经 `build.files` 或 mix 自动铺入构建目录。mix 把 profile
+名称、解析后的环境与片段内容纳入阶段及单元指纹，并把 profile、构建身份与签名证书指纹写入 crumb；
+`gloves bake --profile <name>` 选择档位，缺省为 `dev`，配方未声明 `profiles` 时只接受 `dev`。
+
+`build.signing_key` 只接受 `pantry:` 前缀，解析后须位于设备 pantry 目录内并带配套 `.x509` 证书；
+私钥权限须在 `0600` 以内，所在目录权限须为 `0700`，否则在开烤前终止。构建环境把私钥与证书位置、
+profile 与选中片段列表传给脚本和 kbuild 单元；树外 kbuild 单元继承内核单元的密钥声明，在编译
+后逐份签名并核对 `~Module signature appended~` 标记、vermagic 与签名证书。
+
+`build.soong`、`build.apk`、`build.script`、`build.dkms` 与 `build.kbuild` 是五种构建后端，
+一个单元只能选用其中一种。`build.script` 另外排斥 make 系字段（`defconfig`、`fragments`、`targets` 与 `make`）：脚本自己完成配置、编译与安装，`modules` 仍可按清单从脚本产出的源码树收集模块，`outputs` 照常收集产物。脚本内容计入单元与阶段指纹，
 改一行脚本即重做 mix。脚本运行时，调用方的环境继续可见（`cargo`、`rustup` 与 NDK 靠 `HOME`、
 `CARGO_HOME`、`ANDROID_NDK_HOME` 定位各自的组件），配方 `env` 里定下的值与 `mix` 注入的可复现
 变量覆盖调用方那一份。EDK2 固件使用这条途径，脚本为 `tools/host/qcom/edk2-build.sh`；
-Skyward 的脚本为 `recipe/dby-w09/skyward/build.sh`。
+Skyward 的脚本为 `recipe/dby-w09/skyward/build.sh`；GKI 预编译内核的混合构建脚本为
+`tools/host/qcom/gki-mixed-build.sh`，该脚本把官方 system_dlkm 的导出符号与 CRC 并入混合
+构建输入，并收集官方模块替换同名本地产物。
 
 `build.dkms` 交叉编译树外模块：发行方内核保持预编译，板级差异落在七个树外包与一棵设备树。
 包目录（`source: local` 的 `path`）固定提供 `dkms.conf`（包名、版本与模块清单）与 `Makefile`
@@ -137,6 +217,19 @@ git apply 的 pathspec 应用，树外构建中排除 `*.yaml`、`**/Kconfig` �
 | `kernel` | 提供模块头与驱动源码的内核原料角色，须是已声明的另一条原料 |
 | `patches` | 叠在获取的源码上的板级补丁，位置相对配方目录，接受通配符；内容计入单元指纹 |
 
+`build.kbuild` 编译 Android 侧树外模块：模块目录 `src/` 里放 kbuild `Makefile` 与源码，
+编译对同一配方里的内核构建树执行 `make -C <内核构建树> M=<模块树> modules`，复用该树的
+`Module.symvers`。`modules` 列出期望产出的 `.ko` 名（不含扩展名），缺项时终止；省略时
+收集全部 `.ko`。`extra` 引用其他 kbuild 角色的 `Module.symvers`，供给跨模块导出符号。
+每个单元的产物落在 `mix/artifacts/<角色>/modules/`，同一配方的全部 kbuild 单元再由 mix
+汇总到 `mix/artifacts/dlkm/modules/lib/modules/<版本>/`，生成 `depmod` 索引与 `modules.load`，
+供下游配方的 `vendor_dlkm` 切片使用。
+
+kbuild 单元的产物按内核版本与单元输入指纹缓存到
+`pantry/<设备>/kernel-module/<内核版本>/<指纹>/<角色>/`，同版本、同输入指纹的后续编译直接
+复用该预制目录；切换内核代际、改模块源码、内核配置或签名密钥都会换用新的缓存目录。缓存
+元数据记录模块清单与目录内容指纹，命中时先核对目录内容再铺进 `mix/artifacts/<角色>/modules/`。
+
 内核补丁目录里的 `series` 是清单：每行一个补丁文件名，行尾用 `# kind:` 标注这条补丁与内核源码的
 耦合层次，取值为 `dt`、`new-driver`、`driver-patch`、`core`、`diag`，多重性质用 `+` 连接。
 `just kinds` 按层次计数，`just kinds --profile release` 在诊断补丁仍然留在目录里时终止。判定依据
@@ -144,11 +237,7 @@ git apply 的 pathspec 应用，树外构建中排除 `*.yaml`、`**/Kconfig` �
 
 ### pantry
 
-`inputs.pantry` 列出要由 `gloves fetch` 抽取的二进制材料，条目按声明顺序处理。pantry 的产物按
-`pantry/<设备>/<id>` 存放，而 pantry 是设备级的：同一台设备的多套系统配方共用一份。同一个 `id`
-在两份配方里指代相异内容时，后执行 `gloves fetch` 的一方覆盖产物与步骤记录，另一方之后的
-`gloves bake` 会在指纹核对处终止。含义相异的材料宜各选用一个 `id`，产物进镜像时的文件名由
-`target` 或构建段的 `to` 另行决定。
+`inputs.pantry` 列出要由 `gloves fetch` 抽取的二进制材料，条目按声明顺序处理。pantry 按材料类别分层：手工来源放在 `raw/`，派生材料按 `firmware/`、`gsi/`、`hal/`、`selinux/`、`config/`、`ramdisk/`、`packages/`、`emulator/` 与 `kernel-module/` 归位；各系统私有材料嵌在对应类别下的 `<系统>/` 子目录。配方用显式 `target` 指定输出位置，`pantry/<设备>/<id>` 只作缺省位置。步骤指纹按系统存放在 `pantry/<设备>/.state/<系统>/<id>.json`，同设备多套配方共用 pantry 时同 id 条目互不覆盖。
 
 条目字段：
 
@@ -189,7 +278,7 @@ git apply 的 pathspec 应用，树外构建中排除 `*.yaml`、`**/Kconfig` �
 | `bootimg` | Android boot 镜像 | `member` 可选；省略时输出 ramdisk 供后续 `extract` 使用 |
 | `command` | 任意文件 | `run`（argv 列表）、`args`；占位符 `{in}`、`{out}`、`{aux:<材料 id>}` |
 
-成品的跳过判定按 `pantry/<设备>/.state/<id>.json` 的步骤指纹进行，`prepare` 开烤前同样核对这份
+成品的跳过判定按 `pantry/<设备>/.state/<系统>/<id>.json` 的步骤指纹进行，`prepare` 开烤前同样核对这份
 记录；记录缺失或引用内容相异时提示先执行 `gloves fetch`。
 
 ### 占位值
@@ -257,7 +346,8 @@ inputs:
 `@ramdisk:lz4`）指 bake 合成的归档，`@ingredient:<角色>[/<成员>]` 指原料目录，
 `@slice:<名>` 指前面已产出的 payload，`@artifacts:<设备>/<系统>@` 指另一份配方 mix 阶段的
 产物目录。最后一种让一份载荷复用另一份配方编出来的内核一类产物，被引用的配方须写进
-`depends`，归属只在一处声明；产物缺失时报出对方该先执行哪一段。单文件来源的 `file:` 先在
+`depends`，归属只在一处声明；bake 先自动执行依赖配方的阶段（无 `slices` 时止于 `mix`），
+依赖的输入指纹未变时沿用已有产物。单文件来源的 `file:` 先在
 `pantry/<设备>/` 查找，其次按仓库根查找；目录来源可以写 `@rootfs`、`file:` 或 `dir:`，其余
 写法按配方目录解析。
 
@@ -295,7 +385,7 @@ inputs:
 | `dtb` | 设备树文件或映射列表，按声明顺序拼成一整块写入 dtb 段 |
 | `ramdisk` | vendor ramdisk 归档；目录来源须先写进 `ramdisk` 段再引用 |
 | `vendor_cmdline` | vendor 命令行文本 |
-| `vendor_bootconfig` | bootconfig 文件或文件列表，按顺序拼接写入 bootconfig 段 |
+| `vendor_bootconfig` | bootconfig 文件或文件列表，按顺序拼接并去掉 `#` 注释与空行后写入 bootconfig 段 |
 | `os_version`、`os_patch_level`、`pagesize` | 头部文本字段 |
 
 ### dtbo
@@ -415,10 +505,12 @@ ESP 里既有发行方准备的文件、又有本仓库刚打包的引导镜像�
 
 ## esp 与 depends
 
-一块 ESP 常常由多套系统共用：引导固件放启动配置，Android 放 `boot.img`，Windows 放
+`depends` 同时承担两件事：`@artifacts:<配方>@` 引用的配方在父配方进入 `mix` 前自动烘烤，
+输入指纹未变时沿用已有阶段产物；`esp` 表按它查找共享表文本。一块 ESP 常常由多套系统共用：
+引导固件放启动配置，Android 放 `boot.img`，Windows 放
 `/EFI/`。表的归属写在引导固件那一侧的配方目录（`esp.yaml`），其余配方只声明自己要写的
 条目，引用那份表。表的解析顺序：先看 `esp.table`；其次看 `depends` 里哪个配方带
-`esp.yaml`；最后看本配方目录下的 `esp.yaml`。
+`esp.yaml`；最后看本配方目录下的 `esp.yaml`。仅用于查找表的依赖不参与自动烘烤。
 
 ```yaml
 # recipe/<设备>/edk2/esp.yaml
@@ -439,7 +531,7 @@ owners:
 | `partition` | GPT 里的分区名，serve 按它求偏移与 LUN |
 | `volume` | 卷标，读回设备内容时核对（FAT 的 11 字节上限） |
 | `capacity` | 分区容量，须与设备上的分区长度一致且为 4096 的整数倍 |
-| `default_mode` | 条目缺省的写入方式，`replace` 或 `keep`，缺省 `replace` |
+| `default_mode` | 条目缺省的写入方式，`replace`、`keep` 或 `merge`，缺省 `replace` |
 | `owners` | 位置归属：`prefix` 以 `/` 结尾表示整个目录，否则是单个文件；匹配时选用最长的一条，同一前缀只能登记一次 |
 
 配方一侧：
@@ -456,11 +548,13 @@ esp:
 | `esp.table` | 表的落点，按配方目录再按仓库根解析；缺省时按 `depends` 或本配方目录查找 |
 | `esp.entries[].to` | 卷内的绝对文件位置，须落在 `owners` 登记的范围内，且归本系统 |
 | `esp.entries[].from` | 来源：`@slice:<名>` 引用本次 loaf 的切片，`pantry:<对象>` 读取 pantry 里的文件，其余按配方目录解析 |
-| `esp.entries[].mode` | `replace` 每次覆盖；`keep` 只在设备上缺这份文件时写入，缺省采用表的 `default_mode` |
+| `esp.entries[].mode` | `replace` 每次覆盖；`keep` 只在设备上缺这份文件时写入；`merge` 按 SimpleInit 配置结构合并，缺省采用表的 `default_mode` |
 
-`keep` 用于设备侧会自己改写的文件。`SimpleInit` 的运行时配置 `simpleinit.uefi.cfg` 就是
-这种：菜单与默认项保存在 esp 上，每次下发都覆盖会抹掉设备侧的调整，重置时用
-`gloves serve --replace`。
+`keep` 与 `merge` 都用于设备侧会自己改写的文件。`keep` 只在设备缺少该文件时写入；`merge`
+解析两边的花括号块与键值赋值，保留设备侧已有取值、注释与新增块，仅追加仓库文件中设备缺少
+的键路径，解析失败或标量与块冲突时终止并提示 `--replace`。`SimpleInit` 的运行时配置
+`simpleinit.uefi.cfg` 采用 `merge`：菜单与默认项保存在 esp 上，设备侧的调整跨轮保留，仓库
+新增菜单项自动补齐；`gloves serve --replace` 以仓库文件直接覆盖设备文件，用于重置。
 
 归属冲突在开写之前报出：两个系统登记同一个前缀、条目落在别人的前缀里、条目引用了未声明
 的切片、表里的容量与设备分区长度相异，四种情形都终止，设备上保持原状。
@@ -476,14 +570,14 @@ esp:
 | `mount` | 只能是 `/vendor`：基础标签来自 vendor 策略里的类型名 |
 | `roots` | 「名字: 目录」映射，来源可写 `pantry:<相对位置>`、`ingredient:<角色>`、`material:<键>`、`@artifacts/<角色>`、`@mix`、`@prepare` 或配方相对位置 |
 | `lists` | 每项 `{list, roots}`：清单每行「路径 标签 [来源根]」，末字符是 `/` 的条目按目录建出；`roots` 省略时按 `roots` 段的声明顺序查找 |
-| `files` | 每项 `{from, to, label}`：逐项铺一个文件 |
+| `files` | 每项 `{from, to, label}`：逐项铺一个文件；`append: true` 表示追加到同名目标 |
 | `trees` | 每项 `{from, to, label, list}`：铺一棵目录；`list` 给出相对位置清单时只提取其中几项（末字符 `/` 表示整目录）；`from` 写一组根时按同一目标合并，单文件采用第一个命中的根、目录采用并集 |
 | `globs` | 每项 `{from, pattern, to, label}`：按通配符提取目录里的几个文件，文件名保持原样 |
 | `links` | 每项 `{to, target, label}`：指向设备活动目录的符号链接 |
 
 `roots` 里的 `pantry:` 指向 `pantry/<设备>/` 下的位置；`@artifacts/<角色>` 指本轮 mix 的自编
-产物根，选 `prebuilt` 时换成该角色的预制目录；其余没有前缀的写法先按配方目录解析，再按
-`pantry/<设备>/` 解析。清单里的来源根按 `lists.roots` 给出的顺序选用第一个命中的文件，第三列
+产物根，选 `prebuilt` 时换成该角色的预制目录；`@artifacts:<配方>@/<角色>` 指依赖配方的产物根；
+其余没有前缀的写法先按配方目录解析，再按 `pantry/<设备>/` 解析。清单里的来源根按 `lists.roots` 给出的顺序选用第一个命中的文件，第三列
 写了名字时只在该根下查找。产出写入 `mix/vendor/`，三项内容的指纹写进 mix crumb 的 `vendor`
 字段，bake 仅凭这些值判定复用。
 
@@ -522,6 +616,17 @@ sudo 规则；`password` 项的 `account: user` 指向这个新用户。
 Linux 侧运行仓库里的发行版内核，`packages` 里同时写 `linux-aarch64` 与
 `linux-aarch64-headers`：前者提供设备上的内核与 initramfs，后者定下树外包的模块头。
 `mix` 在铺树外包之前核对两边版本串，相异时终止并提示同步内核原料与头文件材料。
+
+## 内核模块签名
+
+内核配方通过 `inputs.ingredient.<角色>.build.signing_key` 指定模块签名密钥，例如
+`dby-w09/ACK-6.18-Loaf` 的 `pantry:keys/cowave-fall/kernel-signing.pem`。配方目录只保存
+引用，密钥与同名 `.x509` 证书位于 `pantry/<设备>/keys/cowave-fall/`，目录权限 `0700`，
+私钥权限 `0600`，证书可由 `openssl x509 -in <证书> -noout -subject` 查看。密钥正文不进入配方、
+日志、crumb 或 loaf 记录；crumb 记录私钥与证书的 SHA256 摘要，作为 mix 与 kbuild 单元的
+指纹输入。签名构建参数包含 `CONFIG_MODULE_SIG=y`、`CONFIG_MODULE_SIG_ALL=y`、
+`CONFIG_MODULE_SIG_FORCE=y`、`CONFIG_MODULE_SIG_HASH="sha256"`、`CONFIG_MODULE_SIG_KEY`
+与空的保护名单。
 
 ## stamp
 
@@ -574,13 +679,14 @@ serve:
 | `boot` | `boot: <切片名或固件文件>`、`addr`（FIT 读入点，必填）、`staging`（物理暂存分区，必填）、`staging_size`（可选）、`cmdline`、`bootconfig`（至少一项）、`env_part` 与 `env_size`（成对出现）、`block_size`（缺省 4096）、`chunk_blocks`（缺省 8192） |
 
 `sync` 是 ESP 的差异写，参数写表里的分区名（例如 `{sync: esp}`）。它读回设备上的整块 FAT32，
-用 `mcopy` 把本配方的条目写进读回的副本，逐 4 KiB 比较之后只回写变更段，每段写完即回读比对。
+把本配方条目与表所在配方显式登记的条目（例如 edk2 的 `/simpleinit.uefi.cfg`）用 `mcopy`
+写进读回的副本，逐 4 KiB 比较之后只回写变更段，每段写完即回读比对。
 写序为数据区、FAT、引导扇区：掉电时 FAT 仅指向已经写入的内容，最坏结果是本系统的文件内容
 不完整，下一次 `sync` 按差异补齐；其他系统的文件保持原样。变更段超过 32 段或写入量超过分区
 的七成时改为整片写入，那一次的字节与逐段写相同。读回的分区无法识别为 FAT32 时终止并提示用
 `gloves serve <loaf> --init-esp` 建立整片分区；卷标与表里的 `volume` 不符时终止并提示核对设备上
-的同一份分区表。`--init-esp` 抹掉整块分区重建 FAT32；`--replace` 让 `keep` 条目覆盖设备上已有
-的文件。
+的同一份分区表。`--init-esp` 抹掉整块分区重建 FAT32；`--replace` 以来源文件直接覆盖 `keep`
+与 `merge` 条目在设备上的同名文件。
 
 `flash` 与 `boot` 的来源按名称依次查找：先查本次 loaf 里的切片名，未命中时按配方目录、再按
 `pantry/<设备>/` 解析成固件文件。原厂分区镜像（例如 ABL 做 AVB 校验的 `ramdisk`）因此可以

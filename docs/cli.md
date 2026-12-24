@@ -1,6 +1,6 @@
 # 命令行
 
-更新时间：2026-12-15 09:56 +08:00
+更新时间：2026-12-24 18:48 +08:00
 
 ```
 gloves <operation> [...options]
@@ -29,8 +29,13 @@ gloves fetch <recipe> [--force] [--allow-unpinned] [--material <key=path>]...
 条目照常同步，`vendor` 段改为从配方 `prebuilt` 指向的目录导入产物。两种途径都会先执行
 `oven.validate()`，预制目录缺失时当场终止。
 
+`source: prebuilt` 同时声明 `url` 与 `artifacts` 时，`fetch` 按清单逐项下载到
+`ingredient/.cache/prebuilt/`，核对 SHA256 后写入 `ingredient/<角色>/<版本>/`；两份 GKI
+归档分别展开到 `headers/` 与 `system_dlkm/`。已有产物通过逐项核对后不再下载，`--force`
+重新展开。
+
 已有的 pantry 条目在跳过之前核对两项：配方声明的 `hash` 或 `tree`，以及上一轮记在
-`pantry/<设备>/.state/<id>.json` 的步骤指纹。指纹覆盖条目定义与它引用的内容，因此改掉
+`pantry/<设备>/.state/<系统>/<id>.json` 的步骤指纹。指纹覆盖条目定义与它引用的内容，因此改掉
 `op: command` 的 `run` 与 `args` 里指向的仓库文件后，下一轮 `fetch` 自动重建该条目。
 
 `source: local` 的原料留在配方目录里：`prepare` 从那里读取并在阶段目录展开副本，
@@ -38,7 +43,7 @@ gloves fetch <recipe> [--force] [--allow-unpinned] [--material <key=path>]...
 `mix` 的复用判定随之失效并重做，无须 `--force`。
 
 声明 `submodules: true` 的 `git` 来源在检出之后递归补齐子模组
-（`git submodule update --init --recursive --depth 1`），沿用外层仓库的低速中止判定与进度显示。
+（`git submodule update --init --recursive --depth 1`），沿用父仓库的低速中止判定与进度显示。
 判定先在本地做：`git submodule status` 里以 `-` 开头的行是尚未检出的项，全部就位时这一轮
 保持离线。中断过的树重新执行一次 `fetch` 即可补齐，已就位的部分照旧复用。
 
@@ -47,16 +52,23 @@ gloves fetch <recipe> [--force] [--allow-unpinned] [--material <key=path>]...
 ```
 gloves bake <recipe> [--resume] [-j <n>] [--stage <stage>] [--dry-run]
                      [--answer <key=value>]... [--passwords <file>]
-                     [--hal source|prebuilt] [--no-cache]
+                     [--hal source|prebuilt] [--no-cache] [--profile <name>]
 ```
 
-驱动 oven 执行完整的加工段。`--resume` 按阶段 crumb 复用输入未变的结果；`--stage` 只执行到
-`prepare`、`mix`、`bake` 或 `pack`；`--dry-run` 打印阶段检查点、每机占位值、切片计划、宿主
-依赖与磁盘空间估算后退出；`--answer` 预置交互项与每机占位值，`--passwords` 提供
-`账号:crypt哈希` 文件。
+驱动 oven 执行完整的加工段。`--resume` 按阶段 crumb 复用当前配方输入未变的结果；
+`@artifacts:<配方>@` 引用的依赖配方在进入 `mix` 前自动执行，阶段范围按依赖配方的 `stages`
+声明，基座配方写 `[prepare, mix]`；依赖阶段始终按自身 crumb 复用并沿用父配方的 profile、
+`--answer` 与 `--hal`；`--stage` 只执行到 `prepare`、`mix`、`bake` 或 `pack`，超出配方
+`stages` 声明的阶段给出警告并跳过，执行完 `mix` 后正常退出；`--dry-run` 打印阶段检查点、
+依赖配方、每机占位值、切片计划、宿主依赖与磁盘空间估算后退出；`--answer` 预置交互项与
+每机占位值，`--passwords` 提供 `账号:crypt哈希` 文件。
 
 `--no-cache` 让本轮停用配方声明的编译缓存，用于核对编译差异；开关与命中数照常写进 mix 的
 crumb。缓存本体在仓库根的 `cache/ccache/`，上限与压缩写在其中的 `ccache.conf`。
+
+`--profile` 选择配方 `profiles` 段声明的构建档，缺省为 `dev`；配方未声明 `profiles` 时只接受
+`dev`。profile 的环境变量与 Kconfig 片段参与阶段和单元指纹，选择结果与构建身份记录在 mix
+crumb。
 
 带上全局开关 `-v/--verbose`（位置在子命令之前，例如 `gloves -v bake dby-w09/aosp16`）时，
 开烤结束多打一张阶段度量表：每个阶段的用时、CPU 占用核数、内存峰值、进程树读写字节、IO 与
@@ -144,10 +156,12 @@ gloves serve 3f9a1c02 --channel fastboot --override 'fastboot.0.staging_size=128
 ```
 
 `--init-esp` 与 `--replace` 只作用于 `sync` 步骤。前者把 ESP 抹掉重建成 FAT32 再写入本配方
-的文件，用于这块分区还没有文件系统时；后者让 `esp` 条目里标了 `keep` 的项也覆盖设备上
-已有的同名文件。平时省略这两项：`sync` 读回设备上的 FAT32，只写本系统那几项，别的系统
-放进去的文件原样保留。读回的分区非 FAT32 时终止，并提示使用 `--init-esp`；卷标与 `esp`
-表声明的值不一致时同样终止，提示确认设备上装的是同一份分区表。
+的文件，用于这块分区还没有文件系统时；后者让 `esp` 条目里标了 `keep` 与 `merge` 的项直接以
+来源覆盖设备上已存在的同名文件。`sync` 同时写入表所在配方显式登记的条目（例如 edk2 的
+`/simpleinit.uefi.cfg`）以及本次配方的条目：`keep` 在设备已有同名文件时跳过，`merge` 按
+SimpleInit 配置结构保留设备侧取值并追加仓库新增的键路径。读回的分区非 FAT32 时终止，并提示
+使用 `--init-esp`；卷标与 `esp` 表声明的值存在差异时同样终止，提示确认设备上装的是同一份
+分区表。
 
 ## taste
 

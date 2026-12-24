@@ -1,6 +1,6 @@
 # 加工段
 
-更新时间：2026-12-15 10:08 +08:00
+更新时间：2026-12-23 19:02 +08:00
 
 `oven` 把 recipe、ingredient 与 pantry 变成 loaf。阶段固定为四个，串行执行：
 
@@ -13,7 +13,9 @@
 
 `mix/pacman/`、`mix/vendor/`、`mix/answers.json` 只在配方声明对应段时出现；`bake` 的
 `its/`、`edk2/`、`dtb/`、`bootconfig/`、`boot/` 随切片格式按需生成，`ramdisk/` 与
-`ramdisk.cpio*` 在配方声明 `ramdisk` 段时生成。
+`ramdisk.cpio*` 在配方声明 `ramdisk` 段时生成。配方用顶层 `stages` 声明阶段范围，缺省为
+四阶段；基座配方写 `[prepare, mix]`，请求 `bake` 与 `pack` 时给出警告并跳过这两段，`mix`
+结束后正常退出。
 
 ## crumb 与复用
 
@@ -21,12 +23,23 @@
 时带错误。`--resume` 按它判定能否复用：状态为 `ok` 且 `inputs_digest` 与本次一致时跳过该
 阶段，其余情况重做该阶段。复用只看 crumb 的记录，上一轮产物按原样沿用。
 
+`depends` 中被 `@artifacts:<配方>@` 引用的配方先于父配方执行：依赖按声明顺序深度优先展开，
+阶段范围按依赖配方的 `stages` 声明，基座配方写 `[prepare, mix]` 止于 `mix`。依赖阶段始终按自身
+crumb 与单元指纹判定复用，父配方带不带 `--resume` 都沿用已完成的结果；profile、`--answer`
+与 `--hal` 沿用父配方，产物、度量与明细写进依赖自己的阶段目录。`depends` 中仅供 esp 表读取
+的配方不进入这条链路。
+
 `prepare` 的输出按原料分开记指纹（`output.units`），`mix` 的阶段输入把每一条单元指纹都收
 进来，另在 `mix/units.json` 逐个单元记 `digest`、`artifacts`、`kmi`、`elapsed_s` 与本轮编译
 缓存命中数。两层判定的效果：改一个 HAL 的源码时阶段输入摘要随之变化，该单元重编，其余
 单元凭各自的单元指纹沿用 `artifacts/` 里的产物与增量构建树；改加工段实现时阶段摘要让
 `mix` 重做，已完成单元的单元指纹排除手套源码，产物仍在磁盘上时照旧复用。中途终止后
 `--resume` 接着使用已完成的单元。
+
+配方文本材料进入指纹前按消费方式归一化：YAML 配方卡、Kconfig 片段、设备树与 FIT 模板、
+C 头文件、逐行清单、命令行与 bootconfig 去掉注释、空行与格式差异，Kconfig 的
+`# CONFIG_X is not set` 行保留为配置值。脚本、补丁以及逐字节复制进镜像的文件保持原始
+字节摘要，注释与空白同样属于产物内容。
 
 目录的内容指纹逐个文件算 `xxh3-128`，结果的 `(路径, 字节数, mtime_ns)` 与摘要一起记进
 `cache/digest.sqlite3`：同一棵树第二次开烤省掉一遍读取。reflink 复制保留 mtime，
@@ -57,7 +70,7 @@
 只做逐文件探测的几条直调（例如 ext4 的 `debugfs` 查询）直接调用 `subprocess`，命令清单里
 没有它们。
 
-`prepare` 先按 `pantry/<设备>/.state/` 的步骤指纹核对 pantry 条目：记录缺失或引用内容已变
+`prepare` 先按 `pantry/<设备>/.state/<系统>/` 的步骤指纹核对 pantry 条目：记录缺失或引用内容已变
 时终止，并提示先执行 `gloves fetch`。`op: command` 的产物由脚本现生成，只改脚本读取的
 文件时产物内容照旧，阶段输入指纹无法反映这类改动，这道核对在开烤之前拦下旧产物。
 
@@ -76,7 +89,8 @@
 
 `mix` 按配方声明的 `build` 段执行：环境变量、铺入源码树的文件、`defconfig` 与 Kconfig 片段、
 构建目标、产物收集。内核命令行与 U-Boot 共用同一套流程；`modules` 把板级清单的依赖闭包
-平铺成 Android 的模块布局，`kmi` 在编译后核对 GKI 导出符号。
+平铺成 Android 的模块布局，`kmi` 在编译后核对 GKI 导出符号。预编译内核的 `kmi.exports`
+列出镜像外官方模块导出的符号名，`kmi` 核对时与 `Module.symvers` 的导出取并集。
 
 自编的 bionic HAL 经 `build.soong`，在 AOSP 树里按 soong 生成的 ninja 编；框架配置覆盖包经
 `build.apk`，由 aapt2、zipalign 与 apksigner 产出。两者皆接受 `--hal prebuilt`，此时跳过
@@ -84,7 +98,7 @@
 
 `--hal prebuilt` 采用的目录与 `mix/artifacts/<角色>` 同形，因此第一次在 AOSP 树里把自编单元
 编译成功之后，把 `out/oven/<设备>/<系统>/mix/artifacts/<角色>` 整棵复制到配方 `prebuilt`
-指向的位置（`pantry:hal/audio-hal` 即 `../StrayLoaf/pantry/<设备>/hal/audio-hal`），此后
+指向的位置（`pantry:hal/prebuilt/audio@36` 即 `../StrayLoaf/pantry/<设备>/hal/prebuilt/audio@36`），此后
 `--hal prebuilt` 由 pantry 组装 vendor，AOSP 树与 soong 的编译环节整段省略。复制按整棵目录
 进行：只补其中几个文件时，vendor 段的清单与根会同 pantry 目录里的实际内容错开。刷新之后
 执行一次 `gloves bake <配方> --hal prebuilt --dry-run`：这一步执行开烤前的静态校验，逐个
@@ -97,8 +111,12 @@
 `ANDROID_NDK_HOME` 定位各自的组件），日志写 `log/<单元>.log`。脚本以非零退出时终止并附日志
 尾部，`outputs` 与 `build.cache` 的用法与其他单元相同。脚本路径先按配方目录、再按仓库根
 解析，`tools/host/qcom/edk2-build.sh` 这类共用脚本按仓库根路径引用；
-`recipe/dby-w09/skyward/build.sh` 放在配方目录里，只服务那一份配方。脚本内容与
-`build.files` 的来源内容一起计入单元与阶段指纹，改一行脚本即重做 mix。
+`recipe/dby-w09/skyward/build.sh` 放在配方目录里，只服务那一份配方；预编译 GKI 内核的
+混合构建脚本 `tools/host/qcom/gki-mixed-build.sh` 在官方产物目录上生成模块构建树、板级模块与
+设备树，把官方 system_dlkm 的导出符号与 CRC 并入混合构建的符号输入，并收集官方模块替换
+同名本地产物。脚本内容、补丁与 `build.files` 的来源内容一起计入单元与阶段指纹：脚本与补丁按原始字节，
+文本材料按类型去掉注释与空行，`build.requires` 列出的其它原料 prepare 指纹同样计入，
+改一行脚本或有效内容即重做 mix。
 
 声明 `build.cache: true` 的 make 类单元使用 `cache/` 下的共享 ccache：`cache/ccache-bin/` 为
 伪装目录，编译器名指向 ccache，内核 Makefile 里固定指定的 `CC` 与 `HOSTCC` 保持原样。缓存
@@ -114,6 +132,24 @@ crumb 的 `cache` 字段。`--no-cache` 临时关闭，`gloves prune --cache` �
 里的包源码。rootfs 装完包之后，前者铺进 `/usr/lib/modules/<版本>/updates/dkms/`，后者铺进
 `/usr/src/<包名>-<版本>/`，两边都完成之后执行一次 `depmod`。两份的版本串一致才写入：
 rootfs 里的发行版内核与模块头不匹配时在这一步终止，提示同步内核原料与头文件包。
+
+树外内核模块经 `build.kbuild`：`mix` 对配方里的内核构建树执行
+`make -C <内核构建树> M=<模块树> modules`，复用该树准备的构建环境与 `Module.symvers`；
+`build.kbuild.extra` 列出的单元先编完，额外符号表经 `KBUILD_EXTRA_SYMBOLS` 传入。每个单元的
+`.ko` 落到 `artifacts/<角色>/modules/`，全部单元再由 `mix` 汇总到
+`artifacts/dlkm/modules/lib/modules/<版本>/`，运行 `depmod` 并写出按依赖排序的 `modules.load`。
+Android 配方把该目录作为 `vendor_dlkm` ext4 切片的来源，分区标签由配方给出的
+`file_contexts` 写进 ext4，设备侧由 `dlkm` 模块的 init 服务按清单加载。单元声明 `signing_key`
+或内核单元声明该密钥时，kbuild 在编译后用内核构建树的 `scripts/sign-file` 与证书签名每份
+`.ko`，核对签名标记、`modinfo` 的签名者与 vermagic；内核单元的 `build.modules` 从脚本产出的
+签名安装树收集模块与索引。profile 环境与片段经 mix 注入脚本和 kbuild 单元，并写入 mix crumb
+的 `build` 字段。
+
+kbuild 单元的产物按内核版本与单元输入指纹写入
+`pantry/<设备>/kernel-module/<内核版本>/<指纹>/<角色>/`；下次同版本与同输入指纹的单元直接从
+该预制目录铺进 `mix/artifacts/<角色>/modules/`，不再执行编译。缓存元数据 `meta.json` 记录
+模块清单与目录内容指纹，命中前逐项核对目录内容；内核版本、模块源码、内核配置或签名密钥
+变化时生成新的缓存目录。
 
 编译环境从内核单元的 `build.env` 继承，`ARCH` 与 `CROSS_COMPILE` 因此只在内核一处声明：
 这两项缺失时 kbuild 会改用宿主编译器与宿主头文件目录，直到编译阶段才以缺少
