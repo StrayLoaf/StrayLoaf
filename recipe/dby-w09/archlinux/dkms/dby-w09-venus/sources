@@ -1,2 +1,1 @@
-# Venus 的驱动目录整体镜像，补丁只改 vdec.c 的 EOS 判据
 drivers/media/platform/qcom/venus drivers/media/platform/qcom/venus

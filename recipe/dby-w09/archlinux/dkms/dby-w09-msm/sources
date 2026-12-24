@@ -1,6 +1,2 @@
-# 内核源码树里的取源位置与包内落点，两列空白分隔，`#` 之后是注释。
-#
-# 落点照源码树路径写，补丁因此能原样应用：dsi/phy/dsi_phy_7nm.c 里的
-# `#include "../../../drm_crtc_internal.h"` 按这个布局解析到内核内部头。
 drivers/gpu/drm/msm drivers/gpu/drm/msm
 drivers/gpu/drm/drm_crtc_internal.h drivers/gpu/drm/drm_crtc_internal.h
