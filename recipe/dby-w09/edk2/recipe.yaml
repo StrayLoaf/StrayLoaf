@@ -8,22 +8,15 @@ hardware:
   soc: sm8250
   bootloader: edk2-2026.03
   partitions:
-    # ABL 的默认目标是 boot（LUN 4，96 MiB），EDK2 直接写在那里；misc 里的 BCB 被抹掉之后
-    # 复位就进这条路径，不再依赖 staging 或 recovery 中转
     bootloader: boot
     forbidden: [cache, log]
 
 inputs:
   material:
-    # 分区转储都在 dump/loaf/，xbl.img 从这里取出，写进 pantry 后由 build.files 铺进源码树
     files: dump/loaf
   toolchain:
     cross: aarch64-linux-gnu-
   ingredient:
-    # EfiFs 的 f2fs 驱动：GRUB 的文件系统代码加 EfiFs 的 UEFI glue，由下个单元的
-    # edk2 构建一起编译（补丁 0036 把它接进 DSC 与 FDF）。本角色只供源码，没有
-    # build 段；grub 与 gnu-efi 是它的子模组，F2fs.inf 要用 grub 的 f2fs 与 fshelp。
-    # 补丁让驱动源码接受 CLANG38 编译：源码的版本门槛把 clang 报出的 4.2 当成过旧的 GCC
     efifs:
       version: v1.13
       source: git
@@ -36,35 +29,27 @@ inputs:
       source: git
       url: https://github.com/edk2-porting/edk2-msm.git
       ref: e1952621f419
-      # BaseTools 会校验整棵 edk2 的 .dec 引入目录，CryptoPkg 与 MdeModulePkg 的子模组也要检出
       submodules: true
       patches: patches/*.patch
       build:
         env:
           CROSS_COMPILE: "{cross}"
-          # 宿主 GCC 16 按 C23 处理，BaseTools 的旧代码与 Pccts 的 K&R 写法需要这两项
           EXTRA_OPTFLAGS: "-Wno-error -std=gnu17"
         files:
-          - {from: xbl.img, to: vendor/xbl.img}
-          - {from: meta/dby-w09.dts, to: Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dts}
-          # SimpleInit 的静态配置由 FDF 打进固件卷，confd 按固定文件名从卷根加载
+          - {from: raw/xbl.img, to: vendor/xbl.img}
+          - {from: raw/meta/dby-w09.dts, to: Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dts}
           - {from: files/simpleinit.static.uefi.cfg,
              to: Platform/Huawei/sm8250/dby-w09.simpleinit.static.uefi.cfg}
-          # USB 设备模式：厂商 UsbInitDxe 的实例接口在入口处装出，本驱动按设备模式启动主核心
           - {from: drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.c,
              to: Platform/Huawei/sm8250/Drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.c}
           - {from: drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.inf,
              to: Platform/Huawei/sm8250/Drivers/UsbDeviceModeDxe/UsbDeviceModeDxe.inf}
-          # USB CDC-ACM 串口驱动，由补丁 0007 引进 DSC 与 FDF
           - {from: drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.c,
              to: Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.c}
           - {from: drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.inf,
              to: Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerialDxe.inf}
-          # 串口驱动与 SerialShell 共用的厂商节点 GUID
           - {from: drivers/UsbAcmSerialDxe/UsbAcmSerial.h,
              to: Platform/Huawei/sm8250/Drivers/UsbAcmSerialDxe/UsbAcmSerial.h}
-          # 串口调试 Shell：启动项按 efi_fv_guid 装载本程序，它把固件卷里的 Shell 接到
-          # USB ACM 终端上，并把同一份输出画到屏幕；补丁 0013 把它接进 DSC 与 FDF
           - {from: apps/SerialShell/SerialShell.c,
              to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.c}
           - {from: apps/SerialShell/SerialShellMirror.c,
@@ -73,27 +58,14 @@ inputs:
              to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShellMirror.h}
           - {from: apps/SerialShell/SerialShell.inf,
              to: Platform/Huawei/sm8250/Applications/SerialShell/SerialShell.inf}
-          # 串口通道门控：ReadyToBoot 把 SerialShell 插到 BootOrder 第一位；补丁 0026
-          # 把它接进 DSC 与 FDF
           - {from: drivers/ChannelBootDxe/ChannelBootDxe.c,
              to: Platform/Huawei/sm8250/Drivers/ChannelBootDxe/ChannelBootDxe.c}
           - {from: drivers/ChannelBootDxe/ChannelBootDxe.inf,
              to: Platform/Huawei/sm8250/Drivers/ChannelBootDxe/ChannelBootDxe.inf}
-          # UFS 探针：在 Shell 里查寄存器窗口的 GCD 登记与块设备清单；补丁 0014 把它接进
-          # DSC 与 FDF
           - {from: apps/UfsProbe/UfsProbe.c,
              to: Platform/Huawei/sm8250/Applications/UfsProbe/UfsProbe.c}
           - {from: apps/UfsProbe/UfsProbe.inf,
              to: Platform/Huawei/sm8250/Applications/UfsProbe/UfsProbe.inf}
-          # UFS 控制器：自写驱动准备时钟、电源域、寄存器窗口与 QMP PHY，装出控制器协议，
-          # UIC 与 UTP 交给 MdeModulePkg 的 UfsPassThruDxe；链路建立之后由平台协议的
-          # PostLinkStartup 回调把档位从 PWM-G1 换到 HS 档。PHY 按主线在 G4 档位下的组合
-          # 写基础表与 G4 overlay，并把 PCS 的 TX/RX_HSGEAR_CAPABILITY 写成 4：UniPro 在
-          # 链路启动时按它刷新两侧的 PA_MAXRXHSGEAR，XBL 留下的 3 因此不参与协商。
-          # 同一组动作又以 UfsQcomControl.h 的试验接口开给 UfsProbe：档位、速率序列与
-          # 调优开关都是参数，换一组参数不必重烤固件。换档落在设备初始化之后，由探针重新
-          # 绑定控制器触发，顺序与开机路径一致。补丁 0021 把它接进 DSC 与 FDF，
-          # 并撤掉厂商 UFSDxe
           - {from: drivers/UfsQcomDxe/UfsQcomDxe.c,
              to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/UfsQcomDxe.c}
           - {from: drivers/UfsQcomDxe/UfsQcomDxe.inf,
@@ -110,109 +82,69 @@ inputs:
              to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/phy-qcom-qmp-qserdes-txrx-v4.h}
           - {from: drivers/UfsQcomDxe/phy-qcom-qmp-pcs-ufs-v4.h,
              to: Platform/Huawei/sm8250/Drivers/UfsQcomDxe/phy-qcom-qmp-pcs-ufs-v4.h}
-          # SD 卡控制器：SDCC2 的时钟、SDC2 焊盘、厂商寄存器与寄存器窗口，窗口按
-          # NonDiscoverable SDHCI 交给 MdeModulePkg 的 SdMmcPciHcDxe 与 SdDxe；
-          # 补丁 0032 把它与两个通用驱动接进 DSC 与 FDF，并撤掉厂商 SdccDxe
           - {from: drivers/SdccQcomDxe/SdccQcomDxe.c,
              to: Platform/Huawei/sm8250/Drivers/SdccQcomDxe/SdccQcomDxe.c}
           - {from: drivers/SdccQcomDxe/SdccQcomDxe.inf,
              to: Platform/Huawei/sm8250/Drivers/SdccQcomDxe/SdccQcomDxe.inf}
-          # RPMh 的 VREG 客户端：从 cmd-db 取 ldoc9/ldoc6 的地址，用 active TCS
-          # 下发使能。驱动与探针各编一份，两边引用同一份源码
           - {from: library/QcomRpmhVreg/QcomRpmhVreg.c,
              to: Platform/Huawei/sm8250/Drivers/SdccQcomDxe/QcomRpmhVreg.c}
           - {from: library/QcomRpmhVreg/QcomRpmhVreg.h,
              to: Platform/Huawei/sm8250/Drivers/SdccQcomDxe/QcomRpmhVreg.h}
-          # SD 探针：在 Shell 里读 SDHCI 寄存器、焊盘与 PM8150L 的 LDO 状态，
-          # `reinit` 改完时钟或供电后重新枚举卡片，不必重烤
           - {from: apps/SdProbe/SdProbe.c,
              to: Platform/Huawei/sm8250/Applications/SdProbe/SdProbe.c}
           - {from: apps/SdProbe/SdProbe.inf,
              to: Platform/Huawei/sm8250/Applications/SdProbe/SdProbe.inf}
-          # RPMh 的 VREG 客户端：探针侧用 `rpmh` 只读快照与 `rpmh on|off` 手动下发
           - {from: library/QcomRpmhVreg/QcomRpmhVreg.c,
              to: Platform/Huawei/sm8250/Applications/SdProbe/QcomRpmhVreg.c}
           - {from: library/QcomRpmhVreg/QcomRpmhVreg.h,
              to: Platform/Huawei/sm8250/Applications/SdProbe/QcomRpmhVreg.h}
-          # DEBUG 落内存的 SerialPortLib，换掉 FrameBufferSerialPortLib，使 UFS 驱动把
-          # SoC 带走前的日志能跨复位保留；补丁 0020 改 QcomCommonDsc.inc 的引用
           - {from: library/MemorySerialPortLib/MemorySerialPortLib.c,
              to: Platform/Huawei/sm8250/Library/MemorySerialPortLib/MemorySerialPortLib.c}
           - {from: library/MemorySerialPortLib/MemorySerialPortLib.inf,
              to: Platform/Huawei/sm8250/Library/MemorySerialPortLib/MemorySerialPortLib.inf}
         script: tools/host/qcom/edk2-build.sh
-        # UsbfnDwc3Dxe 的厂商 depex 要求 gQcomPmicSmbbProtocolGuid（充电器协议），
-        # 而它的 PE32 里没有这个 GUID 的引用，本机 PmicDxe 也不产出该协议；
-        # 删掉这一项，设备模式栈才会派发
         args:
           - "-d"
           - "dby-w09"
           - "--drop-depex"
           - "UsbfnDwc3Dxe=76b95dad-1e66-4d98-9ce7-b294d9596895"
-          # UsbConfigDxe 在入口处用 LocateProtocol 查 gChargerExProtocolGuid（ChargerExDxe 提供），
-          # 厂商 depex 缺这一项；缺提供者时驱动先装 USB_CONFIG、再因查询失败被卸载，协议条目
-          # 留下悬空指针。补 0010 已把它从 Apriori 清单移出：Apriori 里的驱动不评估 depex，
-          # 直接进派发队列，缺的这一项在那里不起作用；移出之后由 depex 决定启动顺序
           - "--add-depex"
           - "UsbConfigDxe=6edc8a6d-2663-43cd-90ff-4621ffd10df5"
-          # UFSDxe 换成开源栈之后，原先为它追加的两条 depex（IOMMU 协议与伪 GUID）
-          # 一并去掉：厂商 UFSDxe 已不参与派发，补丁 0021 把它的 FDF 条目删掉了
-        # build.sh 把 WORKSPACE 定成 <OUTDIR>/workspace，固件因此在 workspace/Build 下
         outputs:
           - {from: workspace/Build/dby-w09/RELEASE_CLANG38/FV/SM8250_UEFI.fd,
              to: SM8250_UEFI.fd}
           - {from: tools/BootShim/BootShim.bin, to: BootShim.bin}
           - {from: Platform/Huawei/sm8250/FdtBlob_compat/dby-w09.dtb, to: dby-w09.dtb}
   pantry:
-    # 厂商 DXE 驱动与 uefiplat.cfg 从这份 XBL 里提取，字节固定后再进指纹
     - id: xbl.img
-      from: file:xbl.img
+      from: file:raw/xbl.img
+      target: firmware/xbl.img
       hash: sha256:cbf66ea73591adc27de107a490676a29e5cdb776ca4965b9321148e733986c0e
-    # ABL 启动时对 ramdisk 分区跑 avb_slot_verify，缺签名 footer 就判 Unbootable 并落 fastboot；
-    # 原厂这份两兆镜像带 footer，与 boot 一起写回。它是厂商固件，留在 pantry 与 dump，不入库
     - id: ramdisk.img
-      from: file:ramdisk-partition.img
+      from: file:raw/ramdisk-partition.img
+      target: ramdisk/ramdisk.img
       hash: sha256:50d9ec0eaeaac1b9dbd57cd47cc0e4f4722a67228ca4f25f13a578ae9e7a3c65
 
 slices:
   - name: edk2
     format: edk2
-    # boot 分区只认头版本 2（设备树进 dtb 段），与本配方 serve 段的目的地一致
     header_version: 2
-    # 载荷不附加 AVB footer：ABL 在 boot 分区上只要求头版本 2，尾部的原厂 footer 残留
-    # 反而会被当成另一份镜像的入口（下一节的 erase 就是为此），零尾部的短载荷可以直接启动
     fd: "@artifacts@/edk2/SM8250_UEFI.fd"
     bootshim: "@artifacts@/edk2/BootShim.bin"
     dtb: "@artifacts@/edk2/dby-w09.dtb"
     os_version: "16.0.0"
     os_patch_level: "2025-11"
 
-# ESP 上属于引导固件的条目。表的几何与目录归属在 esp.yaml，本段只写本系统的文件：
-# SimpleInit 的运行时配置由 confd 从可写卷的根目录载入，改菜单项与默认项不必重烤固件。
-# keep 保留设备侧改过的那一份（SimpleInit 自己也会保存到它），重置时用 serve --replace。
 esp:
   entries:
-    - {to: /simpleinit.uefi.cfg, from: files/simpleinit.uefi.cfg, mode: keep}
+    - {to: /simpleinit.uefi.cfg, from: files/simpleinit.uefi.cfg, mode: merge}
 
 serve:
-  # 设备处在 EDL 时直接下发，不依赖 ABL 的 fastboot 通道；写入后回读比对
-  loader: Huawei865870_devprg.elf
+  loader: raw/Huawei865870_devprg.elf
   edl:
-    # 载荷只有 6.7 MiB，而 boot 分区有 96 MiB；不先抹掉整片时，分区尾部的原厂 footer
-    # 残留会被 ABL 当成镜像入口，按 23.3 MiB 装载后校验失败。原厂镜像留在
-    # dump/loaf/boot.img，可整体写回
     - {erase: boot}
-    # 目的地是 boot，载荷末尾没有 AVB footer；尾部落成零之后，ABL 按未受校验保护的分区
-    # 放行，并依据头版本 2 的段长度装载
     - {flash: edk2, partition: boot}
-    # vbmeta 分区保持原厂那张带签名的表：换掉它会触发 OK_NOT_SIGNED，ABL 接着去量 chain 分区
-    # eng_vendor，而缩小后的分区表里没有这个分区，复位后直接落 fastboot。
-    # 启动项落在 esp 上：先写固件再同步配置，失败时设备上仍是上一轮的菜单
     - {sync: esp}
-    # ramdisk 分区的原厂镜像带 AVB footer，换过分区表或旧实验可能留下坏内容；写 boot 之后
-    # 把这份镜像一并写回，通道才算完整
-    - {flash: ramdisk.img, partition: ramdisk}
-    # 进 EDL 时 misc 里常存着 bootonce-bootloader 一类 BCB，复位后 ABL 会照着它去加载
-    # 别的分区；整区抹掉后 ABL 走默认目标 boot，即刚写入的 EDK2
+    - {flash: ramdisk/ramdisk.img, partition: ramdisk}
     - {erase: misc}
     - {reboot: system}
