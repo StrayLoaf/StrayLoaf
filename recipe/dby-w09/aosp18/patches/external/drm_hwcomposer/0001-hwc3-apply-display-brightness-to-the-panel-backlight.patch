@@ -1,0 +1,199 @@
+diff --git a/hwc/HwcDisplay.cpp b/hwc/HwcDisplay.cpp
+index a4f342a..3bfd288 100644
+--- a/hwc/HwcDisplay.cpp
++++ b/hwc/HwcDisplay.cpp
+@@ -20,6 +20,13 @@
+ #include "HwcDisplay.h"
+ 
+ #include <cinttypes>
++#include <cmath>
++#include <filesystem>
++#include <fstream>
++#include <string>
++
++#include <fcntl.h>
++#include <unistd.h>
+ 
+ #include <ui/ColorSpace.h>
+ 
+@@ -97,6 +104,43 @@ auto ToColorTransform(const std::array<float, 16> &color_transform_matrix) {
+   return color_matrix;
+ }
+ 
++constexpr char kBacklightClassPath[] = "/sys/class/backlight";
++
++/* 取背光的 brightness 节点。本机只有一个面板与一个背光控制器（rt8555），
++ * 类目录下的第一个设备就是它。max_brightness 是驱动对外的感知亮度上限，
++ * 驱动自己把等级换算成芯片的原始级别。
++ *
++ * 返回的 fd 直接用于写等级。sysfs 属性要求整串一次写入且偏移为 0，
++ * 每次写之前都要复位文件位置。 */
++int OpenBacklightBrightness(uint32_t *max_brightness) {
++  std::error_code ec;
++  std::filesystem::directory_iterator dir(kBacklightClassPath, ec);
++  if (ec) {
++    ALOGE("Cannot list %s: %s", kBacklightClassPath, ec.message().c_str());
++    return -1;
++  }
++
++  for (const auto &entry : dir) {
++    std::ifstream max_file(entry.path() / "max_brightness");
++    uint32_t max = 0;
++    if (!(max_file >> max) || max == 0) {
++      continue;
++    }
++
++    const auto brightness_path = entry.path() / "brightness";
++    int fd = ::open(brightness_path.c_str(), O_WRONLY | O_CLOEXEC);
++    if (fd < 0) {
++      ALOGE("Cannot open %s: %s", brightness_path.c_str(), strerror(errno));
++      continue;
++    }
++
++    *max_brightness = max;
++    return fd;
++  }
++
++  return -1;
++}
++
+ }  // namespace
+ 
+ auto HwcDisplay::GetDisplayName() const -> std::string {
+@@ -524,6 +568,8 @@ bool HwcDisplay::SetDisplayEnabled(bool enabled) {
+                                   .atomic_state_manager->ExecuteAtomicCommit(
+                                       a_args);
+   ALOGE_IF(!commit_success, "Failed to apply the dpms composition.");
++  /* 面板断电后关背光，否则暗处会看到背光透出的灰底。 */
++  SetDisplayBrightness(0.F);
+   return commit_success;
+ }
+ 
+@@ -565,6 +611,12 @@ void HwcDisplay::Deinit() {
+   }
+ 
+   client_layer_.ClearSlots();
++
++  if (brightness_fd_ >= 0) {
++    ::close(brightness_fd_);
++    brightness_fd_ = -1;
++    backlight_level_ = -1;
++  }
+ }
+ 
+ bool HwcDisplay::Init() {
+@@ -631,6 +683,51 @@ std::optional<PanelOrientation> HwcDisplay::getDisplayPhysicalOrientation()
+   return pipeline.connector->Get()->GetPanelOrientation();
+ }
+ 
++bool HwcDisplay::HasDisplayBrightnessSupport() {
++  if (brightness_fd_ >= 0) {
++    return true;
++  }
++  if (pipeline_ == nullptr) {
++    return false;
++  }
++
++  max_brightness_ = 0;
++  brightness_fd_ = OpenBacklightBrightness(&max_brightness_);
++  return brightness_fd_ >= 0;
++}
++
++void HwcDisplay::SetDisplayBrightness(float brightness) {
++  if (!HasDisplayBrightnessSupport()) {
++    ALOGW("No backlight to apply brightness=%f", brightness);
++    return;
++  }
++
++  /* DisplayBrightness.aidl 的约定：0 是最小亮度，负数关背光。框架关屏时发 0，
++   * 开屏与调光时不小于 0.0354，因此 0 按关背光处理，其余按比例换算，
++   * 非零亮度至少落到等级 1。 */
++  int32_t level = 0;
++  if (brightness > 0.F) {
++    level = static_cast<int32_t>(std::lround(
++        std::min(brightness, 1.F) * static_cast<float>(max_brightness_)));
++    level = std::max(level, 1);
++  }
++
++  if (level == backlight_level_) {
++    return;
++  }
++
++  std::string value = std::to_string(level);
++  ssize_t written = ::lseek(brightness_fd_, 0, SEEK_SET) < 0
++                        ? -1
++                        : ::write(brightness_fd_, value.c_str(), value.size());
++  if (written != static_cast<ssize_t>(value.size())) {
++    ALOGE("Cannot set backlight to %d: %s", level, strerror(errno));
++    return;
++  }
++
++  backlight_level_ = level;
++}
++
+ auto HwcDisplay::CreateLayer(ILayerId new_layer_id) -> bool {
+   if (layers_.count(new_layer_id) > 0)
+     return false;
+diff --git a/hwc/HwcDisplay.h b/hwc/HwcDisplay.h
+index c6f6c54..c18314c 100644
+--- a/hwc/HwcDisplay.h
++++ b/hwc/HwcDisplay.h
+@@ -230,6 +230,11 @@ class HwcDisplay {
+ 
+   auto getDisplayPhysicalOrientation() const -> std::optional<PanelOrientation>;
+ 
++  /* 面板背光：composer3 的 setDisplayBrightness 落到这里，把 0..1 的亮度换算成
++   * backlight 类设备的等级。节点在第一次使用时打开并缓存。 */
++  void SetDisplayBrightness(float brightness);
++  auto HasDisplayBrightnessSupport() -> bool;
++
+   bool NeedsClientLayerUpdate() const;
+ 
+  private:
+@@ -306,6 +311,12 @@ class HwcDisplay {
+   uint32_t frame_no_ = 0;
+   CompositionStats total_stats_;
+ 
++  /* 背光的 sysfs 节点。brightness_fd_ 为负表示本显示没有可控制的背光；
++   * backlight_level_ 记着已写进节点的等级，用来跳过重复写入。 */
++  int brightness_fd_{-1};
++  uint32_t max_brightness_{};
++  int32_t backlight_level_{-1};
++
+   void SetColorMatrixToIdentity();
+ 
+   bool Init();
+diff --git a/hwc3/ComposerClient.cpp b/hwc3/ComposerClient.cpp
+index eeb4573..b4c505b 100644
+--- a/hwc3/ComposerClient.cpp
++++ b/hwc3/ComposerClient.cpp
+@@ -710,9 +710,14 @@ void ComposerClient::ExecuteDisplayCommand(const DisplayCommand& command) {
+   }
+ 
+   if (command.brightness) {
+-    // TODO: Implement support for display brightness.
+-    cmd_result_writer_->AddError(hwc3::Error::kUnsupported);
+-    return;
++    if (std::isnan(command.brightness->brightness) ||
++        command.brightness->brightness < 0.F ||
++        command.brightness->brightness > 1.F) {
++      cmd_result_writer_->AddError(hwc3::Error::kBadParameter);
++      return;
++    }
++
++    display->SetDisplayBrightness(command.brightness->brightness);
+   }
+ 
+   hwc3::Error error = ValidateColorTransformMatrix(
+@@ -935,6 +940,11 @@ ndk::ScopedAStatus ComposerClient::getDisplayCapabilities(
+       ::android::CtmHandling::kDrmOrIgnore) {
+     caps->emplace_back(DisplayCapability::SKIP_CLIENT_COLOR_TRANSFORM);
+   }
++
++  // 背光可控时才报亮度能力，SurfaceFlinger 据此才会下发 setDisplayBrightness。
++  if (hwc_->GetDisplay(display_handle)->HasDisplayBrightnessSupport()) {
++    caps->emplace_back(DisplayCapability::BRIGHTNESS);
++  }
+   return ndk::ScopedAStatus::ok();
+ }
+ 
