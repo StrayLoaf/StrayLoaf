@@ -1,0 +1,466 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+schema: 1
+device: dby-w09
+system: aosp18
+description: 华为 MatePad 11 2021（SM8250）上的 Android 18 AOSP GSI，ACK 7.3 GKI 内核
+
+depends: [dby-w09/edk2, dby-w09/ACK-7.3-Loaf, dby-w09/StaryLoaf-HAL]
+modules:
+  - dby-w09/StaryLoaf-HAL: [audio@37, camera@37, gnss@37, health@37, lights@37, media@37, sensors@37, tee@37, usb@37, vibrator@37, wifi@37]
+
+
+hardware:
+  soc: sm8250
+  sdk: "37"
+  kernel_flavor: gki
+  libc: bionic
+  bootloader: edk2-2026.03
+  dtb: ../ACK-7.3-Loaf/dts/sm8250-huawei-dby-w09.dts
+  partitions:
+    bootloader: boot
+    super: 16G
+    forbidden: [cache, log]
+  features:
+    - display
+    - touchscreen
+    - pen
+    - audio
+    - wifi
+    - bluetooth
+    - sensors
+    - camera
+    - video
+
+inputs:
+  material:
+    files: dump
+    upstream: https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
+  ingredient: {}
+  pantry:
+    - id: ramdisk.img
+      from: file:raw/ramdisk-partition.img
+      target: ramdisk/ramdisk.img
+      hash: sha256:50d9ec0eaeaac1b9dbd57cd47cc0e4f4722a67228ca4f25f13a578ae9e7a3c65
+
+    - id: ramdisk-init
+      from: file:raw/android-36-default-arm64.zip
+      target: ramdisk/aosp18/init
+      steps:
+        - {op: extract, member: arm64-v8a/ramdisk.img}
+        - {op: inflate}
+        - {op: extract, member: init}
+      hash: sha256:791508ed71b84ee8869417ee751966d3bf337ec6a2b99cd34f1d34cc3ec6119b
+
+    - id: emulator-vendor-part
+      from: archive:raw/android-36-default-arm64.zip
+      steps:
+        - {op: extract, member: arm64-v8a/vendor.img}
+        - {op: raw, offset: 1048576, length: 97517568}
+      target: emulator/vendor-part.img
+    - id: vendor-aconfig-flag-info
+      from: file:emulator-vendor-part
+      steps:
+        - {op: extract, path: /etc/aconfig/flag.info}
+      target: hal/reference/vendor-hal/etc/aconfig/flag.info
+      hash: sha256:95ac4d6554650f5fa60bb72de7366ae38dc17eba7085ccd39a7625e04ff6ee18
+    - id: vendor-aconfig-flag-map
+      from: file:emulator-vendor-part
+      steps:
+        - {op: extract, path: /etc/aconfig/flag.map}
+      target: hal/reference/vendor-hal/etc/aconfig/flag.map
+      hash: sha256:d1a69970d14470395caf7bad1abca7aa1536f888898424b6394d1b3018134ee5
+    - id: vendor-aconfig-flag-val
+      from: file:emulator-vendor-part
+      steps:
+        - {op: extract, path: /etc/aconfig/flag.val}
+      target: hal/reference/vendor-hal/etc/aconfig/flag.val
+      hash: sha256:952327e3f6e7260d38e6484a7d29b73320a09abb7c57fe6dd6649d2e6df233e2
+    - id: vendor-aconfig-package-map
+      from: file:emulator-vendor-part
+      steps:
+        - {op: extract, path: /etc/aconfig/package.map}
+      target: hal/reference/vendor-hal/etc/aconfig/package.map
+      hash: sha256:93e52ea1ee5817ac46612f71c39b72465a4ef145a8be7346b21d9b972b78c14b
+
+
+    - id: novatek-thp
+      from: file:raw/blobs/touch-pen/firmware/novatek/NT36523_THP1300.bin
+      target: firmware/base/lib/firmware/novatek/NT36523_THP1300.bin
+      hash: sha256:bf0faac1934a0e2b41631dd82336ce951dc0b22d493eec24ac8d9144d5188533
+
+    - id: qca-htbtfw20
+      from: upstream:qca/htbtfw20.tlv
+      target: firmware/base/lib/firmware/qca/htbtfw20.tlv
+      hash: sha256:3fbe07f93d170b1483c1c7f71bdfd6c98862281bfc10898b8cd537b700f688ec
+    - id: qca-htnv20
+      from: upstream:qca/htnv20.bin
+      target: firmware/base/lib/firmware/qca/htnv20.bin
+      hash: sha256:a4c0cbafc102998805679a2947aa82dd3b0abf1a1c0b372f1630b8ea327e2e8a
+
+    - id: a650-sqe
+      from: upstream:qcom/a650_sqe.fw
+      target: firmware/base/lib/firmware/qcom/a650_sqe.fw
+      hash: sha256:c863ceac3a823af215205d7803776bfdc68098c2c2a5d2fd05b4aa77cd336b4b
+    - id: a650-gmu
+      from: file:raw/recovery_vendor.img
+      steps:
+        - {op: bootimg, member: vendor/firmware/a650_gmu.bin}
+      target: firmware/base/lib/firmware/qcom/a650_gmu.bin
+      hash: sha256:df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c
+
+    - id: a650-zap-mdt
+      from: file:raw/recovery_vendor.img
+      steps:
+        - {op: bootimg, member: vendor/firmware/a650_zap.mdt}
+      target: firmware/base/lib/firmware/qcom/sm8250/a650_zap.mdt
+      hash: sha256:f6d49881b8f0c643800407150ff2f351076d74ed2d1e35c85b8edb90d96b7718
+    - id: a650-zap-b00
+      from: file:raw/recovery_vendor.img
+      steps:
+        - {op: bootimg, member: vendor/firmware/a650_zap.b00}
+      target: firmware/base/lib/firmware/qcom/sm8250/a650_zap.b00
+      hash: sha256:4490bd0faab1b0c5406e498a89f4fb7f6c18094b07f718f0c71b0dee341a81c2
+    - id: a650-zap-b01
+      from: file:raw/recovery_vendor.img
+      steps:
+        - {op: bootimg, member: vendor/firmware/a650_zap.b01}
+      target: firmware/base/lib/firmware/qcom/sm8250/a650_zap.b01
+      hash: sha256:cd9b0d42af763bc6d089dae737e2a3479a44f4d59b49a0b0180c6f4ace7cb054
+    - id: a650-zap-b02
+      from: file:raw/recovery_vendor.img
+      steps:
+        - {op: bootimg, member: vendor/firmware/a650_zap.b02}
+      target: firmware/base/lib/firmware/qcom/sm8250/a650_zap.b02
+      hash: sha256:a415e5452fa8f597670a6e51010e97bfabca7d20fbce8044caed64d9d5873113
+
+    - id: ath11k-amss
+      from: upstream:ath11k/QCA6390/hw2.0/amss.bin
+      target: firmware/base/lib/firmware/ath11k/QCA6390/hw2.0/amss.bin
+      hash: sha256:8ab2a06422e3989012df423bb6a156fde2c3feb4cd5db4c5d3588f674dc872ff
+    - id: ath11k-m3
+      from: upstream:ath11k/QCA6390/hw2.0/m3.bin
+      target: firmware/base/lib/firmware/ath11k/QCA6390/hw2.0/m3.bin
+      hash: sha256:1921d25edb52f90a7a0acc7275861e14399f904d579aae9f7ab1c4d28533fad6
+    - id: strayloaf_bdwlan.bin
+      from: file:raw/recovery_vendor.img
+      target: firmware/ath11k/strayloaf_bdwlan.bin
+      steps:
+        - {op: bootimg, member: vendor/etc/wifi/dby_lx9_bdwlan.bin}
+      hash: sha256:91c58e8f8b282a1ac78a8440b035bc1e18f1a9858add29aaed36b04c4103271b
+    - id: board.bin
+      from: file:strayloaf_bdwlan.bin
+      steps:
+        - op: command
+          run: [python3, tools/host/qcom/ath11k-board-data.py, elf]
+          args: [--payload, "{in}", --output, "{out}"]
+      target: firmware/base/lib/firmware/ath11k/QCA6390/hw2.0/board.bin
+      hash: sha256:36d03db557423121a61f377d02252359255c8c28d13c0e4dfa6af36664bae073
+    - id: board-2.bin
+      from: file:board.bin
+      steps:
+        - op: command
+          run: [python3, tools/host/qcom/ath11k-board-data.py, container]
+          args:
+            - --name
+            - bus=pci,qmi-chip-id=0,qmi-board-id=255,variant=Huawei_DBY-W09
+            - --data
+            - "{in}"
+            - --output
+            - "{out}"
+      target: firmware/base/lib/firmware/ath11k/QCA6390/hw2.0/board-2.bin
+      hash: sha256:062fc8a1614dd5f561cef5d2c9b24bd5dc69c50960154a25278ade519f022f2e
+
+    - id: slpi
+      from: dir:raw/blobs/sensors/vendor/firmware/qcom/sm8250/dby-w09/slpi
+      target: firmware/slpi/lib/firmware/qcom/sm8250/dby-w09/
+      tree: sha256:9a7c11cfacf0b5d7d3f23fa20e5a7c9620995f675db375e97a46128e3c5af8ad
+    - id: adsp
+      from: dir:raw/blobs/audio/vendor/firmware/adsp
+      target: firmware/adsp/lib/firmware/qcom/sm8250/dby-w09/
+      tree: sha256:f7ba4426dc6dc2723b3d14fb602dffac6a0648891d770817aa26040049885562
+
+    - id: cdsp
+      from: dir:raw/blobs/cdsp/vendor/firmware/qcom/sm8250/dby-w09
+      target: firmware/cdsp/lib/firmware/qcom/sm8250/dby-w09/
+      tree: sha256:f1836cd5cf97e218554d5349c4308558a53b0619ee07e38df69a5d8b20cca9b4
+
+    - id: npu
+      from: dir:raw/blobs/npu/vendor/firmware/qcom/sm8250/dby-w09
+      target: firmware/npu/lib/firmware/qcom/sm8250/dby-w09/
+      tree: sha256:1cd6081da7e2344e64b625d1d41f8af8bcda1bdf83134ac4af2315b29eb34594
+
+    - id: venus
+      from: dir:raw/blobs/venus/vendor/firmware/qcom/sm8250/dby-w09
+      target: firmware/venus/lib/firmware/qcom/sm8250/dby-w09/
+      tree: sha256:c7ab21cfa8ea0a59ed0cb60e7a21e62a8a62b0ff7edfeecd487d2e303009deca
+
+    - id: core-custom-topologies
+      from: file:raw/blobs/audio/odm/etc/audio/cal-blocks/core_custom_topologies.bin
+      target: firmware/base/lib/firmware/qcom/sm8250/dby-w09/audio/core_custom_topologies.bin
+      hash: sha256:36c28497ce0e48aec182668387c5cacd92242fa1c992517bb5853b140aeb223f
+    - id: afe-custom-topologies
+      from: file:raw/blobs/audio/odm/etc/audio/cal-blocks/topos_combined_0x87b2_84.bin
+      target: firmware/base/lib/firmware/qcom/sm8250/dby-w09/audio/afe_custom_topologies.bin
+      hash: sha256:61295abdfd8c58cfe90fc137373cc88e59031729c5d5951e802e4fac03fa129b
+    - id: afe-common-rx
+      from: file:raw/blobs/audio/odm/etc/audio/cal-blocks/afe_common_rx_acdb210_48k.bin
+      target: firmware/base/lib/firmware/qcom/sm8250/dby-w09/audio/afe_common_rx_acdb210_48k.bin
+      hash: sha256:b487e350fb7693e984d544bb9baccc4623762baea99e29a663bda46e1c606d7c
+    - id: afe-common-tx
+      from: file:raw/blobs/audio/odm/etc/audio/cal-blocks/afe_common_tx_acdb102_8k.bin
+      target: firmware/base/lib/firmware/qcom/sm8250/dby-w09/audio/afe_common_tx_acdb102_8k.bin
+      hash: sha256:e5c618128e543ccfa8451ac3de0ac85b7225b201439ae32f12d7d3fe0530808f
+    - id: adm-audproc
+      from: file:raw/blobs/audio/odm/etc/audio/cal-blocks/adm_audproc_acdb210_48k.bin
+      target: firmware/base/lib/firmware/qcom/sm8250/dby-w09/audio/adm_audproc_acdb210_48k.bin
+      hash: sha256:c7ca1e1e09adaae4e1f6b87a040ffd8f38d73cc9ee4bdc9bc897d0c76b5bafd7
+    - id: adm-audvol
+      from: file:raw/blobs/audio/odm/etc/audio/cal-blocks/adm_audvol_acdb210_48k.bin
+      target: firmware/base/lib/firmware/qcom/sm8250/dby-w09/audio/adm_audvol_acdb210_48k.bin
+      hash: sha256:12076c69b3adb28e1d13cc9690a331dddb987b4e17558f66e7cb1c8a9276d468
+
+    - id: aosp18-gsi-system
+      from: archive:aosp_arm64-exp-DP21.261204.009-17239458-b2084319.zip
+      steps:
+        - {op: extract, member: system.img}
+      target: gsi/aosp18/system.img
+
+    - id: aosp18-vendor-system
+      from: file:aosp18-gsi-system
+      steps:
+        - {op: extract, path: /system/lib64/libapexsupport.so}
+      target: gsi/aosp18/vendor-system/lib64/libapexsupport.so
+
+    - id: aosp18-vendor-toolbox
+      from: file:aosp18-gsi-system
+      steps:
+        - {op: extract, path: /system/bin/toolbox}
+      target: gsi/aosp18/vendor-hal/bin/toolbox
+      hash: sha256:464075f6c0b48f00ba21df53654b2f3e52097a4e7e8215047bb72a2b450ec00c
+
+    - id: aosp18-gsi-runtime-libbase
+      from: file:aosp18-gsi-system
+      steps:
+        - {op: extract, path: /system/lib64/libbase.so}
+      target: gsi/aosp18/gsi-runtime/lib64/libbase.so
+      hash: sha256:0c721b13a01e3b790f24b631335155fa9d89aa56e7209eb330f6070857a42bcd
+    - id: aosp18-gsi-runtime-libcxx
+      from: file:aosp18-gsi-system
+      steps:
+        - {op: extract, path: /system/lib64/libc++.so}
+      target: gsi/aosp18/gsi-runtime/lib64/libc++.so
+      hash: sha256:5d3b39c9ee886b3ba71ce69242c41f06f3dabe948a1edbb3192d936a0068601c
+
+    - id: sensors-config
+      from: dir:raw/blobs/sensors/vendor/etc/sensors/config
+      target: config/sensors/config/
+      tree: sha256:c742333352ba0f7bfbeec3ddcb092ff805b054a2cab4b89a1dadb67df268da78
+    - id: sns-reg-config
+      from: file:raw/blobs/sensors/vendor/etc/sensors/sns_reg_config
+      target: config/sensors/sns_reg_config
+      hash: sha256:58c1ce7aa21797e6615ffdc3750ecdad8496e3d60adc2e4e3ab07129da0bd0ba
+
+    - id: audio-nxp
+      from: dir:raw/blobs/audio/odm/etc/audio/nxp
+      target: config/audio/nxp/
+      tree: sha256:244d3ba852d5ef4028156ced2aaddd9e282b95f6bf2aae9470705242417754ce
+
+    - id: aosp18-platform-policy
+      from: file:aosp18-gsi-system
+      steps:
+        - {op: extract, path: /system/etc/selinux/plat_sepolicy.cil}
+      target: selinux/aosp18/plat_sepolicy.cil
+    - id: aosp18-vendor-policy
+      from: file:aosp18-platform-policy
+      steps:
+        - op: command
+          run: [python3, tools/host/selinux/vendor-policy.py]
+          args:
+            - --platform
+            - "{in}"
+            - --vendor
+            - recipe/dby-w09/aosp18/selinux/vendor_sepolicy.cil
+            - --vendor-modules
+            - recipe/dby-w09/StaryLoaf-HAL/hal
+            - --vendor-modules
+            - recipe/dby-w09/aosp18/service
+            - --output
+            - "{out}"
+      target: selinux/aosp18/vendor_sepolicy.cil
+    - id: aosp18-plat-pub-versioned
+      from: file:aosp18-gsi-system
+      steps:
+        - op: command
+          run: [python3, tools/host/selinux/plat-pub-versioned.py]
+          args:
+            - --image
+            - "{in}"
+            - --version-file
+            - recipe/dby-w09/aosp18/selinux/plat_sepolicy_vers.txt
+            - --output
+            - "{out}"
+      target: selinux/aosp18/plat_pub_versioned.cil
+  toolchain:
+    llvm: clang-r596125
+    rust: 1.91.1
+
+ramdisk:
+  init: ramdisk/aosp18/init
+  dirs: ../ACK-7.3-Loaf/ramdisk-dirs.txt
+  modules:
+    from: "@artifacts:dby-w09/ACK-7.3-Loaf@/kernel/modules"
+    list: ../ACK-7.3-Loaf/lists/modules.list
+  files:
+    - {from: ../ACK-7.3-Loaf/boot/fstab.qcom, to: fstab.qcom}
+  overlay: [firmware/base, firmware/slpi, firmware/adsp, firmware/cdsp, firmware/npu, firmware/venus]
+  compress: gzip
+  debug:
+    marker: force_debuggable
+    prop: boot/adb_debug.prop
+
+vendor:
+  mount: /vendor
+  roots:
+    hal-root: "pantry:hal/reference/vendor-hal"
+    power-apex: "pantry:hal/reference/vendor-hal"
+    vendor-system: "pantry:gsi/aosp18/vendor-system"
+    graphics-root: "pantry:hal/reference/graphics-hal"
+    graphics-turnip: "pantry:hal/reference/turnip"
+    bluetooth-root: "pantry:hal/reference/bluetooth-hal"
+    gsi-runtime: "pantry:gsi/aosp18/gsi-runtime"
+    aosp18-toolbox: "pantry:gsi/aosp18/vendor-hal"
+  lists:
+    - list: lists/vendor-hal.list
+      roots: [hal-root]
+    - {list: lists/vendor-system.list, roots: [vendor-system]}
+    - {list: lists/graphics-hal.list, roots: [graphics-root, graphics-turnip]}
+
+  files:
+    - {from: ../ACK-7.3-Loaf/boot/fstab.qcom, to: etc/fstab.qcom, label: vendor_configs_file}
+    - {from: "~/.android/adbkey.pub", to: etc/adb_keys, label: vendor_configs_file}
+    - {from: vendor/dby-w09.rc, to: etc/init/dby-w09.rc, label: vendor_configs_file}
+    - {from: vendor/init.qcom.rc, to: etc/init/hw/init.qcom.rc, label: vendor_configs_file}
+    - {from: vendor/usb-legacy.rc, to: etc/init/usb-legacy-dby-w09.rc, label: vendor_configs_file}
+    - {from: vendor/usb-bind.sh, to: etc/strayloaf-usb-bind.sh, label: vendor_configs_file}
+    - {from: vendor/crashdump.sh, to: etc/strayloaf-crashdump.sh, label: vendor_configs_file}
+    - {from: vendor/ueventd.rc, to: etc/ueventd.rc, label: vendor_configs_file}
+    - {from: vendor/permissions/dby-w09-core-hardware.xml, to: etc/permissions/dby-w09-core-hardware.xml, label: vendor_configs_file}
+    - {from: vendor/displayconfig/display_port_0.xml, to: etc/displayconfig/display_port_0.xml, label: vendor_configs_file}
+
+    - {from: vendor/vendor-build.prop, to: build.prop, label: vendor_file}
+
+    - {from: "pantry:config/sensors/sns_reg_config", to: etc/hexagonrpc/dby-w09/sensors/sns_reg.conf, label: vendor_configs_file}
+
+    - {from: vendor/wifi.rc, to: etc/init/wifi.rc, label: vendor_configs_file}
+
+    - {from: vendor/power.rc, to: etc/init/power.rc, label: vendor_configs_file}
+    - {from: vendor/vintf/android.hardware.power.xml, to: etc/vintf/manifest/android.hardware.power.xml, label: vendor_configs_file}
+    - {from: vendor/vintf/android.hardware.power.stats.xml, to: etc/vintf/manifest/android.hardware.power.stats.xml, label: vendor_configs_file}
+
+    - {from: vendor/vendor-manifest.xml, to: etc/vintf/manifest.xml, label: vendor_configs_file}
+    - {from: vendor/vintf/compatibility_matrix.xml, to: etc/vintf/compatibility_matrix.xml, label: vendor_configs_file}
+
+    - {from: selinux/plat_sepolicy_vers.txt, to: etc/selinux/plat_sepolicy_vers.txt, label: vendor_configs_file}
+    - {from: selinux/genfs_labels_version.txt, to: etc/selinux/genfs_labels_version.txt, label: vendor_configs_file}
+    - {from: selinux/vendor_file_contexts, to: etc/selinux/vendor_file_contexts, label: vendor_configs_file}
+    - {from: selinux/vendor_service_contexts, to: etc/selinux/vendor_service_contexts, label: vendor_configs_file}
+    - {from: "pantry:selinux/aosp18/vendor_sepolicy.cil", to: etc/selinux/vendor_sepolicy.cil, label: vendor_configs_file}
+    - {from: "pantry:selinux/aosp18/plat_pub_versioned.cil", to: etc/selinux/plat_pub_versioned.cil, label: vendor_configs_file}
+
+  trees:
+    - {from: ["pantry:firmware/base/lib/firmware", "pantry:firmware/adsp/lib/firmware",
+               "pantry:firmware/slpi/lib/firmware", "pantry:firmware/cdsp/lib/firmware",
+               "pantry:firmware/npu/lib/firmware", "pantry:firmware/venus/lib/firmware"],
+       to: firmware, list: ../ACK-7.3-Loaf/lists/firmware-vendor.list,
+       label: vendor_firmware_file}
+
+  globs:
+    - {from: "pantry:config/sensors/config", pattern: "*.json",
+       to: etc/hexagonrpc/dby-w09/sensors/config, label: vendor_configs_file}
+    - {from: "pantry:config/audio/nxp", pattern: "tfa9874_*_configs.xml",
+       to: etc/audio/nxp, label: vendor_configs_file}
+
+  links:
+    - {to: etc/hexagonrpc/dby-w09/sensors/persist,
+       target: /mnt/vendor/persist/sensors/registry, label: vendor_configs_file}
+    - {to: bin/modprobe, target: /vendor/bin/toolbox, label: vendor_toolbox_exec}
+
+slices:
+  - name: android_boot
+    format: android-boot
+    header_version: 4
+    pagesize: "4096"
+    os_version: "18.0.0"
+    os_patch_level: "2026-12"
+    kernel: "@artifacts:dby-w09/ACK-7.3-Loaf@/kernel/Image"
+    ramdisk: "@ramdisk@"
+    cmdline_files:
+      - ../ACK-7.3-Loaf/boot/cmdline
+      - ../ACK-7.3-Loaf/boot/bootconfig
+      - ../ACK-7.3-Loaf/boot/bootconfig-debug
+
+  - name: dtb
+    format: image
+    source: "@artifacts:dby-w09/ACK-7.3-Loaf@/kernel/dby-w09.dtb"
+
+  - name: vendor
+    format: ext4
+    source: "@vendor@/tree"
+    size: auto
+    label: vendor
+    mount: /vendor
+    file_contexts: "@vendor@/file_contexts"
+    labels: "@vendor@/labels"
+
+  - name: vendor_dlkm
+    format: ext4
+    source: "@artifacts:dby-w09/ACK-7.3-Loaf@/dlkm/modules"
+    size: 64M
+    label: vendor_dlkm
+    mount: /vendor_dlkm
+    file_contexts: selinux/vendor_dlkm_file_contexts
+
+  - name: super
+    format: super
+    members:
+      - {partition: system, group: main, source: "file:gsi/aosp18/system.img"}
+      - {partition: vendor, group: main, source: "@slice:vendor", size: 256M, readonly: false}
+      - {partition: vendor_dlkm, group: main, source: "@slice:vendor_dlkm", size: 64M, readonly: false}
+
+esp:
+  entries:
+    - {to: /aosp18/boot.img, from: "@slice:android_boot"}
+    - {to: /aosp18/dby-w09.dtb, from: "@slice:dtb"}
+
+serve:
+  loader: raw/Huawei865870_devprg.elf
+  edl:
+    - {sync: esp}
+    - {flash: super, partition: "super:metadata"}
+    - {flash: vendor, partition: "super:vendor"}
+    - {flash: vendor_dlkm, partition: "super:vendor_dlkm"}
+    - {flash: ramdisk/ramdisk.img, partition: ramdisk}
+    - {erase: misc}
+    - {reboot: system}
+
+taste:
+  transport: adb
+  checks:
+    - {name: boot-complete, run: getprop sys.boot_completed, expect_contains: "1", timeout: 180}
+    - {name: rtc-device, run: "cat /sys/class/rtc/rtc0/since_epoch", expect_nonempty: true, timeout: 30}
+    - {name: rtc-time, run: "s=$(date +%s); r=$(cat /sys/class/rtc/rtc0/since_epoch); d=$((s > r ? s - r : r - s)); [ $d -le 5 ] && echo ok", expect: ok, timeout: 30}
+    - {name: super-by-name, run: ls -l /dev/block/by-name/super, expect_nonempty: true}
+    - {name: vendor-mounted, run: "mount | grep ' /vendor '", expect_contains: "/vendor", timeout: 30}
+    - {name: hal-health, run: "service list | grep IHealth/default", expect_nonempty: true, timeout: 30}
+    - {name: hal-health-impl, run: pidof android.hardware.health-service.strayloaf, expect_nonempty: true, timeout: 30}
+    - {name: hal-health-irqs, run: "grep -c -E 'usbin-plugin|dc-in' /proc/interrupts", expect_contains: "2", timeout: 30}
+    - {name: systemui, run: pidof com.android.systemui, expect_nonempty: true, timeout: 60}
+    - {name: hal-gnss, run: "service list | grep android.hardware.gnss.IGnss/default", expect_nonempty: true, timeout: 30}
+    - {name: hal-gnss-impl, run: pidof android.hardware.gnss-service.strayloaf, expect_nonempty: true, timeout: 30}
+    - {name: venus-device, run: "grep -i -l venus /sys/class/video4linux/video*/name", expect_nonempty: true, timeout: 60}
+    - {name: venus-firmware, run: "stat -c %s /vendor/firmware/qcom/sm8250/dby-w09/venus.mdt", expect_nonempty: true}
+    - {name: cdsp-device, run: "ls /dev/fastrpc-cdsp /dev/fastrpc-cdsp-secure", expect_nonempty: true, timeout: 30}
+    - {name: cdsp-firmware, run: "stat -c %s /vendor/firmware/qcom/sm8250/dby-w09/cdsp.mdt", expect_nonempty: true}
+    - {name: npu-device, run: "ls /dev/msm_npu", expect_nonempty: true, timeout: 30}
+    - {name: npu-firmware, run: "stat -c %s /vendor/firmware/qcom/sm8250/dby-w09/npu.mdt", expect_nonempty: true}
+    - {name: media-c2-store, run: "lshal | grep 'android.hardware.media.c2@1.2::IComponentStore/default'", expect_nonempty: true, timeout: 30}
