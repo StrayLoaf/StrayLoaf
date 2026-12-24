@@ -6,44 +6,37 @@ description: 华为 MatePad 11 2021（SM8250）上的 Arch Linux
 
 hardware:
   soc: sm8250
-  kernel_flavor: mainline   # mainline | gki | vendor
-  libc: glibc               # glibc | bionic
-  # 引导固件换成 EDK2 之后由 SimpleInit 直接装载 rootfs 里的发行版内核，
-  # U-Boot 与 FIT 一并退出
+  kernel_flavor: mainline
+  libc: glibc
   bootloader: edk2
   partitions:
-    # EDK2 的载荷写在 boot（LUN 4），与 dby-w09/edk2 配方一致
     bootloader: boot
-    # rootfs 在 SD 卡上，卡上的 GPT 分区名与卷标都是 archroot：SimpleInit 按
-    # partition 名定位内核与 initramfs，内核按同一个名字挂根，两处只留一个字符串
     rootfs: sdcard
     forbidden: [cache, log]
   features:
     - display
     - touchscreen
+    - pen
     - audio
 
 inputs:
   placeholders:
-    # 每台设备不同：占位值须在开烤前换成实际值，缺值时 bake 给出提示并询问
     - key: bd-address
       prompt: 蓝牙控制器地址（oeminfo 的 MAC 记录，小端字节序，例如 02 00 00 00 00 01）
       placeholder: "01 00 00 00 00 02"
       files:
         - arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dts
   material:
-    images: dump          # 分区镜像目录，相对仓库根；文件缺位时可用 --material 指定
-    files: dump           # 厂商库等普通文件，相对仓库根
-    host: /usr/lib/firmware  # 公开固件的来源目录，例如 linux-firmware
+    images: dump
+    files: dump
+    host: /usr/lib/firmware
     upstream: https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/aarch64
   ingredient:
-    # 内核源码只用来编板级设备树、并提供树外包的驱动源码；内核本体由发行版提供
     kernel:
-      version: 7.3.8
+      version: 7.3.10
       source: tarball
-      url: https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz
-      sha256: 92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec
-      # 只有设备树两条：驱动改动由七个树外包各自引用，见 dkms/ 下各包的 build.dkms.patches
+      url: https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.10.tar.xz
+      sha256: 42d0e97a7573f377b98f372b69a71c4e7551c9694937917134f076d4961030a1
       patches:
         - patches/0001-arm64-dts-qcom-label-psci.patch
         - patches/0002-arm64-dts-qcom-add-dby-w09.patch
@@ -51,28 +44,21 @@ inputs:
         env:
           ARCH: arm64
           CROSS_COMPILE: "{cross}"
-        # 发行版头文件包里的 .config 与 Module.symvers 定下模块头：符号与版本串须与
-        # 设备上运行的内核一致，localversion 两项决定 uname -r 的后缀
         files:
-          - {from: headers/config, to: .config}
-          - {from: headers/localversion.10-pkgrel, to: localversion.10-pkgrel}
-          - {from: headers/localversion.20-pkgname, to: localversion.20-pkgname}
-          - {from: headers/Module.symvers, to: Module.symvers}
-          # 本机固件随镜像走：发行版 linux-firmware 不带这台设备的 BDF 校准，也不带
-          # 触摸控制器驱动要的 AFE 固件，两者都只能从设备自己的分区取出
-          - {from: NT36523_THP1300.bin, to: firmware/novatek/NT36523_THP1300.bin}
-          - {from: ath11k-board.bin, to: firmware/ath11k/QCA6390/hw2.0/board.bin}
-          - {from: ath11k-board-2.bin, to: firmware/ath11k/QCA6390/hw2.0/board-2.bin}
-          - {from: amss.bin, to: firmware/ath11k/QCA6390/hw2.0/amss.bin}
-          - {from: m3.bin, to: firmware/ath11k/QCA6390/hw2.0/m3.bin}
-        # modules_prepare 把源码树准备成树外模块的模块头，七个 dkms 单元都对着它编译
+          - {from: packages/headers/config, to: .config}
+          - {from: packages/headers/localversion.10-pkgrel, to: localversion.10-pkgrel}
+          - {from: packages/headers/localversion.20-pkgname, to: localversion.20-pkgname}
+          - {from: packages/headers/Module.symvers, to: Module.symvers}
+          - {from: firmware/novatek/NT36523_THP1300.bin, to: firmware/novatek/NT36523_THP1300.bin}
+          - {from: firmware/ath11k/ath11k-board.bin, to: firmware/ath11k/QCA6390/hw2.0/board.bin}
+          - {from: firmware/ath11k/ath11k-board-2.bin, to: firmware/ath11k/QCA6390/hw2.0/board-2.bin}
+          - {from: firmware/ath11k/amss.bin, to: firmware/ath11k/QCA6390/hw2.0/amss.bin}
+          - {from: firmware/ath11k/m3.bin, to: firmware/ath11k/QCA6390/hw2.0/m3.bin}
         targets: [modules_prepare, qcom/sm8250-huawei-dby-w09.dtb]
         cache: true
         outputs:
           - {from: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dtb, to: dby-w09.dtb}
         install:
-          # 板级设备树与发行版自带的 dtb 同处，SimpleInit 按 compatible 选中；
-          # 落点末字是斜线，单个文件铺进目录而不是写成同名文件
           tree:
             - {from: arch/arm64/boot/dts/qcom/sm8250-huawei-dby-w09.dtb,
                to: boot/dtbs/qcom/}
@@ -85,7 +71,6 @@ inputs:
                to: lib/firmware/ath11k/QCA6390/hw2.0/}
             - {from: firmware/ath11k/QCA6390/hw2.0/m3.bin,
                to: lib/firmware/ath11k/QCA6390/hw2.0/}
-    # 七个树外包：包目录只放 dkms.conf、Makefile 与取源清单，补丁仍是驱动改动的唯一来源
     dkms-msm:
       version: "1.0"
       source: local
@@ -106,7 +91,11 @@ inputs:
       path: recipe/dby-w09/archlinux/dkms/dby-w09-touch
       build:
         cache: true
-        dkms: {kernel: kernel, patches: [patches/0003-input-touchscreen-add-novatek-n9z.patch]}
+        dkms:
+          kernel: kernel
+          patches:
+            - patches/0003-input-touchscreen-add-novatek-n9z.patch
+            - patches/0012-hid-add-hpp-pencil.patch
     dkms-backlight:
       version: "1.0"
       source: local
@@ -120,7 +109,11 @@ inputs:
       path: recipe/dby-w09/archlinux/dkms/dby-w09-power
       build:
         cache: true
-        dkms: {kernel: kernel, patches: [patches/0005-power-supply-add-mt5727-and-pm8150b.patch]}
+        dkms:
+          kernel: kernel
+          patches:
+            - patches/0005-power-supply-add-mt5727-and-pm8150b.patch
+            - patches/0011-iio-adc5-add-bat-therm-30k-channel.patch
     dkms-sound:
       version: "1.0"
       source: local
@@ -143,40 +136,38 @@ inputs:
           patches: [patches/0009-media-venus-extend-eos-quirk-to-firmware-1.0.96.patch]
     userspace:
       version: archlinuxarm
-      # ALARM 只发布滚动更新的 latest 归档，无法长期固定哈希；fetch 时加 --allow-unpinned，
-      # 包本身仍由 pacman 按 keyring 验签
       source: tarball
       url: https://mirrors.tuna.tsinghua.edu.cn/archlinuxarm/os/ArchLinuxARM-aarch64-latest.tar.gz
   pantry:
-    # 触摸 IC 固件：厂商 HAL 库的 .rodata 符号
     - id: NT36523_THP1300.bin
-      from: file:recovery_vendor.img
+      from: file:raw/recovery_vendor.img
+      target: firmware/novatek/NT36523_THP1300.bin
       steps:
         - {op: bootimg, member: vendor/lib64/libafehalW2599Z1300.so}
         - {op: elf, symbol: NT36523_THP_BIN}
       hash: md5:777df0f42cbbe0628ce22b78c98a8cf1
-    # ath11k 板级校准数据：vendor 的裸 BDF 装入 modem 分区 bdwlan.e25 的 ELF 容器
     - id: bdwlan.e25
       from: partition:modem
+      target: firmware/ath11k/bdwlan.e25
       steps:
         - {op: extract, path: image/qca6390/bdwlan.e25}
       hash: sha256:59bc26cec1107c50a053b730821e66c0ef16a7fdb0d5af774979b679c189b800
-    - id: dby_lx9_bdwlan.bin
-      from: file:recovery_vendor.img
+    - id: strayloaf_bdwlan.bin
+      from: file:raw/recovery_vendor.img
+      target: firmware/ath11k/strayloaf_bdwlan.bin
       steps:
         - {op: bootimg, member: vendor/etc/wifi/dby_lx9_bdwlan.bin}
       hash: sha256:91c58e8f8b282a1ac78a8440b035bc1e18f1a9858add29aaed36b04c4103271b
     - id: ath11k-board.bin
-      # 同一台设备的两套系统共用 pantry/<设备>/，因此同一个 id 在两个配方里必须同义。
-      # aosp16 的 board.bin 是 ELF 里取出的裸 BDF，这里要的是可以交给主线 ath11k 的
-      # 容器形态（拿 vendor 的 bdwlan.e25 做模板包一层），内容不同，id 分开写。
-      from: file:dby_lx9_bdwlan.bin
+      from: file:strayloaf_bdwlan.bin
+      target: firmware/ath11k/ath11k-board.bin
       steps:
         - op: command
           run: [python3, tools/host/qcom/ath11k-board-data.py, wrap]
           args: [--template, "{aux:bdwlan.e25}", --payload, "{in}", --output, "{out}"]
     - id: ath11k-board-2.bin
       from: file:ath11k-board.bin
+      target: firmware/ath11k/ath11k-board-2.bin
       steps:
         - op: command
           run: [python3, tools/host/qcom/ath11k-board-data.py, container]
@@ -187,50 +178,48 @@ inputs:
             - "{in}"
             - --output
             - "{out}"
-    # 主固件来自主机 linux-firmware，Arch 打包为 .zst，解压后与主线 ath11k 配套
     - id: amss.bin
       from: host:ath11k/QCA6390/hw2.0/amss.bin.zst
+      target: firmware/ath11k/amss.bin
       steps:
         - {op: inflate}
       hash: sha256:8ab2a06422e3989012df423bb6a156fde2c3feb4cd5db4c5d3588f674dc872ff
     - id: m3.bin
       from: host:ath11k/QCA6390/hw2.0/m3.bin.zst
+      target: firmware/ath11k/m3.bin
       steps:
         - {op: inflate}
       hash: sha256:1921d25edb52f90a7a0acc7275861e14399f904d579aae9f7ab1c4d28533fad6
-    # 发行版内核的头文件包：.config 与 Module.symvers 定下模块头，设备侧内核升版后
-    # 也靠它重编七个树外包。包内的注册文件不参与主机侧编译，只取出下面四个文件
     - id: linux-aarch64-headers
-      from: upstream:core/linux-aarch64-headers-7.3.8-2-aarch64.pkg.tar.xz
-      hash: sha256:188792d94c223954e3297b4f7b024860d9b19359fd1076f33d9d13f4b8e92dbb
+      from: upstream:core/linux-aarch64-headers-7.3.10-2-aarch64.pkg.tar.xz
+      target: packages/linux-aarch64-headers
+      hash: sha256:107a54e58d89b0922976d00ba0461663ad8ef97af2be0c91c211707ab378684e
     - id: headers-config
       from: file:linux-aarch64-headers
       steps:
-        - {op: extract, member: usr/lib/modules/7.3.8-2-aarch64-ARCH/build/.config}
-      target: headers/config
+        - {op: extract, member: usr/lib/modules/7.3.10-2-aarch64-ARCH/build/.config}
+      target: packages/headers/config
     - id: headers-symvers
       from: file:linux-aarch64-headers
       steps:
-        - {op: extract, member: usr/lib/modules/7.3.8-2-aarch64-ARCH/build/Module.symvers}
-      target: headers/Module.symvers
+        - {op: extract, member: usr/lib/modules/7.3.10-2-aarch64-ARCH/build/Module.symvers}
+      target: packages/headers/Module.symvers
     - id: headers-pkgrel
       from: file:linux-aarch64-headers
       steps:
-        - {op: extract, member: usr/lib/modules/7.3.8-2-aarch64-ARCH/build/localversion.10-pkgrel}
-      target: headers/localversion.10-pkgrel
+        - {op: extract, member: usr/lib/modules/7.3.10-2-aarch64-ARCH/build/localversion.10-pkgrel}
+      target: packages/headers/localversion.10-pkgrel
     - id: headers-pkgname
       from: file:linux-aarch64-headers
       steps:
-        - {op: extract, member: usr/lib/modules/7.3.8-2-aarch64-ARCH/build/localversion.20-pkgname}
-      target: headers/localversion.20-pkgname
+        - {op: extract, member: usr/lib/modules/7.3.10-2-aarch64-ARCH/build/localversion.20-pkgname}
+      target: packages/headers/localversion.20-pkgname
   toolchain:
     cross: aarch64-linux-gnu-
     gcc: 16.2.0
 
 rootfs:
   base: userspace
-  # 内核与头文件都从仓库取：内核就是设备上运行的那一份，头文件定下模块头的版本串，
-  # dkms 让七个树外包在内核升版的那一轮自动重编
   packages: [networkmanager, bluez, sudo, dkms, linux-aarch64, linux-aarch64-headers]
   enable: [NetworkManager, bluetooth, dby-w09-dkms]
   files: rootfs
@@ -279,8 +268,6 @@ slices:
     format: "@filesystem"
     source: "@rootfs"
     size: 8G
-    # 卷标与 SD 卡上分区的 GPT 名一致：SimpleInit 的 Arch 启动项按 root=PARTLABEL=archroot
-    # 把这块分区交给内核，标签与分区名不同时排查一层多出来的变量
     label: archroot
 
 taste:
@@ -294,7 +281,6 @@ taste:
       run: ip -4 addr show usb0
       expect_contains: 10.0.0.2
       timeout: 20
-    # 树外包的模块已随镜像装好，这一项核对首次启动的登记是否跑通
     - name: dkms-registered
       run: dkms status
       expect_contains: dby-w09-msm/1.0
