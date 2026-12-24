@@ -1,6 +1,6 @@
 # Skyward（DBY-W09）
 
-更新时间：2026-12-18 18:19 +08:00
+更新时间：2026-12-24 18:48 +08:00
 
 Skyward 是使用 Rust 编写的 recovery，仓库为 [kirklin/skyward](https://github.com/kirklin/skyward)，
 许可证 AGPL-3.0-or-later。这台平板上的配方名为 `dby-w09/skyward`，产出四份分区载荷，写入
@@ -37,17 +37,19 @@ initramfs 再交接给内核。四份分区的内容如下：
 
 ## 内核与模块
 
-内核与设备树来自 `dby-w09/aosp16` 的 mix 产物，配方以 `depends` 声明归属，用
-`@artifacts:dby-w09/aosp16@/kernel/` 读取字节：
+内核与设备树来自 `dby-w09/ACK-6.18-Loaf` 的 mix 产物，配方以 `depends` 声明归属，用
+`@artifacts:dby-w09/ACK-6.18-Loaf@/kernel/` 读取字节：
 
 | 产物 | 用途 |
 |:--|:--|
-| `Image`（44,313,088 字节） | 按 gzip 写进内核段，ABL 解压后按原厂头部的地址装载 |
-| `dby-w09.dtb`（135,204 字节） | 板级设备树，写进 dtb 段 |
+| `Image`（44,939,776 字节） | 按 gzip 写进内核段，ABL 解压后按原厂头部的地址装载 |
+| `dby-w09.dtb`（138,309 字节） | 板级设备树，写进 dtb 段 |
 | `modules/lib/modules/<版本>/` | 驱动模块与索引，按本配方的清单计算闭包 |
 
 ACK 6.18 的编译量在全仓最大，recovery 与 Android 共用同一份二进制，因此配方自身省略内核编译。
-板级补丁、设备树与 Kconfig 片段均位于 `recipe/dby-w09/aosp16/shared/` 下，更换内核版本时只改那一侧。
+设备树、Kconfig 片段、6.18 适配补丁与树外模块均位于 `recipe/dby-w09/ACK-6.18-Loaf/` 下，更换
+内核版本时只改那一侧；构建身份由 `--profile` 选择，内核与模块由
+`pantry/dby-w09/keys/cowave-fall/kernel-signing.pem` 统一签名。
 
 厂商内核把这些驱动内建，ACK 6.18 则把存储、显示、触摸与 USB PHY 编译为模块。模块因此随首段
 ramdisk 一同打包：原厂 recovery 的用户态来自 AOSP 的 init，它的 libmodprobe 在恢复模式读取
@@ -65,7 +67,7 @@ ramdisk 一同打包：原厂 recovery 的用户态来自 AOSP 的 init，它的
 `/vendor/firmware`。`a650_sqe.fw` 来自上游 linux-firmware（原厂那份的版本字低于
 `a6xx_ucode_check_version()` 对 a650 的门限）；`a650_gmu.bin` 与四份 `a650_zap` 从原厂
 `recovery_vendor.img` 拆出，触摸控制器的 AFE 固件来自 `blobs/touch-pen/`，都放在
-`pantry/dby-w09/recovery-firmware/`，由 ramdisk 段的 overlay 整目录合入。
+`pantry/dby-w09/firmware/recovery/`，由 ramdisk 段的 overlay 整目录合入。
 
 ## 叠加层内容
 
@@ -92,13 +94,14 @@ ramdisk 一同打包：原厂 recovery 的用户态来自 AOSP 的 init，它的
 ## 构建
 
 ```bash
-gloves bake dby-w09/aosp16 --stage mix   # 内核与模块的产物；已经烤过则跳过
-gloves fetch dby-w09/skyward             # 同步上游源码，补齐 pantry 里的厂商件与固件
-gloves bake dby-w09/skyward              # 编译并打包，产出四片载荷
-gloves serve <loaf_id>                   # 经 EDL 写入四份分区，写后复位
+gloves fetch dby-w09/ACK-6.18-Loaf                                 # 同步 ACK 6.18 源码
+gloves bake dby-w09/ACK-6.18-Loaf --stage mix --profile dev --answer 'bd-address=02 00 00 00 00 01'
+gloves fetch dby-w09/skyward                                 # 同步上游源码，补齐 pantry 里的厂商件与固件
+gloves bake dby-w09/skyward                                  # 编译并打包，产出四片载荷
+gloves serve <loaf_id>                                       # 经 EDL 写入四份分区，写后复位
 ```
 
-宿主依赖分为两部分：aosp16 一侧的内核编译（`clang`、`lld`、`make`、`depmod` 与 AOSP 预编译
+宿主依赖分为两部分：ACK-6.18-Loaf 一侧的内核编译（`clang`、`lld`、`make`、`depmod` 与 AOSP 预编译
 工具链），以及本配方一侧的 `rustup` 1.100.0 工具链（上游 `rust-toolchain.toml` 锁定的同一个
 版本）、`cargo-ndk` 4.1.2 与 Android NDK r30（`30.0.16248370`，由 `ANDROID_NDK_HOME` 给出）。
 配方在 `inputs.toolchain` 里声明 `rust` 与 `ndk`，开烤前会核对这些依赖是否就位。
@@ -109,7 +112,7 @@ Skyward、编译宿主侧的 `skyward-pack`、由打包器把用户态叠入原�
 [加工段](../oven.md#编译)。
 
 首段 ramdisk 在 bake 阶段合成：底座为 pantry 从原厂 `recovery.img` 拆出的 519,986 字节归档
-（`fstab.qcom` 与 `system/bin/e2fsck`），其上叠加本配方的模块树与 `recovery-firmware/` 覆盖层，
+（`fstab.qcom` 与 `system/bin/e2fsck`），其上叠加本配方的模块树与 `firmware/recovery/` 覆盖层，
 整棵树 mtime 归一后用 cpio 打包为 gzip newc。产物字节由输入决定：内核 gzip 的时间戳归零，
 模块与固件按内容指纹进入 bake 的输入，同一份原料与同一份源码重新开烤得到同一串字节。
 
@@ -147,11 +150,11 @@ Skyward、编译宿主侧的 `skyward-pack`、由打包器把用户态叠入原�
 
 ## 已知限制
 
-- 面板熄屏最深只到 LP2 休息这一条来自厂商内核的实测，ACK 6.18 的面板驱动是否支持从
-  off 回到 on 仍要测量；`panel_turns_off` 因此暂时保持 `false`。
-- `recovery` 域读不到 `/proc/uptime`、`/dev/kmsg`、`/sys/touchscreen/*`、`/dev/thp` 与
-  `/metadata`，内核日志改走 `klogctl` 的 READ_ALL。
-- 面板的 120 Hz 模式在厂商内核上不出画面，ACK 6.18 上同样按首选模式运行，未做对比。
+- 面板熄屏最深仅到 LP2 休息这一条来自厂商内核的实测，ACK 6.18 的面板驱动是否支持从
+  off 回到 on 仍需测量；`panel_turns_off` 因此暂时保持 `false`。
+- `recovery` 域无法读取 `/proc/uptime`、`/dev/kmsg`、`/sys/touchscreen/*`、`/dev/thp` 与
+  `/metadata`，内核日志改用 `klogctl` 的 READ_ALL。
+- 面板的 120 Hz 模式在厂商内核上无法输出画面，ACK 6.18 上同样按首选模式运行，未做对比。
 - 分区表重写后 `userdata` 起点移动，首次启动 Android 会提示抹除数据；这一条与本配方无关。
 - 回退原厂 recovery：`dump/loaf/` 里的四份原厂镜像逐个写回即可，`misc` 的命令字段用
   EDL 抹除。
