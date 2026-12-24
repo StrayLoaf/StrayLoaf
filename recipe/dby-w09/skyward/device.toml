@@ -4,92 +4,32 @@ brand = "Huawei"
 model = "HUAWEI MatePad 11"
 ab = false
 soc = { hans = "骁龙 865", hant = "驍龍 865", en = "Snapdragon 865" }
-# HarmonyOS names its build here, such as "DBY-W09 4.2.0.213(C00E100)".
 os_version_prop = "ro.build.display.id"
-# The phone's userspace comes from ramdisk partitions of its own, which the
-# bootloader joins into the recovery's initramfs; the recovery service's
-# program sits at the root of that whole tree, not under system/bin.
 recovery_path = "sbin/recovery"
 
 [display]
 width = 1600
 height = 2560
-# ro.sf.lcd_density on HarmonyOS 4.2.
 density = 400
 diagonal = 10.95
-# The backlight driver tops out at 0x3FF: the recovery runs ACK 6.18, whose
-# rt8555 driver registers the panel's raw 0..1023 range, while the stock
-# HarmonyOS kernel kept its levels in the lcd_kit stack (3932 there).
-# Skyward refuses a configured maximum above max_brightness, so this value
-# follows the running kernel's driver.
 backlight_max = 1023
-# The display processor takes the 120 Hz timing of this panel's kernel but
-# the panel shows nothing in it, while the 60 Hz mode it marks preferred
-# shows the frames as they come; the stock recovery runs at that one.
 refresh = "preferred"
-# aptouch_daemon handshakes with the touch controller from about 2.7 seconds
-# after boot and is done by 3.6. A display commit inside that window makes it
-# hand the controller back and give up for the rest of the boot -- every touch
-# is lost, with no error anywhere (W23, W24, W25, W26 against W27, W28). The
-# bootloader's splash stays up over the wait.
-#
-# That measurement is against the stock kernel's thp stack, which the recovery
-# no longer runs: ACK 6.18 hands touches to Skyward through novatek-n9z and an
-# ordinary input device. The wait costs nothing but is unverified on the new
-# kernel, so it stays until the first boot on it says otherwise.
 first_commit_after_ms = 4500
-# The panel comes back to life from its low-power rest, but not from off: after
-# the off -> on at 24 s its rails and clocks had been cut, the touch controller
-# stopped delivering frames altogether (W29), while the rest at the same point
-# left the touch alive and the picture back (W30). So the deepest this panel
-# goes is the rest, with the backlight at zero; the phone then does not let
-# itself sleep, which waits for the display to be off.
-#
-# W29/W30 were measured on the stock kernel; whether the panel comes back from
-# off under ACK 6.18's own DSI and panel drivers is still to be measured.
 panel_turns_off = false
 
-# The stock recovery carries no kernel modules of its own, and its drivers
-# are built in.
 [modules]
-# The recovery's own drivers are loaded by the stock first-stage init, which
-# reads modules.load.recovery from /lib/modules of the initramfs the bootloader
-# joins together; skyward-linux's loader is for the WLAN the recovery starts
-# itself, and the recovery takes no WLAN.
 sources = []
 
 [interface]
-# The stock recovery userland already carries the typeface, so the overlay
-# leaves it there instead of spending a megabyte and a half of the vendor
-# ramdisk on a second copy.
 font = "res/fonts/HarmonyOSHans-Regular.ttf"
 mono = "skyward/KirkMono-Regular.ttf"
 
 [linux]
-# Linux's boot image goes in the phone's boot partition; HarmonyOS's own
-# boot image waits in erecovery while Linux is in it, and the bootloader's
-# recovery path, whose kernel and ramdisks stay the stock ones, runs Skyward.
-# The overlay partition is the one this recipe's packer writes.
 slot = "boot"
 harmonyos = "erecovery"
 overlay = "recovery_vendor"
 
 [usb]
-# The recovery builds the port from triggers of its own in
-# vendor/etc/init/init.recovery.huawei.rc: they know mass storage, and adb
-# beside it, but not adb by itself, which is what Skyward asks the port to
-# be when it starts. manufacture,adb is the leanest set they name that
-# carries adb: the serial ports and adbd, with no mass storage attached.
 adb = "manufacture,adb"
-# adbd keeps root, and runs in the domain the recovery itself runs in.
-# The service line names --root_seclabel=u:r:su:s0 for a root adbd, and this
-# phone's policy has no such domain for adbd to take (W32: an adbd that kept
-# root died on that step at startup, with SIGABRT every five seconds and no
-# port). Its adbd domain may neither setcon to the shell domain nor execute
-# the shell, since the recovery's rootfs is unlabeled (W34: the shell's setcon
-# refused; W35: with the setcon skipped, exec of /system/bin/sh refused). The
-# recovery's own domain does both, so adbd is defined anew in it, without the
-# su context. ro.secure 0 then keeps adbd root, and ro.debuggable 1 with
-# ro.adb.secure 0 take a computer without authorization.
 root = true
 seclabel = "u:r:recovery:s0"

@@ -1,33 +1,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# 补丁来自上游 kirklin/skyward，那份源码为 AGPL-3.0-or-later，补丁沿用它的许可证；
-# 配方本身与本仓库其余部分同为 GPL-3.0-or-later。
 schema: 1
 device: dby-w09
 system: skyward
 description: 华为 MatePad 11 2021（SM8250）的 Skyward 恢复环境，写 recovery 链的四份分区
-# 内核与设备树取自 aosp16 的 mix 产物：ACK 6.18 是全仓最重的一次编译，recovery 与 Android
-# 用同一份二进制，配方之间靠 depends 声明归属，靠 @artifacts:<配方>@ 取产物。
-depends: [dby-w09/aosp16]
+depends: [dby-w09/ACK-6.18-Loaf]
 
-# Skyward 是 Rust 写的 recovery 用户态，跑在原厂 recovery 链上：ABL 读到 misc 的
-# boot-recovery 之后依次读 recovery、recovery_ramdisk、recovery_vendor 三份分区，解压内核、
-# 把它们拼成同一个 initramfs 再交接。本配方的两处改动是链路两端：recovery 片的内核与设备树
-# 换成 ACK 6.18 的 Image 与板级 dtb（原样复用 aosp16 那一份），首段 ramdisk 叠上驱动模块与
-# 固件；recovery_vendor 换成带 Skyward 的叠加层，recovery_vbmeta 换成关闭校验的那一份。
-# recovery_ramdisk 的厂商用户态按字节保留，它的 init 自带 libmodprobe，恢复模式按
-# /lib/modules 的 modules.load.recovery 加载模块。链路与判定按实测结果确定。
 hardware:
   soc: sm8250
-  # 内核是本仓库自编的 ACK 6.18，产物来自 aosp16 的 mix 阶段
   kernel_flavor: gki
   libc: bionic
   bootloader: abl-huawei
   partitions:
-    # 引导目标是整条 recovery 链，没有 super 与 rootfs 之分
     bootloader: recovery
-    # 容量取自 dump/gpt-esp/printgpt.txt；recovery 一轮重写分区表时由 96 MiB 扩到 128 MiB。
-    # 内核换成 ACK 6.18 之后镜像段由 49.6 MB 涨到约 36 MB（内核 gzip 17.6 MB、首段 ramdisk
-    # 约 18 MB），余量仍在 128 MiB 之内
     recovery: 128M
     recovery_ramdisk: 36M
     recovery_vendor: 24M
@@ -41,135 +25,97 @@ hardware:
 
 inputs:
   material:
-    # 原厂 recovery 链的三份分区镜像都在 dump/loaf/，装机包的 boot.img 同处
     files: dump/loaf
-    # 只有 GPU 的 sqe 固件取自上游：原厂那一份的版本字低于 a6xx_ucode_check_version()
-    # 对 a650 的门限，驱动直接拒绝加载，判断依据写在 aosp16 配方的同名条目上
     upstream: https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain
   toolchain:
-    # 设备侧二进制用上游 rust-toolchain.toml 钉住的同一个版本；这里声明之后 rustup 的这套
-    # 工具链排在 PATH 前面，rustc 与 cargo 的版本不跟着宿主的默认变化
     rust: "1.100.0"
-    # 为 aarch64-linux-android 编译要经 cargo-ndk 选 NDK 工具链，NDK 本身由
-    # ANDROID_NDK_HOME 给出（验证用的版本写在 docs/DBY-W09/skyward.md）
     ndk: true
   ingredient:
     skyward:
-      # 上游按 tag 发布，版本串同时决定 ingredient/skyward/<版本>/。ref 是 v0.6.1 之后
-      # 的一个提交：设备支持以补丁跟进，换 ref 之前先让补丁系列在新提交上通过。
       version: v0.6.1
       source: git
       url: https://github.com/kirklin/skyward.git
       ref: 99785c206255ca791ecbda7babbb6be8f42b0d2b
-      # 按文件名顺序应用。九条补丁是设备支持的全部改动：配置段、gzip newc 与版本 0 的
-      # boot 头、Linux 包读取、打包子命令、协议 A 的多点触摸、面板模式与熄屏深度、
-      # 两处被拒写入的容错，以及配置驱动的程序与字体路径。升级上游时改 ref，
-      # 让这批补丁在新提交上重新通过，配方其余部分不动。
       patches: patches/*.patch
       build:
         env:
-          # 无打印输出的 cargo 只在失败时留日志，mix 的日志因此留得住
           CARGO_TERM_COLOR: never
         files:
-          # 设备配置由配方持有：它是 Skyward 认识这台设备的唯一入口，逐项注释给出实测来源
           - {from: device.toml, to: devices/dby-w09.toml}
-          # 叠加层的底座与首段 ramdisk 都是厂商件，从 pantry 铺进源码树交给打包器
-          - {from: recovery_vendor.img, to: stock/recovery_vendor.img}
-          - {from: recovery_ramdisk.img, to: stock/recovery_ramdisk.img}
+          - {from: raw/recovery_vendor.img, to: stock/recovery_vendor.img}
+          - {from: raw/recovery_ramdisk.img, to: stock/recovery_ramdisk.img}
         script: build.sh
-        # 设备侧二进制与宿主打包器由脚本自己编，这里只收成品
         outputs:
           - {from: out/recovery_vendor.img, to: recovery_vendor.img}
   pantry:
-    # 三份厂商件按 hash 固定：换一份装机包的字节会在这里被拒，而不是烤出另一副镜像
     - id: recovery.img
-      from: file:recovery.img
+      from: file:raw/recovery.img
+      target: raw/recovery.img
       hash: sha256:d29b99d03fd777ef907914955281e5fc5157dc3df6f0145fa686e13d61f92326
     - id: recovery_ramdisk.img
-      from: file:recovery_ramdisk.img
+      from: file:raw/recovery_ramdisk.img
+      target: raw/recovery_ramdisk.img
       hash: sha256:c2f821373b9dde96dbb710033057eca67e3048cdf62eaef2988d015cd778cd59
     - id: recovery_vendor.img
-      from: file:recovery_vendor.img
+      from: file:raw/recovery_vendor.img
+      target: raw/recovery_vendor.img
       hash: sha256:0dec7cb33421d3b9712638fd593b6445b9f74cca1ef9efd35a4d39936094efc1
 
-    # 首段 ramdisk：原厂 recovery.img 的内嵌归档（519,986 字节，fstab.qcom 与
-    # system/bin/e2fsck 两项），拆出来作为本配方合成 ramdisk 段的底座。拆解在 fetch 阶段
-    # 完成，产物按 hash 固定，配方其余部分只按名字引用它
     - id: recovery-ramdisk
-      from: file:recovery.img
+      from: file:raw/recovery.img
+      target: ramdisk/skyward/recovery-ramdisk
       steps:
         - {op: bootimg}
       hash: sha256:a4b94ff6bb2d9525fa6ad0010d8efa4c6fe2bd49d36956115c26a656b631af3c
 
-    # 驱动模块要的固件：原厂内核把这几个驱动内建并按住处读固件，换内核之后 request_firmware
-    # 只认 /lib/firmware，因此随首段 ramdisk 一起走。落点集中在 recovery-firmware/ 下，
-    # ramdisk 段以 overlay 整目录合入，同一台设备的其它配方各占一棵自己的树。
-    #
-    # 触摸控制器的 AFE 固件，IC 自身不保存，每次面板上电由驱动写入 SRAM
     - id: recovery-novatek-thp
-      from: file:blobs/touch-pen/firmware/novatek/NT36523_THP1300.bin
-      target: recovery-firmware/lib/firmware/novatek/NT36523_THP1300.bin
+      from: file:raw/blobs/touch-pen/firmware/novatek/NT36523_THP1300.bin
+      target: firmware/recovery/lib/firmware/novatek/NT36523_THP1300.bin
       hash: sha256:bf0faac1934a0e2b41631dd82336ce951dc0b22d493eec24ac8d9144d5188533
-    # Adreno 650：sqe 固件取自上游，gmu 与 zap shader 取自原厂 recovery_vendor
     - id: recovery-a650-sqe
       from: upstream:qcom/a650_sqe.fw
-      target: recovery-firmware/lib/firmware/qcom/a650_sqe.fw
+      target: firmware/recovery/lib/firmware/qcom/a650_sqe.fw
       hash: sha256:c863ceac3a823af215205d7803776bfdc68098c2c2a5d2fd05b4aa77cd336b4b
     - id: recovery-a650-gmu
-      from: file:recovery_vendor.img
+      from: file:raw/recovery_vendor.img
       steps:
         - {op: bootimg, member: vendor/firmware/a650_gmu.bin}
-      target: recovery-firmware/lib/firmware/qcom/a650_gmu.bin
+      target: firmware/recovery/lib/firmware/qcom/a650_gmu.bin
       hash: sha256:df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c
-    # zap shader 按 .mdt 与 b00..b02 四份分片存放，设备树的 gpu_zap_shader 节点按
-    # qcom/sm8250/a650_zap.mdt 取名，四份因此放在同一目录
     - id: recovery-a650-zap-mdt
-      from: file:recovery_vendor.img
+      from: file:raw/recovery_vendor.img
       steps:
         - {op: bootimg, member: vendor/firmware/a650_zap.mdt}
-      target: recovery-firmware/lib/firmware/qcom/sm8250/a650_zap.mdt
+      target: firmware/recovery/lib/firmware/qcom/sm8250/a650_zap.mdt
       hash: sha256:f6d49881b8f0c643800407150ff2f351076d74ed2d1e35c85b8edb90d96b7718
     - id: recovery-a650-zap-b00
-      from: file:recovery_vendor.img
+      from: file:raw/recovery_vendor.img
       steps:
         - {op: bootimg, member: vendor/firmware/a650_zap.b00}
-      target: recovery-firmware/lib/firmware/qcom/sm8250/a650_zap.b00
+      target: firmware/recovery/lib/firmware/qcom/sm8250/a650_zap.b00
       hash: sha256:4490bd0faab1b0c5406e498a89f4fb7f6c18094b07f718f0c71b0dee341a81c2
     - id: recovery-a650-zap-b01
-      from: file:recovery_vendor.img
+      from: file:raw/recovery_vendor.img
       steps:
         - {op: bootimg, member: vendor/firmware/a650_zap.b01}
-      target: recovery-firmware/lib/firmware/qcom/sm8250/a650_zap.b01
+      target: firmware/recovery/lib/firmware/qcom/sm8250/a650_zap.b01
       hash: sha256:cd9b0d42af763bc6d089dae737e2a3479a44f4d59b49a0b0180c6f4ace7cb054
     - id: recovery-a650-zap-b02
-      from: file:recovery_vendor.img
+      from: file:raw/recovery_vendor.img
       steps:
         - {op: bootimg, member: vendor/firmware/a650_zap.b02}
-      target: recovery-firmware/lib/firmware/qcom/sm8250/a650_zap.b02
+      target: firmware/recovery/lib/firmware/qcom/sm8250/a650_zap.b02
       hash: sha256:a415e5452fa8f597670a6e51010e97bfabca7d20fbce8044caed64d9d5873113
 
-# 首段 ramdisk：厂商那一份作底座，叠上本配方的驱动模块与固件。ABL 把三份分区归档解成
-# 同一个 initramfs，因此这里的 /lib/modules 就是首阶段 init 加载模块时读的那一处。
 ramdisk:
-  base: recovery-ramdisk
+  base: ramdisk/skyward/recovery-ramdisk
   compress: gzip
   modules:
-    # 模块树取自 aosp16 的内核产物，按本配方的清单取闭包：recovery 用不到音频、无线与
-    # 视频编解码，只收开机到出画面所需的那一组
-    from: "@artifacts:dby-w09/aosp16@/kernel/modules"
+    from: "@artifacts:dby-w09/ACK-6.18-Loaf@/kernel/modules"
     list: modules.list
-  overlay: [recovery-firmware]
+  overlay: [firmware/recovery]
 
 slices:
-  # 内核与首段 ramdisk 这一份。内核取自 aosp16 的内核产物（44,313,088 字节，与 Android
-  # 用的是同一份字节），按 gzip 写进内核段：ABL 解压内核段，原厂那一份也是 gzip 流
-  # （22,253,130 字节，解开 57,470,992 字节）。设备树换成板级那份，厂商的四份 dtb 与
-  # recovery_dtbo 覆盖表一并退出：那些节点描述的是厂商内核的驱动与绑定，套在 ACK 6.18 的
-  # 设备树上只会改写掉本仓库写好的面板与显示节点。
-  #
-  # 头部地址取原厂 recovery.img 的那一组（base 0、内核 0x8000、ramdisk 0x02000000、
-  # second_offset 0、tags 0x100、dtb 0x01f00000），页大小 4096，头版本 2 让设备树进独立
-  # 的 dtb 段；os_version 与原厂一致，只影响 ABL 日志里打印的平台版本。
   - name: recovery
     format: android-boot
     header_version: 2
@@ -181,13 +127,10 @@ slices:
     tags_offset: 0x100
     dtb_offset: 0x01f00000
     kernel:
-      from: "@artifacts:dby-w09/aosp16@/kernel/Image"
+      from: "@artifacts:dby-w09/ACK-6.18-Loaf@/kernel/Image"
       gzip: true
     ramdisk: "@ramdisk@"
-    dtb: "@artifacts:dby-w09/aosp16@/kernel/dby-w09.dtb"
-    # 原厂 recovery.img 头部记的那一条（424 字节，512 字节的上限之内）：earlycon 指向 geni
-    # 串口，androidboot.* 由 init 从 /proc/cmdline 读，vfb 给虚拟帧缓冲留参数。换内核时逐字
-    # 保留，改这一段之前先确认厂商用户态里读这几个键的组件。
+    dtb: "@artifacts:dby-w09/ACK-6.18-Loaf@/kernel/dby-w09.dtb"
     cmdline: >-
       earlycon=msm_geni_serial,0xa90000 androidboot.hardware=qcom
       androidboot.console=ttyMSM0 androidboot.memcg=1 lpm_levels.sleep_disabled=1
@@ -197,32 +140,21 @@ slices:
       androidboot.selinux=enforce unmovable_isolate1=2:256M,3:312M,4:348M buildvariant=user
     os_version: "11.0.0"
     os_patch_level: "2020-11"
-    # 分区从 96 MiB 扩到 128 MiB 之后，载荷自己的 footer 落在分区末尾，ABL 按它算出的
-    # 长度装载；与关闭校验的 recovery_vbmeta 一起写，校验这一层因此只剩打印
     avb: {algorithm: NONE, rollback_index: 0}
-  # 原厂用户态：4,089 项条目、36 MiB 分区正好装下，字节原样写入。Skyward 的字体就从这份
-  # 里取 res/fonts/HarmonyOSHans-Regular.ttf，叠加层不再放第二份；首阶段 init 与它的
-  # libmodprobe 也在这份里
   - name: recovery_ramdisk
     format: image
-    source: "file:recovery_ramdisk.img"
-  # 叠加层：原厂 322 项条目加 Skyward 的二进制、配置、字体、init 规则与 prop.default 取值，
-  # 重打成 gzip newc 之后 15.5 MB，24 MiB 分区余量充足。打包器已按分区尺寸收尾并附 footer。
+    source: "file:raw/recovery_ramdisk.img"
   - name: recovery_vendor
     format: image
     source: "@artifacts@/skyward/recovery_vendor.img"
-  # 校验开关。原厂那份带 chain 描述符，量到无签名的叠加层就判失败；Flags=2 表示关闭校验、
-  # 不带描述符，ABL 打印 OK_NOT_SIGNED 之后照常交接。
   - name: recovery_vbmeta
     format: vbmeta
     flags: 2
     algorithm: NONE
 
 serve:
-  # 四份分区都在 LUN 0，EDL 通道按分区名写入并回读比对；设备停在 9008 时直接下发。
-  loader: Huawei865870_devprg.elf
+  loader: raw/Huawei865870_devprg.elf
   edl:
-    # 先写校验开关：ABL 在下一次复位时才会读它，先写可以让四份同时到位
     - {flash: recovery_vbmeta, partition: recovery_vbmeta}
     - {flash: recovery, partition: recovery}
     - {flash: recovery_ramdisk, partition: recovery_ramdisk}
